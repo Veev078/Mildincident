@@ -8,6 +8,7 @@ import {DraftLedger} from '../ledger.js';
 import {NativePostTransfers} from './native-post-transfer.js';
 import {pipeline} from 'node:stream/promises';
 import {buildWorkspace,WORKSPACE_TABLES} from './model.js';
+import {photoHash} from '../photography/discovery-plan.js';
 import {possibleVariants} from '../photography/fingerprint.js';
 import {PhotographyService} from '../photography/service.js';
 import {FounderReviewStore,founderFollowUp} from './founder-review.js';
@@ -34,7 +35,7 @@ import {captionGenerationState,captionVersions} from './caption-generation.js';
 import {editorialPresetCatalog,resolvePresetRequest} from './editorial-presets.js';
 import { LocalDraftStore } from './store.js';
 import { HandoffError, requireThat } from '../errors.js';
-import { LocalPreviewStore, attachLocalPreviews, MAX_PREVIEW_BYTES, imageFeedbackProvenance } from './previews.js';
+import { LocalPreviewStore, attachLocalPreviews, MAX_PREVIEW_BYTES, ORIGINAL_IMAGE_TYPES, imageFeedbackProvenance } from './previews.js';
 
 const WEB_ROOT = fileURLToPath(new URL('../../web/', import.meta.url));
 const CONTENT_TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
@@ -43,6 +44,9 @@ function json(response, status, value) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(value,(key,v)=>key==='captionImprovement'&&v?.version===1?{protocol:'caption_improvement_v1',direction:v.direction,requestId:v.requestId}:key==='authorization'&&v?.maxRuns===1?{maxRuns:1,expiresAt:v.expiresAt}:v));
 }
+
+const emptyRecords=()=>Object.fromEntries(Object.keys(WORKSPACE_TABLES).map(key=>[key,[]]));
+const missingBuffer={posts:[],complete:false,observedAt:null};
 
 async function body(request,maxSize=128*1024) {
   requireThat(String(request.headers['content-type'] || '').split(';')[0] === 'application/json', 'JSON_REQUIRED', 'Use application/json for local edits.');
@@ -72,6 +76,8 @@ async function imageBody(request) {
 
 export function createWorkspaceServer({ source, drafts, previews, research, engine, bufferConnection=null, captionPilot=null, photography=research?new PhotographyService(research,{previews}):null, photoVisionPilot=research&&photography&&previews?new PhotoVisionPilot({research,photography,engine,captionPilot,createClient:captionPilot?.createClient}):null, founderReviews=research?new FounderReviewStore(research):null, feeds=research?new PublicationFeeds(research):null, access=null,backups=null,delivery=null,serverFactory=http.createServer, webRoot = WEB_ROOT }) {
   if(photography&&!photography.previews)photography.previews=previews;
+  const photoJobs=photography?.gallery;
+  if(photoJobs&&!photoJobs.previews)photoJobs.previews=previews;
   if(captionPilot&&engine)engine.captionPilot=captionPilot;
   if(captionPilot)captionPilot.visualReviewForStory=story=>photography?.selectionReview?.(story)||null;
   const themes=research?new StudioThemes(research):null,approvalRequests=research?new ApprovalRequests(research):null;
@@ -83,7 +89,8 @@ export function createWorkspaceServer({ source, drafts, previews, research, engi
   const postCompletion=new PostCompletion({transfers:nativeTransfers,buffer:bufferDrafts,connection:bufferConnection,refreshSource:()=>source.refresh(),readStory:id=>view({storyId:id}).stories.find(s=>s.id===id)});
   const isPhotoOperation=id=>Object.hasOwn(research?.engineJob(id)?.editorialContext||{},'photoAssessment');
   const view = ({storyId=null,summary=false,mediaOnly=false}={}) => {
-    const workspace = source.snapshot?source.view(drafts.all(),{storyId}):buildWorkspace({records:Object.fromEntries(Object.keys(WORKSPACE_TABLES).map(k=>[k,[]])),buffer:{posts:[],complete:false,observedAt:null},observedAt:new Date().toISOString(),warnings:[]});
+    const storedDrafts=drafts?.all()||new Map();
+    const workspace = source.snapshot?source.view(storedDrafts,{storyId}):buildWorkspace({records:emptyRecords(),buffer:missingBuffer,observedAt:new Date().toISOString(),warnings:[]});
     if(!source.snapshot)workspace.source={...workspace.source,kind:'disconnected',observedAt:null,bufferObservedAt:null,stale:true,unavailable:true,warnings:['No authoritative production snapshot is available. Private photographic research remains usable; connect n8n/Buffer or restore your private backup to inspect existing stories.'],refreshError:{code:'SOURCE_UNAVAILABLE',message:'Production observations unavailable; no example stories were substituted.'}};
     workspace.hosted=Boolean(access);workspace.backupStatus=backups?.status()||null;workspace.editorialDirection=editorialDirectionV14();
     // Pixel packets and their single-use grants stay private; photo outcomes
@@ -93,9 +100,19 @@ export function createWorkspaceServer({ source, drafts, previews, research, engi
     workspace.aiUsage=captionPilot?.usageSummary?.()||null;
     for(const request of workspace.researchRequests)if(captionPilot)request.generationProposal=captionPilot.storyStatus?.(request.id);
     workspace.engine = engine?.status() || {configured:false,generationAvailable:false,generationApproved:false,workerActive:false};
+    const manual=drafts?.manualStories?.(storyId)||[];
+    if (manual.length) {
+      const local=buildWorkspace({records:{...emptyRecords(),stories:manual,soundtrack:source.snapshot?.records?.soundtrack||[]},
+        buffer:missingBuffer,observedAt:new Date().toISOString()},storedDrafts,{storyId});
+      for (const story of local.stories) {
+        requireThat(!workspace.stories.some(s=>s.id===story.id),'EDIT_CONFLICT','A private story ID collides with a source record.');
+        story.origin='studio_manual';
+        workspace.stories.push(story);
+      }
+    }
     for (const request of workspace.researchRequests) for (const candidate of request.engineJob?.candidates || []) {
       if(storyId&&storyId!=='CON-DEV-'+candidate.jobId)continue;
-      const story = developmentCandidateStory(candidate,{request,soundtrack:source.snapshot?.records?.soundtrack || [],drafts:drafts.all(),continuation:request.continuation||request.engineJob.editorialContext?.continuation||null,decision:request.engineJob.reviewDecisions?.[candidate.id]||null,evidence:request.engineJob.evidence?.[candidate.id]||null});
+      const story = developmentCandidateStory(candidate,{request,soundtrack:source.snapshot?.records?.soundtrack || [],drafts:storedDrafts,continuation:request.continuation||request.engineJob.editorialContext?.continuation||null,decision:request.engineJob.reviewDecisions?.[candidate.id]||null,evidence:request.engineJob.evidence?.[candidate.id]||null});
       requireThat(!workspace.stories.some(s=>s.id===story.id),'AMBIGUOUS_ENGINE_RESULT','Development story identity collides with an existing record.');
       story.engineReviewVersion=request.engineJob.version;
       story.recoveredHistory=request.engineJob.recoveredHistory===true;
@@ -106,9 +123,11 @@ export function createWorkspaceServer({ source, drafts, previews, research, engi
       if(!mediaOnly)story.captionGeneration=engine?.captionStatus(story,workspace.researchRequests)||captionGenerationState(story,workspace.researchRequests,null,{});
       if(story.captionGeneration?.result&&!story.hookOptions?.length)story.hookOptions=story.captionGeneration.result.hookOptions;
       const photoRequests=summary||mediaOnly?[]:photography?.storyRequestsFor(story)||[];
+      story.photoGalleryAvailable=Boolean(photoJobs);
       if(!summary&&!mediaOnly)story.recordedProjectLinks=[...new Map([...(story.recordedProjectLinks||[]),...recordedPublisherAlternatives(story),...(photography?.storyProjectTrails(story)||[])].map(l=>[l.url,l])).values()].slice(0,8);
-      story.photoRequests=[...photoRequests,...workspace.researchRequests.filter(r=>r.continuation?.origin?.storyId===story.id&&!photoRequests.some(p=>p.id===r.id)).map(r=>({id:r.id,state:'authorization_required',message:'Earlier request preserved. Prepare a new exact story request for an archive search; native sourcing still needs separate approval.',createdAt:r.createdAt}))];
+      story.photoRequests=[...(summary||mediaOnly?[]:photoJobs?.requests(story.id)||[]),...photoRequests,...workspace.researchRequests.filter(r=>r.continuation?.origin?.storyId===story.id&&!photoRequests.some(p=>p.id===r.id)).map(r=>({id:r.id,state:'authorization_required',message:'Earlier request preserved. Prepare a new exact story request for an archive search; native sourcing still needs separate approval.',createdAt:r.createdAt}))];
       for(const photo of photography?.storyMedia(story)||[])if(!story.media.some(m=>m.id===photo.id))story.media.push(photo);
+      if(photoJobs)story.media=photoJobs.mergeMedia(story);
     }
     for(const story of workspace.stories){if(story.draftRecovery?.sourceJobId){const original='CON-DEV-'+story.draftRecovery.sourceJobId;if(workspace.stories.some(s=>s.id===original))story.recoveryOfStoryId=original;}const result=story.captionGeneration?.result;if(result){const version=workspace.stories.find(s=>s.id===result.storyId);if(version)version.recoveryOfStoryId=story.id;}}
     attachLocalPreviews(workspace,previews);
@@ -148,6 +167,50 @@ export function createWorkspaceServer({ source, drafts, previews, research, engi
       const backupRoute=url.pathname.match(/^\/api\/backups\/([^/]+)\/archive$/);
       if(backupRoute&&request.method==='GET'){requireThat(access&&backups,'BACKUP_UNAVAILABLE','Hosted backups are unavailable.');const backupId=backupRoute[1]==='latest'?backups.status().id:backupRoute[1];requireThat(backupId,'BACKUP_UNAVAILABLE','No verified backup is available yet.');const stream=await backups.archive(backupId);response.writeHead(200,{'Content-Type':'application/gzip','Content-Disposition':'attachment; filename="mildincident-private-backup-'+backupRoute[1]+'.tar.gz"'});await pipeline(stream,response);return;}
       const discoveryPhotos=url.pathname.match(/^\/api\/stories\/([^/]+)\/photo-discovery$/);
+      const galleryJobs=url.pathname.match(/^\/api\/stories\/(CON-[A-Za-z0-9_-]{1,120})\/photo-discovery\/jobs(?:\/([a-f0-9-]{36}))?$/);
+      if (url.pathname==='/api/stories/manual' && request.method==='POST') {
+        const id=drafts.createManualStory(await body(request));
+        json(response,201,{storyId:id,productionApplied:false});return;
+      }
+      if (galleryJobs && ['GET','POST'].includes(request.method)) {
+        requireThat(photoJobs,'RESEARCH_UNAVAILABLE','Private photographic research is unavailable.');
+        const [,storyId,jobId]=galleryJobs;
+        const story=view({storyId,mediaOnly:request.method==='GET'}).stories[0];
+        requireThat(story,'STORY_NOT_FOUND','Open an existing story.');
+        if (request.method==='GET') {
+          if (jobId) {
+            const job=photoJobs.find(storyId,jobId);
+            requireThat(job,'PHOTO_REQUEST_NOT_FOUND','Open a photo search from this story.');
+            json(response,200,{photoRequest:photoJobs.receipt(job)});
+          } else json(response,200,{photoRequests:photoJobs.requests(storyId)});
+          return;
+        }
+        const input=await body(request);
+        if (jobId) requireThat(input && Object.keys(input).length===1,'INVALID_PHOTO_QUERY','Choose a search action.');
+        const photoRequest=jobId?photoJobs.action(storyId,jobId,input.action):photoJobs.open(story,input);
+        json(response,202,{photoRequest,paidCalls:0,productionApplied:false});return;
+      }
+      const galleryUpload=url.pathname.match(/^\/api\/stories\/(CON-[A-Za-z0-9_-]{1,120})\/photo-uploads$/);
+      if (galleryUpload && request.method==='POST') {
+        requireThat(previews&&photoJobs,'PREVIEW_UNAVAILABLE','Private photo storage is unavailable.');
+        const storyId=galleryUpload[1];
+        const ownedStory=()=>view({storyId,mediaOnly:true}).stories[0];
+        requireThat(ownedStory(),'STORY_NOT_FOUND','Open an existing story.');
+        requireThat(request.headers['x-mildincident-preview-declaration']==='private_review_only','PREVIEW_DECLARATION_REQUIRED','Confirm private review for the uploaded photograph.');
+        requireThat(previewUploads<1,'PREVIEW_BUSY','Another photograph is being processed. Retry when it finishes.');
+        previewUploads++;
+        try {
+          const bytes=await imageBody(request);
+          requireThat(ownedStory(),'STORY_NOT_FOUND','This story is no longer available.');
+          let originalName;
+          try { originalName=decodeURIComponent(String(request.headers['x-mildincident-filename']||'private-review-image')); }
+          catch { throw new HandoffError('INVALID_PREVIEW_NAME','The file name is not valid.'); }
+          const assetId='photo:upload:'+photoHash(bytes);
+          const preview=await previews.save({storyId,assetId,bytes,originalName,
+            contentType:String(request.headers['content-type']||'').split(';')[0],declaration:'private_review_only'});
+          json(response,201,{assetId,preview,rightsGranted:false,productionApplied:false});return;
+        } finally { previewUploads--; }
+      }
       const visionAction=url.pathname.match(/^\/api\/stories\/([^/]+)\/vision\/(prepare|confirm|refresh)$/);
       if(visionAction&&request.method==='POST'){
         requireThat(photoVisionPilot,'PHOTO_VISION_UNAVAILABLE','Photo assessment is unavailable.');
@@ -312,7 +375,7 @@ export function createWorkspaceServer({ source, drafts, previews, research, engi
         source.refresh().catch(() => {}); // Failure is exposed by next workspace read, never logged with secrets.
         json(response, 202, { refreshing: true, productionChanges: 0 }); return;
       }
-      const previewMatch = url.pathname.match(/^\/api\/stories\/(CON-[A-Za-z0-9_-]{1,120})\/assets\/([^/]{1,1200})\/(preview|review)$/);
+      const previewMatch = url.pathname.match(/^\/api\/stories\/(CON-[A-Za-z0-9_-]{1,120})\/assets\/([^/]{1,1200})\/(preview|review|original)$/);
       if (previewMatch) {
         requireThat(previews, 'PREVIEW_UNAVAILABLE', 'The private preview store is unavailable.');
         const storyId = previewMatch[1];
@@ -323,6 +386,18 @@ export function createWorkspaceServer({ source, drafts, previews, research, engi
           requireThat(story && story.media.filter(m => m.id === assetId).length === 1, 'STORY_NOT_FOUND', 'An exact existing story/image record is required.');return {story,asset:story.media.find(m=>m.id===assetId)};
         };
         findAsset();
+        if (previewMatch[3]==='original') {
+          requireThat(request.method==='GET','METHOD_NOT_ALLOWED','Use the scoped private original download.');
+          const {asset}=findAsset(),hash=url.searchParams.get('sha256');
+          requireThat(asset.localPreview?.originalSha256 && asset.localPreview.originalSha256===hash,
+            'PREVIEW_NOT_FOUND','Open the current saved photograph before downloading its original.');
+          const {bytes,preview}=await previews.readOriginal(storyId,assetId,asset.localPreview.sha256);
+          requireThat(preview.originalSha256===hash,'EDIT_CONFLICT','The saved file changed. Reopen it before downloading.');
+          const format=preview.originalFormat;
+          response.writeHead(200,{'Content-Type':ORIGINAL_IMAGE_TYPES[format],'Content-Length':bytes.length,
+            'Cache-Control':'no-store','Content-Disposition':`attachment; filename="private-original.${format==='jpeg'?'jpg':format}"`});
+          response.end(bytes);return;
+        }
         if (previewMatch[3] === 'review') {
           requireThat(request.method === 'POST', 'METHOD_NOT_ALLOWED', 'Use the local review action.');
           const input=await body(request),{story,asset}=findAsset();let context=null;
@@ -407,12 +482,13 @@ export function createWorkspaceServer({ source, drafts, previews, research, engi
       const message = error instanceof HandoffError ? error.message : 'The local operation did not complete. No production changes were made.';
       const status = code==='PREVIEW_BUSY'?429:['INVALID_HOST', 'INVALID_ORIGIN', 'INTENT_REQUIRED'].includes(code) ? 403 :
         ['STALE_SOURCE', 'STALE_LOCAL_DRAFT', 'EDIT_CONFLICT', 'GENERATION_NOT_APPROVED', 'ENGINE_ALREADY_DISPATCHED'].includes(code) ? 409 :
-          ['STORY_NOT_FOUND', 'DRAFT_NOT_FOUND', 'FILE_NOT_FOUND', 'PREVIEW_NOT_FOUND', 'LOCAL_PREVIEW_MISSING', 'RESEARCH_REQUEST_NOT_FOUND'].includes(code) ? 404 : ['SOURCE_UNAVAILABLE','ENGINE_NOT_CONFIGURED','ENGINE_NETWORK_UNCERTAIN'].includes(code) ? 503 : 400;
+          ['STORY_NOT_FOUND', 'DRAFT_NOT_FOUND', 'FILE_NOT_FOUND', 'PREVIEW_NOT_FOUND', 'LOCAL_PREVIEW_MISSING', 'RESEARCH_REQUEST_NOT_FOUND','PHOTO_REQUEST_NOT_FOUND'].includes(code) ? 404 : ['SOURCE_UNAVAILABLE','ENGINE_NOT_CONFIGURED','ENGINE_NETWORK_UNCERTAIN'].includes(code) ? 503 : 400;
       if (!response.headersSent) json(response, status, { error: { code, message } });
       else response.end();
     }
   });
   server.once('close',()=>draftLedger?.close());
+  server.studioPhotoJobs=photoJobs;
   return server;
 }
 

@@ -22,6 +22,7 @@ export function photoRequestPanel(story,state={},archiveButton='',{compact=false
 }
 
 export function photoOutcome(p){
+ if(p.kind==='gallery')return p.message;
  if(p.state==='prepared'&&p.plan?.route==='source_assisted'&&p.sourceReaderAvailable===false)return 'Source connection needed';
  if(p.state==='complete'&&p.acquisitionSummary){
   const a=p.acquisitionSummary;
@@ -74,4 +75,56 @@ function photoAcquisitionNote(p){
 }
 function photoVisualNotes(p){
  return (p.visualReviews||[]).filter(r=>r.result||r.failure).map(r=>r.failure?`<div class="photo-ai-failure"><strong>AI review incomplete</strong><p class="small">${esc(r.failure.message)} Your selection is unchanged.</p>${r.usage?`<p class="small muted">Recorded usage: ${esc(r.usage.input_tokens)} input tokens · ${esc(r.usage.output_tokens)} output tokens. The failed review still used the model.</p>`:''}</div>`:`<details><summary>${r.simulation?'Simulated visual assessment — test only':r.state==='review_required'?'Visual assessment needs review after edits':'AI visual suggestions'}</summary><p class="small">Suggestions only. Your selection and permissions are unchanged.</p>${r.result.images.map((i,n)=>`<p class="small"><strong>Reviewed photograph ${n+1}.</strong> ${esc(i.observations)} ${esc(i.composition)} ${esc(i.carouselPotential)}</p>`).join('')}</details>`).join('');
+}
+
+export const gallerySearchActive = receipt => ['queued','running','cancelling'].includes(receipt?.state);
+export const galleryReceipt = story => (story?.photoRequests || []).find(request=>request.kind==='gallery'&&gallerySearchActive(request)) ||
+  (story?.photoRequests || []).find(request=>request.kind==='gallery');
+
+export function sourceFailureLabel(code) {
+ if (/_(?:401|403|451)$/.test(code)) return 'Source blocks direct access';
+ if (/_429$|^SOURCE_COOLDOWN$/.test(code)) return 'Source is temporarily limiting requests';
+ if (/_404$|^SOURCE_ORIGINAL_UNAVAILABLE$/.test(code)) return 'Original file unavailable';
+ if (/^INVALID_PREVIEW_|^SOURCE_(?:IMAGE_)?TOO_LARGE$/.test(code)) return 'Source file could not be used';
+ if (/^PHOTO_STORAGE_/.test(code)) return 'Private storage limit reached';
+ if (code==='SOURCE_PAGE_CHANGED') return 'The source page changed';
+ return 'Source temporarily unavailable';
+}
+
+export function gallerySearchPanel(story,state) {
+ const job=galleryReceipt(story),id=story.id,active=gallerySearchActive(job),busy=active||state.photoSearchBusy?.[id];
+ const choices=state.photoDirections?.[id]||'best',custom=state.photoCustom?.[id]||'',reference=state.photoSearchReferences?.[id]||null;
+ const same=job&&job.sourceRevision===story.revision && job.direction===choices && job.custom===(choices==='custom'?custom.trim():'') && job.assetId===reference;
+ const next=same&&job.hasMore?job.id:'';
+ const galleryState=state.photoUploadState?.[id];
+ const sources=job?.sources || [];
+ const limited=sources.filter(row=>row.state==='failed'), older=(story.photoRequests||[]).filter(row=>row.kind==='gallery'&&row.id!==job?.id);
+ const legacy={...story,photoRequests:(story.photoRequests||[]).filter(row=>row.kind!=='gallery')};
+ const status=job?.message || (legacy.photoRequests[0]?photoOutcome(legacy.photoRequests[0]):'Search archives and sources for this story.');
+ const anchors=story.media.filter(asset=>asset.localPreview).slice(0,24);
+ const fileInput='photo-upload-'+id;
+ const uploadLabel=galleryState?.busy?'Uploading photographs…':'Upload originals';
+ return `<section class="photo-search-strip" aria-label="Find photographs">
+  <div class="photo-search-actions">
+   <button class="button button-dark photo-find-primary" data-photo-discover="${esc(id)}" data-gallery-search data-parent="${esc(next)}" ${busy?'disabled':''}>${busy?'Finding photographs…':'Find more photos'}</button>
+   <button class="button button-light" type="button" data-photo-upload-pick="${esc(id)}" ${galleryState?.busy?'disabled':''}>${uploadLabel}</button>
+   <input type="file" multiple id="${esc(fileInput)}" data-photo-upload-files="${esc(id)}" accept="image/jpeg,image/png,image/webp,image/tiff,.tif,.tiff" hidden>
+   <details class="photo-search-options" data-remember-disclosure="${esc(id+'-gallery-options')}"><summary>Search options</summary>
+    <label class="field">Look for<select data-photo-direction="${esc(id)}" ${busy?'disabled':''}>${Object.entries(directions).map(([key,label])=>`<option value="${key}" ${choices===key?'selected':''}>${label}</option>`).join('')}</select></label>
+    ${choices==='custom'?`<label class="field">Search direction<input data-photo-custom="${esc(id)}" maxlength="300" value="${esc(custom)}" ${busy?'disabled':''}></label>`:''}
+    ${anchors.length?`<label class="field">Use a saved photograph as context<select data-photo-search-reference="${esc(id)}" ${busy?'disabled':''}><option value="">Story context only</option>${anchors.map(asset=>`<option value="${esc(asset.id)}" ${reference===asset.id?'selected':''}>${esc(asset.title)}</option>`).join('')}</select></label><p class="small muted">Uses the photograph’s filename, caption, credit and source where available.</p>`:''}
+   </details>
+   <button class="small-button" data-curation-open="${esc(id)}">Suggest cover & slides</button>
+  </div>
+  <p class="small muted" id="photo-action-status-${esc(id)}" role="status">${esc(state.photoSearchBusy?.[id]&&!active?'Starting photo search…':status)}</p>
+  ${active ? `<button class="text-button" data-photo-job-action="cancel" data-job="${esc(job.id)}" data-story="${esc(id)}" ${job.state==='cancelling'?'disabled':''}>Stop search</button>` :
+    job?.canResume ? `<button class="text-button" data-photo-job-action="resume" data-job="${esc(job.id)}" data-story="${esc(id)}" ${busy?'disabled':''}>${job.state==='complete'?'Retry unavailable steps':'Resume search'}</button>` : ''}
+  ${limited.some(row=>/_(?:401|403|451)$/.test(row.code))?`<p class="small muted">Some sources block downloads. Open the source in References or upload an original you can access.</p>`:''}
+  ${galleryState?.message?`<p class="small" data-photo-upload-status role="status">${esc(galleryState.message)}</p>`:''}
+  <details class="photo-source-receipt" data-remember-disclosure="${esc(id+'-gallery-sources')}"><summary>Sources & search history</summary>
+   ${job?`<p class="small">${esc(job.query)}</p><ul class="gallery-source-list">${sources.map(row=>`<li class="small">${row.url?external(row.url,row.label):esc(row.label)}${row.query?' · '+esc(row.query):''} · ${row.state==='complete'?`${row.count} new${row.cacheHit?' · saved search':''}`:row.state==='failed'?esc(sourceFailureLabel(row.code)):(row.state==='running'?'checking':'pending')}${row.retryAt?' · retry after '+esc(new Date(row.retryAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'})):''}</li>`).join('')}</ul>`:''}
+   ${older.length?`<details><summary>Earlier searches</summary><ul>${older.map(row=>`<li class="small">${esc(row.query)} · ${esc(row.message)}${row.canResume&&!busy?` <button class="text-button" data-photo-job-action="resume" data-job="${esc(row.id)}" data-story="${esc(id)}">Resume</button>`:''}</li>`).join('')}</ul></details>`:''}
+   ${photoRequestPanel(legacy,state,'',{detailsOnly:true})}
+  </details>
+ </section>`;
 }

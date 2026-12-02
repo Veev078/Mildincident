@@ -413,3 +413,9 @@ dialog::backdrop { background:rgb(21 28 24 / .66);backdrop-filter:blur(3px); }
 .vision-contact-sheet figure{margin:0;min-width:0}.photo-vision-review{padding:16px 0;border-block:1px solid var(--line,#d8d5ce)}
 .photo-vision-panel>.text-button{margin-top:16px}.editorial-package-summary{padding:20px 0;border-block:1px solid var(--line,#d8d5ce);margin:20px 0}.editorial-package-summary details{margin:12px 0}.editorial-package-links{display:flex;flex-wrap:wrap;gap:10px 20px}.editorial-package-summary li{margin-bottom:8px}.editorial-package-summary.is-compact h3{font-size:20px}
 @media(max-width:600px){.photo-vision-panel{padding:16px}.vision-choices,.vision-contact-sheet{grid-template-columns:repeat(2,minmax(0,1fr))}.vision-choices img,.vision-contact-sheet img{height:116px}.photo-vision-panel .button{max-width:100%;white-space:normal;min-height:44px}}
+
+.gallery-source-list { margin-block:8px; padding-inline-start:18px; }
+.gallery-source-list li { margin-block:4px; overflow-wrap:anywhere; }
+.photo-checksum { display:inline-block; overflow-wrap:anywhere; max-inline-size:100%; }
+.manual-story-form { display:grid; gap:14px; }
+.manual-story-form button { justify-self:start; }

@@ -7,7 +7,7 @@ export function nativePreparationReadiness(story){
  let code=null,reason=null;
  if(story.organization?.trashed){code='POST_IN_TRASH';reason='Restore this post before preparation.';}
  else if(story.localDraft?.stale){code='STALE_SOURCE';reason='The source changed. Compare it with your saved edit before continuing.';}
- else if(story.origin==='n8n_development'){code='CANONICAL_STORY_REQUIRED';reason='This generated draft needs its canonical story record before preparation.';}
+ else if(story.origin==='n8n_development'||story.origin==='studio_manual'){code='CANONICAL_STORY_REQUIRED';reason=story.origin==='studio_manual'?'This private Studio draft needs a canonical story record before preparing it for delivery.':'This generated draft needs its canonical story record before preparation.';}
  else if(ambiguous||pkg&&!existing){code='PRODUCTION_RECORD_INVALID';reason='The existing production record is ambiguous or incomplete. Reconcile that record; another concept approval will not repair it.';}
  else if(!existing&&!approved&&pending){code='CONCEPT_APPROVAL_REQUIRED';reason='Approve this editorial concept to prepare its caption and slides. This does not approve facts, image usage or publishing.';}
  else if(!existing&&!allowed){code='CONCEPT_STAGE_INVALID';reason=`This story is at “${story.stage||'unrecorded'}”. ${approved?'Its concept approval is already recorded. ':''}The stage must be reconciled before preparation; approving again will not fix it.`;}

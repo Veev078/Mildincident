@@ -44,13 +44,13 @@ export function publisherAliasRedirect(from,to){const a=new URL(from),b=new URL(
 const cancel=async body=>{if(body?.destroy)body.destroy();else try{await body?.cancel?.();}catch{/* Already consumed. */}};
 
 /** Injected fetchImpl is a fixture seam, never the default network transport. */
-export async function readPublicSource(url,{accept,maxBytes,timeoutMs=12000,maxRedirects=2,allowedRedirectUrls=[],sameHostRedirects=true,fetchImpl=null,lookupImpl=lookup,requestImpl=pinnedSourceRequest,proxyConfigured=Boolean(process.env.HTTPS_PROXY||process.env.HTTP_PROXY||process.env.ALL_PROXY)}={}){
+export async function readPublicSource(url,{accept,maxBytes,timeoutMs=12000,maxRedirects=2,allowedRedirectUrls=[],sameHostRedirects=true,fetchImpl=null,lookupImpl=lookup,requestImpl=pinnedSourceRequest,proxyConfigured=Boolean(process.env.HTTPS_PROXY||process.env.HTTP_PROXY||process.env.ALL_PROXY),signal:operationSignal}={}){
  safeUrl(url);requireThat(Number.isSafeInteger(maxBytes)&&maxBytes>0&&maxBytes<=20000000,'SOURCE_INVALID_LIMIT','Use a bounded source read.');
  const injected=fetchImpl&&fetchImpl!==globalThis.fetch;
  // A CONNECT proxy resolves its own target; pretending local DNS pins that
  // endpoint would be unsafe. Refuse instead of bypassing inherited routing.
  requireThat(injected||requestImpl!==pinnedSourceRequest||!proxyConfigured,'SOURCE_PINNED_TRANSPORT_UNAVAILABLE','Public source verification is unavailable through this network proxy.');
- const signal=AbortSignal.timeout(timeoutMs),hops=[],seen=new Set();let current=url;
+ const deadline=AbortSignal.timeout(timeoutMs),signal=operationSignal?AbortSignal.any([deadline,operationSignal]):deadline,hops=[],seen=new Set();let current=url;
  const within=promise=>new Promise((resolve,reject)=>{const abort=()=>reject(Error('SOURCE_TIMEOUT'));if(signal.aborted)return abort();signal.addEventListener('abort',abort,{once:true});Promise.resolve(promise).then(value=>{signal.removeEventListener('abort',abort);resolve(value);},error=>{signal.removeEventListener('abort',abort);reject(signal.aborted?Error('SOURCE_TIMEOUT'):error);});});
  for(let hop=0;hop<=maxRedirects;hop++){
   safeUrl(current);requireThat(!seen.has(current),'SOURCE_REDIRECT_LOOP','The source redirected in a loop.');seen.add(current);
@@ -66,7 +66,10 @@ export async function readPublicSource(url,{accept,maxBytes,timeoutMs=12000,maxR
    current=next;continue;
   }
   try{
-   requireThat(status===200,'SOURCE_HTTP_'+status,'SOURCE_HTTP_'+status);
+   if(status!==200){
+    const error=Object.assign(Error('SOURCE_HTTP_'+status),{code:'SOURCE_HTTP_'+status,retryAfter:response.headers.get('retry-after')});
+    throw error;
+   }
    const declared=response.headers.get('content-length'),encoding=response.headers.get('content-encoding');
    requireThat(!encoding||encoding==='identity','SOURCE_ENCODED_RESPONSE','Compressed source transfer is not supported by this bounded reader.');
    requireThat(!declared||/^\d+$/.test(declared)&&Number(declared)>0&&Number(declared)<=maxBytes,'SOURCE_TOO_LARGE','The source exceeds its acquisition limit.');

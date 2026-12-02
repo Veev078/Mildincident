@@ -10,7 +10,7 @@ import {researchAccess} from './discovery-flow.js';
 import {CAPTION_IMPROVEMENTS,captionRequestProposal,canConfirmCaption} from './caption-request-flow.js';
 import {launchSavedResearch} from './research-launch.js';
 import {editorialDiscoveryRequest} from './discovery-request.js';
-import {photoOutcome} from './photo-requests.js';
+import {galleryReceipt,gallerySearchActive,photoOutcome} from './photo-requests.js';
 import {visionProposal,visionPending} from './photo-vision.js';
 import { esc, date, human, storyUrl, effective, mediaFor, proposalContent } from './components.js';
 import * as views from './views.js';
@@ -521,7 +521,7 @@ document.addEventListener('click', async event => {
     case 'inspect': {
       const asset = story?.media?.find(item => item.id === button.dataset.asset);
       if(asset&&!story.detailsLoaded){loadStory(story.id).then(full=>showInspection(full,full.media.find(a=>a.id===asset.id))).catch(error=>toast(error.message,{error:true}));break;}
-      if(asset){if(imageReviewSaving.size){toast('Your image review is saving. Try the next photograph in a moment.');break;}if(button.dataset.action==='inspect-step'&&document.querySelector('[data-preview-upload] input[type=file]')?.files.length){toast('Save or clear the selected preview file before changing photographs.',{error:true});break;}showInspection(story,asset,{focusStep:button.dataset.action==='inspect-step'?(button.textContent.includes('Next')?'Next':'Previous'):null});}
+      if(asset){if(imageReviewSaving.size){toast('Your image review is saving. Try the next photograph in a moment.');break;}if(button.dataset.action==='inspect-step'&&document.querySelector('[data-preview-upload] input[type=file]')?.files.length){toast('Save or clear the selected preview file before changing photographs.',{error:true});break;}showInspection(story,asset,{focusStep:button.dataset.action==='inspect-step'?(button.textContent.includes('Next')?'Next':'Previous'):null});if(button.hasAttribute('data-attach-original'))document.querySelector('#asset-dialog .inspector-upload').open=true;}
       break;
     }
     case 'compare-asset': {
@@ -804,20 +804,25 @@ document.addEventListener('submit', async event => {
   }catch(error){status.textContent=error.message;}finally{imageReviewSaving.delete(key);for(const {control,disabled}of controls)control.disabled=disabled;}
 });
 
+const imageTypes=['image/jpeg','image/png','image/webp','image/tiff'];
+const imageType=file=>file.type||({jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',tif:'image/tiff',tiff:'image/tiff'}[file.name.toLowerCase().split('.').at(-1)]||'');
+const imageUploadHeaders=file=>({'Content-Type':imageType(file),'X-Mildincident-Intent':'local-edit',
+ 'X-Mildincident-Preview-Declaration':'private_review_only','X-Mildincident-Filename':encodeURIComponent(file.name)});
+const validImageUpload=file=>imageTypes.includes(imageType(file))&&file.size>0&&file.size<=25*1024*1024;
+
 document.addEventListener('submit', async event => {
   const form = event.target.closest('[data-preview-upload]'); if (!form) return;
   event.preventDefault();
   const status = form.querySelector('[data-upload-status]'); const button = form.querySelector('button[type="submit"]');
   const file = form.elements.preview.files[0];
   if (!file || !form.elements.declaration.checked) return;
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size === 0 || file.size > 25 * 1024 * 1024) {
-    status.textContent = 'Choose a still JPG, PNG or WebP of at most 25 MiB.'; return;
+  if (!validImageUpload(file)) {
+    status.textContent = 'Choose a still JPG, PNG, WebP or TIFF of at most 25 MiB.'; return;
   }
   button.disabled = true; status.textContent = 'Decoding and saving privately…';
   try {
     await api(`/api/stories/${encodeURIComponent(form.dataset.story)}/assets/${encodeURIComponent(form.dataset.asset)}/preview`, {
-      method: 'POST', headers: { 'Content-Type': file.type, 'X-Mildincident-Intent': 'local-edit',
-        'X-Mildincident-Preview-Declaration': 'private_review_only', 'X-Mildincident-Filename': encodeURIComponent(file.name) }, body: file });
+      method:'POST',headers:imageUploadHeaders(file),body:file });
     await loadWorkspace({ quiet: true });
     const story = storyById(form.dataset.story); const asset = story?.media.find(a => a.id === form.dataset.asset);
     if(form.isConnected&&asset)showInspection(story,asset);
@@ -1078,7 +1083,12 @@ async function discoverStoryPhotos(id,button,sourcePage=null){
  }catch(error){toast(error.message+' Check the recorded result before another request. No automatic repeat was made.',{error:true});await loadWorkspace({quiet:true}).catch(()=>{});}
  finally{stopProgress();state.photoSearchBusy[id]=false;render();}
 }
-document.addEventListener('click',event=>{const button=event.target.closest('[data-photo-discover]');if(button&&!button.disabled)discoverStoryPhotos(button.dataset.photoDiscover,button);});
+document.addEventListener('click',event=>{
+ const button=event.target.closest('[data-photo-discover]');
+ if(!button||button.disabled)return;
+ if(button.hasAttribute('data-gallery-search'))startGallerySearch(button.dataset.photoDiscover,button);
+ else discoverStoryPhotos(button.dataset.photoDiscover,button);
+});
 document.addEventListener('click',async event=>{
  const button=event.target.closest('[data-photo-close]');if(!button||button.disabled)return;button.disabled=true;
  try{if(!await flushAllDrafts())throw Error('Save pending edits before closing this search.');const story=storyById(button.dataset.story);await api('/api/stories/'+encodeURIComponent(story.id)+'/photo-research/'+button.dataset.photoClose+'/close-interrupted',{method:'POST',headers:{'Content-Type':'application/json','X-Mildincident-Intent':'local-edit'},body:JSON.stringify({sourceRevision:story.revision,workingVersion:story.localDraft?.version||0,confirm:'close_interrupted_search'})});await loadWorkspace({quiet:true});toast('Interrupted search closed. No source request was repeated.');}
@@ -1396,4 +1406,159 @@ document.addEventListener('click',async event=>{
   await api('/api/stories/'+encodeURIComponent(id)+'/assets/'+encodeURIComponent(a.id)+'/review',{method:'POST',headers:{'Content-Type':'application/json','X-Mildincident-Intent':'local-edit'},body:JSON.stringify({expectedVersion:a.localReview?.version||0,sourceRevision:story.revision,workingVersion:story.localDraft?.version||0,previewSha256:a.localPreview.sha256,decision:'shortlist',basis:'project_relevance',reason:'Founder explicitly confirmed this saved photograph is relevant to this story.'})});
   state.galleryFilters ||= {};state.galleryFilters[id]='saved';await loadStory(id);announce('Kept in Saved photographs. Your selected slides and image rights are unchanged.');
  }catch(error){toast(error.message,{error:true});}finally{captionRequestLocks.delete(key);b.disabled=false;}
+});
+
+const galleryEndpoint=id=>'/api/stories/'+encodeURIComponent(id)+'/photo-discovery/jobs';
+const postJson=body=>({method:'POST',headers:{'Content-Type':'application/json','X-Mildincident-Intent':'local-edit'},body:JSON.stringify(body)});
+
+function updateGalleryReceipt(story,receipt) {
+ const earlier=(story.photoRequests||[]).filter(job=>job.id!==receipt.id);
+ story.photoRequests=[receipt,...earlier];
+}
+
+async function startGallerySearch(id,button) {
+ const story=storyById(id);
+ if (!story || state.photoSearchBusy?.[id] || gallerySearchActive(galleryReceipt(story))) return;
+ state.photoSearchBusy ||= {};
+ state.photoSearchBusy[id]=true;
+ button.disabled=true;
+ render();
+ try {
+  // The search context includes the latest saved direction. The search itself
+  // never edits the caption, selected cover or carousel.
+  if (!story.localDraft?.stale && !await flushAllDrafts()) throw Error('Save your current edit before searching.');
+  const current=storyById(id);
+  const direction=state.photoDirections?.[id]||'best',custom=direction==='custom'?(state.photoCustom?.[id]||'').trim():'',
+    assetId=state.photoSearchReferences?.[id]||null;
+  const prior=galleryReceipt(current);
+  const continuation=prior?.hasMore && prior.sourceRevision===current.revision && prior.direction===direction &&
+    prior.custom===custom && prior.assetId===assetId;
+  const input={sourceRevision:current.revision,workingVersion:current.localDraft?.version||0,direction,custom,assetId,...(continuation?{parentId:prior.id}:{})};
+  state.galleryRequestKeys ||= {};
+  const binding=JSON.stringify([id,input]);
+  input.idempotencyKey=state.galleryRequestKeys[binding] ||= crypto.randomUUID();
+  const {photoRequest}=await api(galleryEndpoint(id),postJson(input));
+  delete state.galleryRequestKeys[binding];
+  updateGalleryReceipt(current,photoRequest);
+  await loadStory(id);
+ } catch(error) {
+  await loadStory(id).catch(()=>{});
+  toast(error.message,{error:true});
+ } finally {
+  state.photoSearchBusy[id]=false;
+  render();
+ }
+}
+
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-photo-job-action]');
+ if (!button || button.disabled) return;
+ const id=button.dataset.story;
+ button.disabled=true;
+ try {
+  const {photoRequest}=await api(galleryEndpoint(id)+'/'+encodeURIComponent(button.dataset.job),postJson({action:button.dataset.photoJobAction}));
+  updateGalleryReceipt(storyById(id),photoRequest);
+  await loadStory(id);
+ } catch(error) {
+  toast(error.message,{error:true});
+ } finally { button.disabled=false; }
+});
+
+document.addEventListener('change',event=>{
+ const select=event.target.closest('[data-photo-search-reference]');
+ if (!select) return;
+ state.photoSearchReferences ||= {};
+ state.photoSearchReferences[select.dataset.photoSearchReference]=select.value||null;
+});
+
+let readingGallery=false;
+setInterval(async()=>{
+ if (readingGallery || document.hidden) return;
+ const current=route();
+ if (current.view!=='story' || !['build','images','carousel'].includes(current.tab)) return;
+ const receipt=galleryReceipt(storyById(current.id));
+ if (!gallerySearchActive(receipt)) return;
+ readingGallery=true;
+ try {
+  const {photoRequest}=await api(galleryEndpoint(current.id)+'/'+encodeURIComponent(receipt.id));
+  if (photoRequest.updatedAt!==receipt.updatedAt || photoRequest.state!==receipt.state) await loadStory(current.id);
+ } catch { /* A read failure leaves the last persisted progress and images visible. */ }
+ finally { readingGallery=false; }
+},1400);
+
+document.addEventListener('click',event=>{
+ const button=event.target.closest('[data-photo-upload-pick]');
+ if (button&&!button.disabled) document.getElementById('photo-upload-'+button.dataset.photoUploadPick)?.click();
+});
+
+document.addEventListener('change',async event=>{
+ const input=event.target.closest('[data-photo-upload-files]');
+ if (!input?.files.length) return;
+ const id=input.dataset.photoUploadFiles,files=Array.from(input.files);
+ input.value='';
+ state.photoUploadState ||= {};
+ if (state.photoUploadState[id]?.busy) return;
+ if (files.length>12) {
+  state.photoUploadState[id]={message:'Choose up to 12 originals per upload.'};
+  render();
+  return;
+ }
+ const status=state.photoUploadState[id]={busy:true,message:'Saving originals privately…'};
+ render();
+ let saved=0;
+ const errors=[];
+ for (const [index,file] of files.entries()) {
+  status.message=`Uploading ${index+1} of ${files.length} · ${saved} saved`;
+  render();
+  if (!validImageUpload(file)) {
+   errors.push(file.name+' requires a still JPG, PNG, WebP or TIFF under 25 MiB.');
+   continue;
+  }
+  try {
+   await api('/api/stories/'+encodeURIComponent(id)+'/photo-uploads',{method:'POST',headers:imageUploadHeaders(file),body:file});
+   saved++;
+   if (saved===1) {
+    state.galleryFilters ||= {};
+    state.galleryFilters[id]='saved';
+   }
+   await loadStory(id).catch(()=>{});
+  } catch(error) { errors.push(file.name+': '+error.message); }
+ }
+ status.busy=false;
+ status.message=`${saved} of ${files.length} originals saved.${errors.length?' '+errors.join(' '):''}`;
+ if (route().id===id) render();
+});
+
+document.addEventListener('click',event=>{
+ if (!event.target.closest('[data-manual-story]')) return;
+ openDialog(`<div class="dialog-heading"><h2>Start a story</h2><button class="icon-button" data-action="close-dialog" aria-label="Close new story">×</button></div>
+  <form class="manual-story-form" data-manual-story-form>
+   <label class="field">Title<input name="title" minlength="2" maxlength="160" required></label>
+   <label class="field">Subject<input name="subject" minlength="2" maxlength="250" required></label>
+   <label class="field">Source URL (optional)<input name="sourceUrl" type="url" maxlength="1399"></label>
+   <button class="button button-dark" type="submit">Create private story</button>
+   <p class="small" role="status" data-manual-story-status></p>
+  </form>`);
+});
+
+document.addEventListener('submit',async event=>{
+ const form=event.target.closest('[data-manual-story-form]');
+ if (!form) return;
+ event.preventDefault();
+ const button=form.querySelector('button[type=submit]');
+ if (button.disabled) return;
+ button.disabled=true;
+ const fields=Object.fromEntries(new FormData(form));
+ const binding=JSON.stringify(fields);
+ try {
+  if (form.dataset.binding!==binding) {
+   form.dataset.binding=binding;
+   form.dataset.requestKey=crypto.randomUUID();
+  }
+  const {storyId}=await api('/api/stories/manual',postJson({...fields,idempotencyKey:form.dataset.requestKey}));
+  document.querySelector('#asset-dialog').close();
+  await loadWorkspace({quiet:true});
+  location.hash=storyUrl(storyId,'build');
+ } catch(error) { form.querySelector('[data-manual-story-status]').textContent=error.message; }
+ finally { button.disabled=false; }
 });

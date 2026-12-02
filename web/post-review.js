@@ -5,7 +5,8 @@ import {postPreview} from './post-preview.js';
 
 export function postReview(story,state={}){
  const photos=postMediaFor(story),w=effective(story),p=story.publishing||{},n=story.nativePublishing,t=story.nativeReviewTransfer,d=story.bufferDraft,c=story.postCompletion;
- const previous=['buffer_sent','buffer_scheduled','buffer_unscheduled_draft','instagram_posted_verified'].includes(p.observed)||p.requiresReview;
+ const local=story.origin==='studio_manual';
+ const previous=['buffer_sent','buffer_scheduled','buffer_unscheduled_draft','instagram_posted_verified'].includes(p.observed)||!local&&p.requiresReview;
  const transferPending=['dispatching','running','uncertain'].includes(t?.state),stale=story.localDraft?.stale;
  let status='Draft',message='',action='';
  const button=(label,attrs)=>`<button class="button button-dark" ${attrs} data-story="${esc(story.id)}">${label}</button>`;
@@ -17,7 +18,7 @@ export function postReview(story,state={}){
  else if(!photos.length){message='Choose your photographs first.';action=`<a class="button button-dark" href="${storyUrl(story.id,'build')}">Choose photographs</a>`;}
  else if(!w.caption.trim()){message='Add the caption to finish this post.';action=`<a class="button button-dark" href="${storyUrl(story.id,'refine')}">Write caption</a>`;}
  else if(c?.pending){status='Final confirmation recorded';message=c.canResume?'Continue the approved delivery; no second confirmation is needed.':'Delivery needs checking. The original confirmation is preserved.';action=button(c.canResume?'Continue delivery':'View delivery',c.canResume?'data-post-completion="advance"':'data-post-inspector="delivery"');}
- else {status=transferPending?'Finishing post':t?.state==='native_review_saved'&&n?.nativeContentCurrent?'Preparation verified':'Draft';message=transferPending?'Your existing request is saved. Finish Post resumes it without submitting another.':'Finish the caption and slides together, then confirm one unscheduled Buffer draft.';action=button('Finish Post','data-post-completion="finish"');}
+ else {status=transferPending?'Finishing post':t?.state==='native_review_saved'&&n?.nativeContentCurrent?'Preparation verified':'Draft';message=transferPending?'Your existing request is saved. Finish Post resumes it without submitting another.':local?'Review the saved caption and slides for this private story.':'Finish the caption and slides together, then confirm one unscheduled Buffer draft.';action=button('Finish Post','data-post-completion="finish"');}
 
  return `<section class="post-review post-final" aria-label="Your post" data-story-task="review"><header class="review-heading"><h2 class="sr-only">Your post.</h2><button class="text-button" data-post-inspector="sources" data-story="${esc(story.id)}">Post details</button></header><div class="review-desk"><div class="review-visual"><div data-post-preview-slot>${photos.length?postPreview(story,state.postSlides?.[story.id]||0):'<div class="review-no-photo"><p>Choose the photographs first.</p></div>'}</div><nav class="review-edit-links"><a href="${storyUrl(story.id,'build')}">Edit slides</a><a href="${storyUrl(story.id,'refine')}">Edit caption</a></nav></div><aside class="review-preparation"><span class="review-state">${esc(status)}</span><p class="completion-next" role="status">${esc(message)}</p><section class="review-transfer">${action}</section></aside></div></section>`;
 }
