@@ -3,6 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { HandoffError, requireThat } from '../errors.js';
 import { validateCreativeBrief } from '../editorial-direction.js';
+import { safePhotoReference } from '../n8n/photo-url-guard.js';
 
 const EDITORIAL_FIELDS = ['title', 'hook', 'format', 'targetSlideCount'];
 function validateEditorialFields(data, story) {
@@ -31,13 +32,39 @@ export class LocalDraftStore {
       version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_at TEXT NOT NULL, event TEXT NOT NULL,
       PRIMARY KEY(story_id,version));
       CREATE TABLE IF NOT EXISTS local_story_organization(story_id TEXT NOT NULL,version INTEGER NOT NULL,data_json TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(story_id,version));
+      CREATE TABLE IF NOT EXISTS local_manual_stories(story_id TEXT PRIMARY KEY,title TEXT NOT NULL,subject TEXT NOT NULL,source_url TEXT NOT NULL,created_at TEXT NOT NULL);
       INSERT OR IGNORE INTO local_editorial_draft_history SELECT story_id,base_revision,version,data_json,updated_at,'saved' FROM local_editorial_drafts;`);
   }
 
-  organization(id){const row=this.db.prepare('SELECT * FROM local_story_organization WHERE story_id=? ORDER BY version DESC LIMIT 1').get(id);return row?{...JSON.parse(row.data_json),version:row.version,updatedAt:row.updated_at}:{archived:false,pinned:false,version:0,updatedAt:null};}
+  createManualStory(input) {
+    requireThat(input && Object.keys(input).every(key=>['idempotencyKey','title','subject','sourceUrl'].includes(key)) &&
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(input.idempotencyKey||'') &&
+      typeof input.title==='string' && input.title.trim().length>=2 && input.title.length<=160 &&
+      typeof input.subject==='string' && input.subject.trim().length>=2 && input.subject.length<=250 &&
+      (input.sourceUrl===undefined||input.sourceUrl===''||safePhotoReference(input.sourceUrl)),
+      'INVALID_LOCAL_EDIT','Enter a title, a subject and, if available, a public HTTPS source link.');
+    const id='CON-LOCAL-'+input.idempotencyKey;
+    const title=input.title.trim(),subject=input.subject.trim(),url=safePhotoReference(input.sourceUrl);
+    this.db.prepare('INSERT OR IGNORE INTO local_manual_stories VALUES(?,?,?,?,?)').run(id,title,subject,url,new Date().toISOString());
+    const row=this.db.prepare('SELECT * FROM local_manual_stories WHERE story_id=?').get(id);
+    requireThat(row.title===title && row.subject===subject && row.source_url===url,
+      'EDIT_CONFLICT','This new-story request already has different saved details.');
+    return id;
+  }
+
+  manualStories(storyId) {
+    const rows=storyId?this.db.prepare('SELECT * FROM local_manual_stories WHERE story_id=?').all(storyId):
+      this.db.prepare('SELECT * FROM local_manual_stories ORDER BY created_at DESC').all();
+    return rows.map(row=>({concept_id:row.story_id,title:row.title,subject:row.subject,stage:'draft',created_at:row.created_at,
+      updatedAt:row.created_at,format:'carousel',citations:row.source_url?[{source_url:row.source_url,source_name:'Story source'}]:[]}));
+  }
+
+  organization(id){const row=this.db.prepare('SELECT * FROM local_story_organization WHERE story_id=? ORDER BY version DESC LIMIT 1').get(id);return row?{trashed:false,...JSON.parse(row.data_json),version:row.version,updatedAt:row.updated_at}:{archived:false,pinned:false,trashed:false,version:0,updatedAt:null};}
   organize(story,input){
-    requireThat(input&&Object.keys(input).every(k=>['baseRevision','expectedVersion','archived','pinned'].includes(k))&&input.baseRevision===story.revision&&Number.isSafeInteger(input.expectedVersion)&&input.expectedVersion>=0&&['archived','pinned'].some(k=>Object.hasOwn(input,k))&&['archived','pinned'].every(k=>input[k]===undefined||typeof input[k]==='boolean'),'INVALID_LOCAL_EDIT','Use the current story and organization version with archive or pin choices.');
-    this.db.exec('BEGIN IMMEDIATE');try{const prior=this.organization(story.id);requireThat(prior.version===input.expectedVersion,'EDIT_CONFLICT','Another tab organized this story. Reload before continuing.');const data={archived:input.archived??prior.archived,pinned:input.pinned??prior.pinned};this.db.prepare('INSERT INTO local_story_organization VALUES(?,?,?,?)').run(story.id,prior.version+1,JSON.stringify(data),new Date().toISOString());this.db.exec('COMMIT');return this.organization(story.id);}catch(error){this.db.exec('ROLLBACK');throw error;}
+    const fields=['archived','pinned','trashed'];
+    requireThat(input&&Object.keys(input).every(k=>['baseRevision','expectedVersion','confirm',...fields].includes(k))&&input.baseRevision===story.revision&&Number.isSafeInteger(input.expectedVersion)&&input.expectedVersion>=0&&fields.some(k=>Object.hasOwn(input,k))&&fields.every(k=>input[k]===undefined||typeof input[k]==='boolean'),'INVALID_LOCAL_EDIT','Use the current post and organization version.');
+    requireThat(input.trashed!==true||input.confirm==='move_to_trash','TRASH_CONFIRMATION_REQUIRED','Confirm moving this post to recoverable Trash.');
+    this.db.exec('BEGIN IMMEDIATE');try{const prior=this.organization(story.id);requireThat(prior.version===input.expectedVersion,'EDIT_CONFLICT','Another tab organized this post. Reload before continuing.');const data={archived:input.archived??prior.archived,pinned:input.pinned??prior.pinned,trashed:input.trashed??prior.trashed};this.db.prepare('INSERT INTO local_story_organization VALUES(?,?,?,?)').run(story.id,prior.version+1,JSON.stringify(data),new Date().toISOString());this.db.exec('COMMIT');return this.organization(story.id);}catch(error){this.db.exec('ROLLBACK');throw error;}
   }
 
   get(storyId) {

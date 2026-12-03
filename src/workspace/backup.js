@@ -1,8 +1,9 @@
 import {createReadStream} from 'node:fs';
 import fs from 'node:fs/promises';import path from 'node:path';import {DatabaseSync,backup} from 'node:sqlite';import {createHash,randomUUID} from 'node:crypto';import {requireThat} from '../errors.js';
+import {PREVIEW_STAGING_DIRECTORY} from './previews.js';
 async function fileDigest(filename){const hash=createHash('sha256');let bytes=0;for await(const chunk of createReadStream(filename)){bytes+=chunk.length;hash.update(chunk);}return {bytes,sha256:hash.digest('hex')};}
-async function files(root,relative=''){
- const out=[];for(const entry of await fs.readdir(path.join(root,relative),{withFileTypes:true})){const name=path.posix.join(relative,entry.name);requireThat(!entry.isSymbolicLink(),'UNSAFE_BACKUP_PATH','Backups do not follow symbolic links.');if(entry.isDirectory())out.push(...await files(root,name));else {requireThat(entry.isFile(),'UNSAFE_BACKUP_PATH','Backups require regular files.');out.push(name);}}return out;
+async function files(root,relative='',skipStaging=false){
+ const out=[];for(const entry of await fs.readdir(path.join(root,relative),{withFileTypes:true})){const name=path.posix.join(relative,entry.name);requireThat(!entry.isSymbolicLink(),'UNSAFE_BACKUP_PATH','Backups do not follow symbolic links.');if(entry.isDirectory()){if(!skipStaging||name!==PREVIEW_STAGING_DIRECTORY)out.push(...await files(root,name,skipStaging));}else {requireThat(entry.isFile(),'UNSAFE_BACKUP_PATH','Backups require regular files.');out.push(name);}}return out;
 }
 export async function verifyWorkspaceBackup(root){
  const rootInfo=await fs.lstat(root);requireThat(rootInfo.isDirectory()&&!rootInfo.isSymbolicLink(),'UNSAFE_BACKUP_PATH','Choose a normal backup directory.');
@@ -14,11 +15,11 @@ export async function verifyWorkspaceBackup(root){
 }
 /** Private local backup only. Each SQLite snapshot is consistent; stores are not one global transaction. */
 export async function backupWorkspace({source='.local/workspace',destinationRoot='.local/backups',purpose='manual'}={}){
- const inventory=await files(source);const destination=path.join(destinationRoot,new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID().slice(0,8));await fs.mkdir(destination,{recursive:true,mode:0o700});
+ const inventory=await files(source,'',true);const destination=path.join(destinationRoot,new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID().slice(0,8));await fs.mkdir(destination,{recursive:true,mode:0o700});
  try{
   for(const name of inventory.filter(name=>name.endsWith('.sqlite'))){const target=path.join(destination,name);await fs.mkdir(path.dirname(target),{recursive:true,mode:0o700});const db=new DatabaseSync(path.join(source,name),{readOnly:true});try{await backup(db,target);}finally{db.close();}await fs.chmod(target,0o600);}
   // Copy immutable media after database snapshots so their referenced blobs are present.
-  for(const name of (await files(source)).filter(name=>name!=='backup-manifest.json'&&!/(?:\.sqlite|\.sqlite-wal|\.sqlite-shm)$/.test(name))){const target=path.join(destination,name);await fs.mkdir(path.dirname(target),{recursive:true,mode:0o700});await fs.copyFile(path.join(source,name),target);await fs.chmod(target,0o600);}
+  for(const name of (await files(source,'',true)).filter(name=>name!=='backup-manifest.json'&&!/(?:\.sqlite|\.sqlite-wal|\.sqlite-shm)$/.test(name))){const target=path.join(destination,name);await fs.mkdir(path.dirname(target),{recursive:true,mode:0o700});await fs.copyFile(path.join(source,name),target);await fs.chmod(target,0o600);}
   const entries=[];for(const name of (await files(destination)).sort()){const info=await fileDigest(path.join(destination,name));entries.push({path:name,...info});}
   const manifest={schemaVersion:1,purpose,createdAt:new Date().toISOString(),scope:'private_workspace_only',globalTransaction:false,engineConnectionIncluded:false,files:entries};await fs.writeFile(path.join(destination,'backup-manifest.json'),JSON.stringify(manifest,null,2),{mode:0o600});await verifyWorkspaceBackup(destination);return {destination,files:entries.length,verified:true};
  }catch(error){throw error;} // Preserve an interrupted backup for inspection; never discard source data.
