@@ -1,0 +1,49 @@
+[
+  {
+    "id": "forgotten-pop-culture",
+    "name": "Forgotten Pop Culture",
+    "topics": [
+      "overlooked cultural moments",
+      "music and fashion history",
+      "internet-era artifacts"
+    ],
+    "tone": "curious, understated, editorial",
+    "visual": "documented original archival photography",
+    "language": "en"
+  },
+  {
+    "id": "brazil",
+    "name": "Brazil",
+    "topics": [
+      "Brazilian music and art",
+      "design and architecture",
+      "regional cultural history"
+    ],
+    "tone": "culturally curious, specific, stylish",
+    "visual": "authentic documentary and archival photography",
+    "language": "en"
+  },
+  {
+    "id": "strange-history",
+    "name": "Strange History",
+    "topics": [
+      "unexpected real events",
+      "forgotten inventions"
+    ],
+    "tone": "factual, surprising, restrained",
+    "visual": "event-specific historical documentation",
+    "language": "en"
+  },
+  {
+    "id": "art-design",
+    "name": "Art & Design",
+    "topics": [
+      "installations",
+      "design movements",
+      "architecture"
+    ],
+    "tone": "visual, minimal, culturally informed",
+    "visual": "original creator or institutional archives",
+    "language": "en"
+  }
+]
