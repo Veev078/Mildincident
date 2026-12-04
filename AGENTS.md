@@ -1,5 +1,8 @@
 # Codex assignment — MILDINCIDENT V2
 
+## Current assignment
+Continue the implemented V2 app; follow [Sprint 2 — Editorial quality and connected production](docs/editorial-sprint-2.md) as the latest product direction. Preset flexibility, independent content/research languages, photography, caption, and integrated basic music are core requirements now, alongside the real Buffer handoff. The sprint supersedes earlier deferral of basic music; analytics and Muse expansion remain deferred.
+
 ## Mission
 Build a usable clean-room editorial application, not a collection of disconnected demos. Deliver the first complete vertical slice before improving individual features. Work autonomously through implementation and tests, then provide evidence of what actually works and what is blocked. Keep working when a nonessential dependency is missing; never pretend a mocked integration is live.
 
