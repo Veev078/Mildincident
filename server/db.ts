@@ -1,0 +1,216 @@
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import type { Asset, Brand, Idea, Media, PhotoEvidence, Receipt, ReceiptState, Story } from '../shared/domain.ts';
+import type { Target } from './config.ts';
+import { AppError } from './errors.ts';
+import { imageRights } from './rights.ts';
+
+type Row = Record<string, unknown>;
+export type StoredAsset = Asset & { checksum: string | null; perceptualHash: string | null; bytes: Buffer | null };
+export type AssetWrite = {
+  evidence: PhotoEvidence; width: number; height: number;
+  checksum: string | null; perceptualHash: string | null; bytes: Buffer | null;
+};
+export type Snapshot = {
+  target: Target; text: string; slides: Array<{ id: string; checksum: string; alt: string; x: number; y: number }>;
+  frame: Media['frame'];
+};
+export type Attempt = Receipt & { attemptId: string; snapshot: Snapshot; fingerprint: string; mediaIds: string[] };
+
+export const now = () => new Date().toISOString();
+const defaultMedia: Media = { frame: 'portrait', slides: [] };
+const applicationId = 0x4d495632;
+
+function storyFrom(row: Row): Story {
+  return {
+    id: String(row.id), brandId: String(row.brand_id), presetId: String(row.preset_id),
+    direction: String(row.direction), status: row.status as Story['status'],
+    idea: JSON.parse(String(row.idea)), caption: String(row.caption),
+    media: JSON.parse(String(row.media)), revision: Number(row.revision),
+    createdAt: String(row.created_at), updatedAt: String(row.updated_at),
+  };
+}
+
+function assetFrom(row: Row): StoredAsset {
+  const evidence = JSON.parse(String(row.evidence)) as PhotoEvidence;
+  const hasImage = row.bytes instanceof Uint8Array;
+  return {
+    ...evidence, id: String(row.id), width: Number(row.width), height: Number(row.height), hasImage,
+    eligibility: imageRights(evidence, hasImage),
+    checksum: row.checksum as string | null, perceptualHash: row.perceptual_hash as string | null,
+    bytes: hasImage ? Buffer.from(row.bytes as Uint8Array) : null,
+  };
+}
+
+export function publicAsset(asset: StoredAsset): Asset {
+  const { checksum: _checksum, perceptualHash: _hash, bytes: _bytes, ...rest } = asset;
+  return rest;
+}
+
+export function publicReceipt(attempt: Attempt | null): Receipt | null {
+  if (!attempt) return null;
+  const { attemptId: _id, snapshot: _snapshot, fingerprint: _fingerprint, mediaIds: _media, ...receipt } = attempt;
+  return receipt;
+}
+
+export class Store {
+  readonly db: DatabaseSync;
+  readonly fixture: boolean;
+
+  constructor(path: string, fixture: boolean, brands: Brand[]) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(path);
+    this.fixture = fixture;
+    try {
+      this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      this.transaction(() => {
+        const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
+        const id = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
+        const occupied = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get();
+        if ((occupied || version || id) && id !== applicationId) throw new Error('Choose a fresh MILDINCIDENT V2 database path.');
+        if (version > 1) throw new Error('This database needs a newer version of MILDINCIDENT.');
+        if (version === 0) {
+          this.db.exec(readFileSync(new URL('./migrations/001-initial.sql', import.meta.url), 'utf8'));
+          this.db.prepare('INSERT INTO workspace_meta VALUES (?, ?)').run('mode', fixture ? 'fixture' : 'editorial');
+          this.db.exec('PRAGMA application_id = ' + applicationId + '; PRAGMA user_version = 1');
+        }
+        const mode = this.db.prepare("SELECT value FROM workspace_meta WHERE key='mode'").get()?.value;
+        if (mode !== (fixture ? 'fixture' : 'editorial')) throw new Error('Use a separate database for fixture mode.');
+        const addBrand = this.db.prepare('INSERT INTO brands VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name');
+        for (const brand of brands) addBrand.run(brand.id, brand.name);
+      });
+      this.db.exec('PRAGMA journal_mode = WAL;');
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  transaction<T>(run: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = run();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  list(brand: string) {
+    return this.db.prepare('SELECT * FROM stories WHERE brand_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 250')
+      .all(brand).map(storyFrom);
+  }
+
+  get(brand: string, id: string) {
+    const row = this.db.prepare('SELECT * FROM stories WHERE brand_id=? AND id=?').get(brand, id);
+    if (!row) throw new AppError(404, 'story_missing', 'This story is unavailable in the selected brand.');
+    return storyFrom(row);
+  }
+
+  addIdeas(brand: string, preset: string, direction: string, ideas: Idea[]) {
+    return this.transaction(() => {
+      const insert = this.db.prepare(
+        'INSERT OR IGNORE INTO stories (id, brand_id, preset_id, direction, identity, status, idea, media, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      const saved: Story[] = [];
+      for (const idea of ideas) {
+        const id = randomUUID();
+        const identity = (idea.subject + '|' + idea.date + '|' + idea.place).normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}|]+/gu, ' ');
+        const at = now();
+        const result = insert.run(id, brand, preset, direction, identity, 'candidate', JSON.stringify(idea), JSON.stringify(defaultMedia), at, at);
+        if (result.changes) saved.push(this.get(brand, id));
+      }
+      return saved;
+    });
+  }
+
+  assertWritable(story: Story, revision?: number) {
+    if (revision !== undefined && story.revision !== revision) {
+      throw new AppError(409, 'revision_conflict', 'This story changed in another session. Reload before saving.');
+    }
+    const state = this.attempt(story.id)?.state;
+    if (state && state !== 'rejected') {
+      throw new AppError(409, 'handoff_locked', 'The approved revision is locked while its Buffer draft is tracked.');
+    }
+  }
+
+  edit(brand: string, id: string, revision: number, edit: { title?: string; angle?: string; caption?: string; media?: Media; decision?: 'approved' | 'declined' }) {
+    return this.transaction(() => {
+      const story = this.get(brand, id);
+      this.assertWritable(story, revision);
+      if (edit.decision && story.status !== 'candidate') throw new AppError(409, 'already_decided', 'This story already has an editorial decision.');
+      if ((edit.media || edit.caption !== undefined) && story.status !== 'approved') {
+        throw new AppError(409, 'needs_selection', 'Select this story for Studio first.');
+      }
+      if (edit.media) {
+        const assets = new Map(this.assets(id).map(asset => [asset.id, asset]));
+        if (edit.media.slides.some(slide => !assets.get(slide.id)?.hasImage)) {
+          throw new AppError(400, 'invalid_slides', 'Choose photographs with a verified preview from this story.');
+        }
+      }
+      const idea = { ...story.idea, title: edit.title ?? story.idea.title, angle: edit.angle ?? story.idea.angle };
+      const at = now();
+      this.db.prepare('UPDATE stories SET idea=?, caption=?, media=?, status=?, revision=revision+1, updated_at=? WHERE id=?')
+        .run(JSON.stringify(idea), edit.caption ?? story.caption, JSON.stringify(edit.media ?? story.media), edit.decision ?? story.status, at, id);
+      const event = edit.decision === 'approved' ? 'approve' : edit.decision === 'declined' ? 'decline' : 'edit';
+      this.db.prepare('INSERT INTO preference_events (story_id, brand_id, event, at) VALUES (?, ?, ?, ?)').run(id, brand, event, at);
+      return this.get(brand, id);
+    });
+  }
+
+  assets(storyId: string) {
+    return this.db.prepare('SELECT * FROM assets WHERE story_id=? ORDER BY rowid').all(storyId).map(assetFrom);
+  }
+
+  asset(storyId: string, id: string) {
+    const row = this.db.prepare('SELECT * FROM assets WHERE story_id=? AND id=?').get(storyId, id);
+    if (!row) throw new AppError(404, 'photo_missing', 'This photograph is unavailable.');
+    return assetFrom(row);
+  }
+
+  addAsset(storyId: string, asset: AssetWrite) {
+    const id = randomUUID();
+    const identity = asset.evidence.imageUrl || asset.checksum || asset.evidence.source;
+    const result = this.db.prepare(
+      'INSERT OR IGNORE INTO assets (id, story_id, identity, evidence, width, height, checksum, perceptual_hash, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, storyId, identity, JSON.stringify(asset.evidence), asset.width, asset.height, asset.checksum, asset.perceptualHash, asset.bytes, now());
+    return result.changes ? this.asset(storyId, id) : null;
+  }
+
+  updateEvidence(story: Story, assetId: string, evidence: PhotoEvidence) {
+    this.assertWritable(story);
+    this.db.prepare('UPDATE assets SET evidence=? WHERE story_id=? AND id=?')
+      .run(JSON.stringify(evidence), story.id, assetId);
+  }
+
+  attempt(storyId: string): Attempt | null {
+    const row = this.db.prepare('SELECT * FROM publication_receipts WHERE story_id=?').get(storyId);
+    if (!row) return null;
+    return {
+      attemptId: String(row.attempt_id), state: row.state as ReceiptState, postId: row.provider_id as string | null,
+      expectedRevision: Number(row.revision), fingerprint: String(row.fingerprint),
+      snapshot: JSON.parse(String(row.snapshot)), mediaIds: JSON.parse(String(row.media_ids)),
+      message: String(row.message), checkedAt: String(row.checked_at), fixture: this.fixture,
+    };
+  }
+
+  reserve(story: Story, snapshot: Snapshot, fingerprint: string) {
+    this.assertWritable(story);
+    const id = randomUUID();
+    this.db.prepare(
+      "INSERT INTO publication_receipts (story_id,attempt_id,state,revision,fingerprint,snapshot,message,checked_at) VALUES (?, ?, 'preparing', ?, ?, ?, ?, ?) ON CONFLICT(story_id) DO UPDATE SET attempt_id=excluded.attempt_id,state='preparing',revision=excluded.revision,fingerprint=excluded.fingerprint,snapshot=excluded.snapshot,provider_id=NULL,media_ids='[]',message=excluded.message,checked_at=excluded.checked_at",
+    ).run(story.id, id, story.revision, fingerprint, JSON.stringify(snapshot), 'Checking the channel and preparing the approved images.', now());
+    return id;
+  }
+
+  updateAttempt(storyId: string, attemptId: string, previous: ReceiptState, state: ReceiptState, message: string, postId?: string, mediaIds?: string[]) {
+    const result = this.db.prepare(
+      'UPDATE publication_receipts SET state=?,message=?,provider_id=coalesce(?,provider_id),media_ids=coalesce(?,media_ids),checked_at=? WHERE story_id=? AND attempt_id=? AND state=?',
+    ).run(state, message, postId ?? null, mediaIds ? JSON.stringify(mediaIds) : null, now(), storyId, attemptId, previous);
+    return Boolean(result.changes);
+  }
+}

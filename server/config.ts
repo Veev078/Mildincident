@@ -1,0 +1,53 @@
+import { z } from 'zod';
+import { identifier, text, type Brand, type Preset } from '../shared/domain.ts';
+import presetsJson from '../config/presets.json' with { type: 'json' };
+
+export type Target = { organizationId: string; channelId: string; handle: string };
+export type Configuration = {
+  databasePath: string; fixture: boolean; host: string; port: number;
+  password: string; sessionKey: string; secureCookies: boolean;
+  brands: Brand[]; targets: Map<string, Target>;
+  openaiKey: string | undefined; reasoningModel: string; visionModel: string;
+  bufferToken: string | undefined; allowBuffer: boolean;
+  sourceHosts: string[]; contact: string;
+};
+
+export const presets: Preset[] = presetsJson;
+const brandsSchema = z.array(z.object({
+  id: identifier, name: text(70),
+  target: z.object({ organizationId: text(100), channelId: text(100), handle: text(100) }).optional(),
+})).min(1).max(20);
+
+export function configuration(env: NodeJS.ProcessEnv = process.env): Configuration {
+  const fixture = env.MI_FIXTURE_MODE === '1';
+  const brands = brandsSchema.parse(env.MI_BRANDS_JSON ? JSON.parse(env.MI_BRANDS_JSON) : [
+    { id: 'mildincident', name: 'MILDINCIDENT' },
+  ]);
+  const targets = new Map<string, Target>();
+  for (const { id, target } of brands) {
+    if (target && !fixture) targets.set(id, target);
+  }
+  if (new Set(brands.map(b => b.id)).size !== brands.length) throw new Error('Brand IDs must be unique.');
+  if (new Set([...targets.values()].map(t => t.channelId)).size !== targets.size) {
+    throw new Error('Each brand must have its own Buffer channel.');
+  }
+  if (fixture && brands.some(b => b.id === 'mildincident')) {
+    targets.set('mildincident', { organizationId: 'fixture-org', channelId: 'fixture-instagram', handle: 'fixture-instagram' });
+  }
+  return {
+    databasePath: env.MI_DB_PATH || (fixture ? '.local/fixtures.sqlite' : 'data/mildincident-v2.sqlite'),
+    fixture, host: env.HOST || '127.0.0.1',
+    port: z.coerce.number().int().min(1).max(65535).parse(env.PORT || 3000),
+    password: env.MI_STUDIO_PASSWORD || '',
+    sessionKey: env.MI_SESSION_KEY || '',
+    secureCookies: env.MI_SECURE_COOKIES !== '0',
+    brands: brands.map(({ id, name }) => ({ id, name })), targets,
+    openaiKey: fixture ? undefined : env.OPENAI_API_KEY,
+    reasoningModel: env.MI_REASONING_MODEL || 'gpt-5.4-mini',
+    visionModel: env.MI_VISION_MODEL || 'gpt-5.4-mini',
+    bufferToken: fixture ? undefined : env.BUFFER_ACCESS_TOKEN,
+    allowBuffer: fixture || env.MI_ENABLE_BUFFER_DRAFTS === '1',
+    sourceHosts: (env.MI_SOURCE_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean),
+    contact: env.MI_SOURCE_CONTACT || 'MILDINCIDENT-V2 editorial research',
+  };
+}
