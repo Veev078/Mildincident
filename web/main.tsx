@@ -49,7 +49,7 @@ function NavLink({ to, active, onNavigate, children }: { to: string; active?: bo
     onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) { event.preventDefault(); onNavigate(to); } }}>{children}</a>;
 }
 
-function Archive({ stories, navigate, pick }: { stories: Story[]; navigate: (path: string) => void; pick: (id: string) => void }) {
+function Archive({ stories, navigate, pick, review }: { stories: Story[]; navigate: (path: string) => void; pick: (id: string) => void; review: (story: Story) => void }) {
   return <main className="page secondary-page" id="main-content">
     <div className="page-heading"><div><h1>Archive<span>.</span></h1><p>Stories and decisions from this workspace.</p></div><button className="button" onClick={() => navigate('/discover')}><Compass size={16} /> Discover stories</button></div>
     {stories.length === 0 ? <section className="empty compact"><FolderOpen size={28} /><h2>Your archive is empty</h2><p>Stories appear here after the first discovery run.</p></section>
@@ -57,7 +57,7 @@ function Archive({ stories, navigate, pick }: { stories: Story[]; navigate: (pat
         {stories.map(story => <article key={story.id} className="archive-row">
           <div><span className="eyebrow">{story.idea.date} · {story.idea.place}</span><h2>{story.idea.title}</h2></div>
           <span className={'pill ' + (story.status === 'approved' ? 'ready' : '')}>{story.status === 'approved' ? 'In Studio' : story.status === 'declined' ? 'Skipped' : story.creative.savedForLater ? 'Saved for later' : 'Idea'}</span>
-          {story.status === 'approved' ? <button className="button icon" aria-label={'Open ' + story.idea.title} onClick={() => pick(story.id)}><ArrowDownRight size={18} /></button> : <span />}
+          {story.status === 'approved' ? <button className="button icon" aria-label={'Open ' + story.idea.title} onClick={() => pick(story.id)}><ArrowDownRight size={18} /></button> : story.status === 'candidate' ? <button className="button" onClick={() => review(story)}>Review idea <ArrowDownRight size={16} /></button> : <span />}
         </article>)}
       </section>}
   </main>;
@@ -132,7 +132,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
     {active === 'studio' && id && <Studio key={brand + '/' + id} id={id} brand={currentBrand} data={data} onUpdate={updateStory} onBack={() => navigate('/discover')} />}
     {active === 'studio' && !id && <main className="page secondary-page" id="main-content"><div className="page-heading"><div><h1>Studio<span>.</span></h1><p>Compose the caption and carousel.</p></div></div>
       <section className="empty compact"><Images size={30} /><h2>Select a story to edit</h2><button className="button primary" onClick={() => navigate('/discover')}>Open Discover <ArrowRight size={16} /></button></section></main>}
-    {active === 'archive' && <Archive stories={stories} navigate={navigate} pick={pick} />}
+    {active === 'archive' && <Archive stories={stories} navigate={navigate} pick={pick} review={story => { localStorage.setItem('mi-discover-preset:' + brand, story.presetId); navigate('/discover'); }} />}
     {active === 'insights' && <main className="page secondary-page" id="main-content"><div className="page-heading"><div><h1>Insights<span>.</span></h1></div></div>
       <section className="empty compact"><BarChart3 size={29} /><h2>No post observations yet</h2><p>This workspace tracks V2 stories. Published-post metrics are unavailable.</p></section></main>}
     {!['discover', 'studio', 'archive', 'insights'].includes(active) && <main className="page secondary-page" id="main-content">
