@@ -8,7 +8,7 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
   data: Bootstrap; brand: string; stories: Story[];
   onIdeas: (stories: Story[]) => void; onUpdate: (story: Story) => void; onOpen: (id: string) => void;
 }) {
-  const [presetId, setPreset] = useState(data.presets[0].id);
+  const [presetId, setPreset] = useState(() => localStorage.getItem('mi-discover-preset:' + brand) || data.presets[0].id);
   const [presets, setPresets] = useState(data.presets);
   const [editor, setEditor] = useState<'new' | Preset | null>(null);
   const [language, setLanguage] = useState<Preset['language'] | ''>('');
@@ -31,7 +31,7 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
     return () => { active = false; };
   }, [presetsEndpoint]);
 
-  function pick(preset: Preset) { setPreset(preset.id); setLanguage(''); setError(''); setNotice(''); }
+  function pick(preset: Preset) { localStorage.setItem('mi-discover-preset:' + brand, preset.id); setPreset(preset.id); setLanguage(''); setError(''); setNotice(''); }
   function savedPreset(saved: Preset) {
     setPresets(items => items.some(item => item.id === saved.id)
       ? items.map(item => item.id === saved.id ? saved : item) : [...items, saved]);
