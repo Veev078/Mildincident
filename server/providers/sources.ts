@@ -27,10 +27,10 @@ export function normalized(text: string) {
 const contains = (hay: string, needle: string) => needle.length > 2 && (' ' + hay + ' ').includes(' ' + needle + ' ');
 
 const months = [
-  'jan january janeiro enero', 'feb february fevereiro febrero', 'mar march marco marzo',
-  'apr april abril', 'may maio mayo', 'jun june junho junio', 'jul july julho julio',
-  'aug august agosto', 'sep sept september setembro septiembre', 'oct october outubro octubre',
-  'nov november novembro noviembre', 'dec december dezembro diciembre',
+  'jan january janeiro enero janvier', 'feb february fevereiro febrero fevrier', 'mar march marco marzo mars',
+  'apr april abril avril', 'may maio mayo mai', 'jun june junho junio juin', 'jul july julho julio juillet',
+  'aug august agosto aout', 'sep sept september setembro septiembre septembre', 'oct october outubro octubre octobre',
+  'nov november novembro noviembre novembre', 'dec december dezembro diciembre decembre',
 ].flatMap((words, index) => words.split(' ').map(word => [word, index + 1] as const));
 const monthByWord = new Map(months);
 
@@ -58,7 +58,10 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   if (/\b(reenactment|reenacted|inspired by|replica of|stock photo|ai generated)\b/.test(wording)) {
     return { relevance: 'rejected', matchNote: 'The original record describes a reenactment, derivative or illustrative substitute.' } as const;
   }
-  if (!hits) {
+  const genericTitle = /^(untitled|sem titulo|sin titulo|sans titre|unknown|unidentified)( \d+)?$/.test(normalized(idea.subject));
+  const namedAlias = idea.aliases.some(alias => contains(wording, normalized(alias)));
+  const matchingMaker = idea.context.some(name => contains(normalized(photo.creator), normalized(name)));
+  if (!hits || (genericTitle && !namedAlias && !(when && where && matchingMaker))) {
     return { relevance: 'uncertain', matchNote: 'The original image record does not identify this exact subject.' } as const;
   }
   if (['artwork', 'collection', 'event'].includes(idea.kind) && years.length && recordYears.length && !years.some(year => recordYears.includes(year))) {
@@ -76,12 +79,39 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   return { relevance: 'exact', matchNote: 'The original image record identifies the specific subject' + (idea.kind === 'event' ? ', date and location.' : '.') } as const;
 }
 
+export function subjectsFor(idea: Idea): Idea[] {
+  return idea.commission?.items.length ? idea.commission.items.map(item => ({
+    ...idea, ...item, context: [],
+  })) : [idea];
+}
+
+export function identify(idea: Idea, photo: PhotoEvidence) {
+  const priority = { exact: 3, contextual: 2, uncertain: 1, rejected: 0 };
+  const matched = subjectsFor(idea).map(subject => ({ subject, ...classify(subject, photo) }))
+    .sort((a, b) => priority[b.relevance] - priority[a.relevance]);
+  const best = matched[0];
+  if (matched[1]?.relevance === 'exact' && best.relevance === 'exact') {
+    return { subject: best.subject, relevance: 'contextual' as const, matchNote: 'The page describes multiple items without identifying which one this image shows.' };
+  }
+  return best;
+}
+
+export function confirmSparseRecord(subject: Idea, photo: PhotoEvidence, visibleIdentity: string | null) {
+  if (!visibleIdentity || photo.relevance === 'rejected') return false;
+  const names = [subject.subject, ...subject.aliases].map(normalized).filter(name => name.length >= 5);
+  const record = normalized(photo.title + ' ' + photo.description);
+  const visible = normalized(visibleIdentity);
+  // The bytes must add independent identity evidence, and must agree with the original's subject record.
+  return names.some(name => contains(record, name) && contains(visible, name))
+    && classify(subject, { ...photo, description: photo.description + ' ' + visibleIdentity }).relevance === 'exact';
+}
+
 export function photoQueries(idea: Idea, direction: string, example?: PhotoEvidence, preset?: Preset) {
   const name = idea.subject.replace(/"/g, '');
   const year = idea.date.match(/\b\d{4}\b/)?.[0] || '';
   const exact = ['"' + name + '"', year, idea.place, ...idea.context.slice(0, 2)].filter(Boolean).join(' ');
   const specialist = { event: 'photographer archive original contact sheet', artwork: 'exhibition installation views gallery archive', collection: 'lookbook runway archive photographer', person: 'photographer original portrait archive', place: 'architect archive original photographs', object: 'catalogue collection original photograph' };
-  const localized = { 'pt-BR': 'acervo fotográfico fotografia de época', en: 'original photographic archive', es: 'archivo fotográfico colección original', fr: 'archives photographiques fonds original' };
+  const localized = { 'pt-BR': 'acervo fotográfico ficha catalográfica imagem original', en: 'original photographic archive', es: 'archivo fotográfico colección original', fr: 'archives photographiques fonds original' };
   const languages = preset?.researchLanguages.length ? preset.researchLanguages
     : /\bbrazil\b|brasil|recife|são paulo/i.test(idea.place + ' ' + idea.context.join(' ')) ? ['pt-BR'] as const : ['en'] as const;
   const local = languages.slice(0, 3).map((language, index) => {
@@ -183,31 +213,104 @@ function imageObjects(node: unknown, remaining = 5): Json[] {
   return [...own, ...['@graph', 'image', 'associatedMedia', 'primaryImageOfPage', 'mainEntity'].flatMap(key => imageObjects(entry[key], remaining - 1))];
 }
 
+function iiifText(value: unknown): string {
+  if (typeof value === 'string') return limited(value);
+  if (!value || typeof value !== 'object') return '';
+  if (Array.isArray(value)) return value.slice(0, 8).map(iiifText).filter(Boolean).join(' · ');
+  const entry = object(value);
+  if (entry['@value']) return limited(entry['@value']);
+  return iiifText(entry.pt || entry['pt-BR'] || entry.en || entry.none || Object.values(entry)[0]);
+}
+
+export function parseManifest(json: unknown, url: string, source = url): PhotoEvidence[] {
+  const manifest = object(json);
+  const contexts = [manifest['@context'], ...array(manifest['@context'])].map(string);
+  if (!contexts.some(context => /^https?:\/\/iiif\.io\/api\/presentation\/[23]\//.test(context))
+      || !['Manifest', 'sc:Manifest'].includes(string(manifest.type || manifest['@type']))) return [];
+  const title = iiifText(manifest.label);
+  const summary = iiifText(manifest.summary || manifest.description);
+  const metadata = array(manifest.metadata).slice(0, 14).map(value => {
+    const item = object(value);
+    return { label: normalized(iiifText(item.label)), value: iiifText(item.value) };
+  });
+  const field = (pattern: RegExp) => metadata.find(entry => pattern.test(entry.label))?.value || '';
+  const date = field(/^(date|data|created|data de criacao|date created)$/);
+  const creator = field(/^(creator|criador|author|autor|photographer|fotografo|artist|artista)$/);
+  const credit = [iiifText(object(manifest.requiredStatement).value), iiifText(manifest.attribution), field(/^(rights|credit|copyright|direitos)$/)].filter(Boolean).join(' · ');
+  const canvases = [...array(manifest.items), ...array(object(array(manifest.sequences)[0]).canvases)].slice(0, 8);
+  return canvases.flatMap(value => {
+    const canvas = object(value);
+    const paintings = array(canvas.items).slice(0, 3).flatMap(page => array(object(page).items).slice(0, 4))
+      .concat(array(canvas.images).slice(0, 4)).map(object)
+      .filter(item => ['painting', 'sc:painting'].includes(string(item.motivation)));
+    return paintings.flatMap(painting => {
+      const image = object(painting.body || painting.resource);
+      if (!['Image', 'dctypes:Image'].includes(string(image.type || image['@type'])) && !/^image\//.test(string(image.format))) return [];
+      const service = object(array(image.service)[0] || image.service);
+      const serviceId = clean(service.id || service['@id'], url);
+      const isV3 = service.type === 'ImageService3';
+      const isV2 = service.type === 'ImageService2' || /\/image\/2\//.test(string(service['@context']));
+      const width = typeof image.width === 'number' && image.width > 0 ? Math.min(image.width, 1600) : 1600;
+      const imageUrl = serviceId && (isV2 || isV3) ? serviceId.replace(/\/$/, '') + '/full/' + width + ',/0/default.jpg'
+        : clean(image.id || image['@id'], url);
+      if (!imageUrl) return [];
+      // A collection, manifest or canvas statement can describe other material. Only a
+      // declaration on this painting body establishes automatic image reuse.
+      const license = licenseUri(image.rights || image.license);
+      const sourceFlags = restrictions([credit, iiifText(canvas.requiredStatement), iiifText(image.rights), iiifText(image.license)].join(' '));
+      if (license && [manifest.rights, manifest.license, canvas.rights, canvas.license].map(licenseUri)
+        .some(declaration => declaration && declaration.replace(/\/$/, '') !== license.replace(/\/$/, ''))) {
+        sourceFlags.push('The IIIF record has conflicting rights declarations.');
+      }
+      return [evidence(source, {
+        imageUrl, title: limited(iiifText(image.label) || iiifText(canvas.label) || (canvases.length === 1 ? title : ''), 230),
+        description: [canvases.length === 1 ? title : '', canvases.length === 1 ? summary : '', ...metadata.filter(entry => /place|location|local|description|descricao/.test(entry.label)).map(entry => entry.value)].filter(Boolean).join(' · ').slice(0, 1500),
+        creator: creator.slice(0, 180), date: date.slice(0, 100),
+      }, itemRights(url, license, license ? 'The painting resource in this original IIIF manifest declares its own license.' : credit.slice(0, 1100), sourceFlags, license ? 'image-object' : 'lead'))];
+    });
+  }).slice(0, 12);
+}
+
 export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
   const $ = load(html);
   const og = clean($('meta[property="og:image"]').attr('content'), url);
+  const content = $('main, article, [role=main]').first();
+  const pageTitle = limited(content.find('h1').first().text() || $('h1').first().text(), 230);
+  const pageSummary = limited($('meta[name=description]').attr('content'));
+  function imageSource(image: ReturnType<typeof $>) {
+    const srcset = image.attr('data-srcset') || image.attr('srcset') || image.closest('picture').find('source[srcset]').last().attr('srcset') || '';
+    const variants = srcset.split(',').map(value => value.trim().split(/\s+/)).filter(parts => /^\d+w$/.test(parts[1] || ''))
+      .sort((a, b) => parseInt(b[1], 10) - parseInt(a[1], 10));
+    const resized = variants.find(([, size]) => parseInt(size, 10) <= 2400 && parseInt(size, 10) >= 800);
+    return clean(image.attr('data-full') || image.attr('data-original') || resized?.[0] ||
+      image.attr('data-src') || image.attr('data-lazy-src') || image.attr('src'), url);
+  }
   const entries = $('script[type="application/ld+json"]').slice(0, 18).toArray().flatMap(node => {
     try { return imageObjects(JSON.parse($(node).text())); } catch { return []; }
   }).map(item => ({ item, image: clean(item.contentUrl || item.url, url) })).filter(item => item.image);
-  const figures = $('figure').slice(0, 36).toArray().flatMap(node => {
-    const image = $(node).find('img').first();
-    const src = clean(image.attr('data-src') || image.attr('src'), url);
-    const caption = $(node).find('figcaption').first();
+  const figures = $('figure img, .wp-caption img, main img, article img, [role=main] img').slice(0, 36).toArray().flatMap(node => {
+    const image = $(node);
+    const src = imageSource(image);
+    const caption = image.closest('figure, .wp-caption').find('figcaption, .wp-caption-text').first();
     const figureText = limited(caption.text());
-    if (!src || !figureText) return [];
+    const alt = limited(image.attr('alt'), 230);
+    if (!src || (!figureText && !alt) || (!figureText && /^(logo|icon|banner|avatar|placeholder|thumbnail|foto|imagem|image|photo)\s*\d*$/i.test(alt))) return [];
     return [{
-      src, figureText, alt: limited(image.attr('alt'), 230),
+      src, figureText, alt,
       credit: limited(caption.find('[itemprop=creator], .photo-credit, .credit').first().text(), 160),
       date: limited(caption.find('time[datetime]').first().attr('datetime'), 100),
       license: clean(caption.find('a[rel~=license]').first().attr('href'), url),
     }];
   });
-  return [...new Set([og, ...entries.map(entry => entry.image), ...figures.map(figure => figure.src)].filter(Boolean))]
+  const primaryAlt = limited($('meta[property="og:image:alt"]').attr('content'), 230);
+  // An uncaptioned site-wide Open Graph image is not an originating image record.
+  const labelledPrimary = og && primaryAlt && pageTitle ? og : '';
+  return [...new Set([labelledPrimary, ...entries.map(entry => entry.image), ...figures.map(figure => figure.src)].filter(Boolean))]
     .slice(0, 18).flatMap(imageUrl => {
       const record = entries.find(entry => entry.image === imageUrl)?.item || {};
       const figure = figures.find(item => item.src === imageUrl);
-      const imageTitle = limited(record.name || record.caption || figure?.alt || figure?.figureText, 230);
-      const description = [limited(record.description), limited(record.caption), figure?.figureText].filter(Boolean).join(' · ').slice(0, 1500);
+      const imageTitle = limited(record.name || record.caption || figure?.alt || figure?.figureText || (imageUrl === labelledPrimary ? primaryAlt : ''), 230);
+      const description = [limited(record.description), limited(record.caption), figure?.figureText, imageUrl === labelledPrimary ? pageTitle + ' · ' + pageSummary : ''].filter(Boolean).join(' · ').slice(0, 1500);
       if (!imageTitle && !description) return [];
       const credit = limited(record.creditText || object(record.creator).name || object(array(record.creator)[0]).name || record.creator || figure?.credit, 160);
       const license = licenseUri(record.license) || figure?.license || '';
@@ -220,11 +323,47 @@ export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
       if (record.acquireLicensePage && !license) flags.push('The original page requires obtaining a separate license.');
       return [evidence(url, {
         imageUrl, title: imageTitle || description.slice(0, 200), creator: credit,
-        date: limited(record.dateCreated || record.datePublished || figure?.date, 100),
+        date: limited(record.dateCreated || figure?.date, 100),
         description,
       }, license ? itemRights(url, license, 'The original page associates this license with the specific image record.', flags, 'image-object')
         : itemRights(url, '', rightsText, flags, 'lead'))];
     });
+}
+
+const brasilianaHost = 'brasilianafotografica.bn.gov.br';
+const isBrasilianaItem = (url: URL) => url.hostname === brasilianaHost && /^\/brasiliana\/handle\/[\w.]+\/\d+\/?$/.test(url.pathname);
+
+export function parseBrasilianaItem(html: string, url: string): PhotoEvidence | null {
+  if (!isBrasilianaItem(publicUrl(url))) return null;
+  const $ = load(html);
+  const meta = (names: string[]) => {
+    const wanted = new Set(names.map(name => name.toLowerCase()));
+    return $('meta[name][content]').toArray().flatMap(node => wanted.has(($(node).attr('name') || '').toLowerCase())
+      ? [limited($(node).attr('content'))] : []).filter(Boolean);
+  };
+  const title = meta(['dc.title', 'dc.title.alternative', 'citation_title'])[0] || limited($('h1').first().text(), 230);
+  const links = $('a[href]').slice(0, 200).toArray().flatMap(node => {
+    const href = clean($(node).attr('href'), url);
+    if (!href) return [];
+    const file = new URL(href);
+    return file.hostname === brasilianaHost && /^\/brasiliana\/bitstream\//.test(file.pathname)
+      && /\.(jpeg|jpg|png|webp)$/i.test(file.pathname) ? [href] : [];
+  });
+  // DSpace item rights are usable only when they name a supported license URL
+  // and the item and original image file have an unambiguous one-to-one association.
+  const originals = [...new Set(links)];
+  if (!title || originals.length !== 1) return null;
+  const terms = meta(['dc.rights', 'dc.rights.uri']);
+  const licenses = [...new Set(terms.filter(term => /^https?:\/\/creativecommons\.org\//i.test(term)).map(term => term.replace(/\/$/, '')))];
+  const permission = licenses.length === 1 ? licenses[0] : '';
+  const flags = restrictions(terms.join(' · '));
+  if (licenses.length > 1) flags.push('The catalogue item contains different license declarations.');
+  return evidence(url, {
+    imageUrl: originals[0], title: title.slice(0, 230),
+    creator: (meta(['dc.creator', 'dc.contributor.author', 'citation_author'])[0] || '').slice(0, 180),
+    date: (meta(['dc.date.created', 'dc.date.issued', 'dc.date.original', 'citation_date'])[0] || '').slice(0, 100),
+    description: [title, ...meta(['dc.description', 'dc.description.abstract', 'dc.coverage.spatial', 'dc.subject'])].join(' · ').slice(0, 1500),
+  }, itemRights(url, permission, terms.join(' · ').slice(0, 1100), flags, permission ? 'item-record' : 'lead'));
 }
 
 const archiveAdapters = [artInstitute, libraryOfCongress, metMuseum];
@@ -244,7 +383,22 @@ export class OriginalSources {
       }));
   }
 
-  async searchArchive(idea: Idea) {
+  async searchArchive(idea: Idea, preset?: Preset) {
+    if (preset?.researchLanguages.includes('pt-BR') && /brasil|brazil/i.test(idea.place + ' ' + preset.geography)) {
+      const url = new URL('https://' + brasilianaHost + '/brasiliana/discover');
+      url.search = new URLSearchParams({ query: '"' + (idea.aliases[0] || idea.subject).replace(/"/g, '') + '"', rpp: '8' }).toString();
+      return measured('brasiliana', 'item_search', async () => {
+        const response = await this.http.get(url.href, 2_000_000, 'text/html');
+        const $ = load(response.bytes.toString('utf8'));
+        const links = $('a[href]').slice(0, 350).toArray().flatMap(node => {
+          const candidate = clean($(node).attr('href'), response.url);
+          const label = normalized($(node).text());
+          return candidate && isBrasilianaItem(new URL(candidate))
+            && [idea.subject, ...idea.aliases].some(name => contains(label, normalized(name))) ? [candidate] : [];
+        });
+        return [...new Set(links)].slice(0, 5);
+      });
+    }
     if (idea.kind === 'artwork' || idea.kind === 'object') {
       const url = new URL('https://api.artic.edu/api/v1/artworks/search');
       url.search = new URLSearchParams({ q: idea.subject, fields: 'id,title', limit: '5' }).toString();
@@ -270,9 +424,47 @@ export class OriginalSources {
       const photo = await adapter.get(parsed, this.http);
       return photo ? [photo] : [];
     }
-    const result = await this.http.get(parsed.href, 2_000_000, 'text/html');
-    if (!result.contentType.toLowerCase().includes('text/html') || !originalHost(result.url, subject)) return [];
-    return parseOriginalPage(result.bytes.toString('utf8'), result.url);
+    const result = await this.http.get(parsed.href, 2_500_000, 'text/html,application/ld+json,application/json');
+    if (!originalHost(result.url, subject)) return [];
+    const type = result.contentType.toLowerCase();
+    if (type.includes('json')) return parseManifest(JSON.parse(result.bytes.toString('utf8')), result.url);
+    if (!type.includes('text/html')) return [];
+    const html = result.bytes.toString('utf8');
+    const item = parseBrasilianaItem(html, result.url);
+    const photos = [...(item ? [item] : []), ...parseOriginalPage(html, result.url)];
+    const $ = load(html);
+    const manifestLinks = $('link[href], a[href], [data-iiif-manifest]').slice(0, 350).toArray().flatMap(node => {
+      const link = $(node);
+      const manifest = link.attr('data-iiif-manifest');
+      const href = link.attr('href');
+      const tagged = /iiif|manifest/i.test([link.attr('rel'), link.attr('type'), link.text()].join(' '));
+      const candidate = clean(manifest || (tagged ? href : ''), result.url);
+      return candidate && (manifest || /manifest/i.test(candidate) || /iiif/i.test(candidate))
+        && originalHost(candidate, subject) ? [candidate] : [];
+    });
+    const manifests = await Promise.allSettled([...new Set(manifestLinks)].slice(0, 2).map(async link => {
+      const response = await this.http.get(link, 2_500_000, 'application/ld+json,application/json');
+      if (!response.contentType.toLowerCase().includes('json') || !originalHost(response.url, subject)) return [];
+      return parseManifest(JSON.parse(response.bytes.toString('utf8')), response.url, result.url);
+    }));
+    const failed = manifests.find(response => response.status === 'rejected');
+    if (!photos.length && failed && manifests.every(response => response.status === 'rejected')) throw failed.reason;
+    const combined = [...manifests.flatMap(response => response.status === 'fulfilled' ? response.value : []), ...photos];
+    const byImage = new Map<string, PhotoEvidence>();
+    for (const photo of combined) {
+      if (!photo.imageUrl) continue;
+      const prior = byImage.get(photo.imageUrl);
+      if (!prior) { byImage.set(photo.imageUrl, photo); continue; }
+      const better = prior.rights.kind === 'lead' && photo.rights.kind !== 'lead' ? photo : prior;
+      const flags = [...new Set([...prior.rights.flags, ...photo.rights.flags])];
+      if (prior.rights.license && photo.rights.license &&
+          prior.rights.license.replace(/\/$/, '') !== photo.rights.license.replace(/\/$/, '')) {
+        flags.push('The original source has conflicting item-license declarations.');
+      }
+      byImage.set(photo.imageUrl, { ...better, rights: { ...better.rights, flags } });
+    }
+    return [...byImage.values()];
+
   }
 
   async permission(asset: PhotoEvidence, request: { url: string; holder: string; grant: string }) {

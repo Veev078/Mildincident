@@ -8,13 +8,33 @@ export const httpsUrl = z.string().max(1800).url().refine(value => {
 export const identifier = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 export const sourceSchema = z.object({ title: text(220), url: httpsUrl, evidence: text(1600) });
 export const leadSchema = z.object({ url: httpsUrl, note: text(300) });
+export const storyFormats = {
+  'hidden-detail': 'Hidden detail or origin', 'visual-mystery': 'Visual mystery', parallel: 'Parallel',
+  'myth-correction': 'Myth correction', roundup: 'Curated roundup', anniversary: 'Anniversary',
+  object: 'One object, one story', geography: 'Cultural geography', project: 'Creative project',
+} as const;
+export const storyFormat = z.enum(Object.keys(storyFormats) as [keyof typeof storyFormats, ...(keyof typeof storyFormats)[]]);
+export type StoryFormat = z.infer<typeof storyFormat>;
+const subjectKind = z.enum(['event', 'artwork', 'person', 'collection', 'place', 'object']);
+export const storyItem = z.object({
+  subject: text(180), kind: subjectKind, date: text(100), place: text(140), aliases: z.array(text(140)).max(5),
+  evidenceUrls: z.array(httpsUrl).min(1).max(3),
+});
+const score = z.number().int().min(0).max(4);
+export const commissionSchema = z.object({
+  format: storyFormat, pitch: text(460), cover: text(230),
+  scores: z.object({ curiosity: score, accessibility: score, visual: score, relevance: score, narrative: score, evidence: score }),
+  items: z.array(storyItem).max(5),
+});
+export const coverCheck = z.enum(['ready', 'exact', 'lead', 'limited', 'unavailable']);
 export const ideaSchema = z.object({
   title: text(170),
   angle: text(1100),
   detail: text(360).optional(),
   why: text(360).optional(),
   subject: text(180),
-  kind: z.enum(['event', 'artwork', 'person', 'collection', 'place', 'object']),
+  kind: subjectKind,
+  commission: commissionSchema.optional(),
   date: text(100),
   place: text(140),
   aliases: z.array(text(140)).max(5),
@@ -38,7 +58,25 @@ export const mediaSchema = z.object({
 export const permissionSchema = z.object({
   url: httpsUrl, holder: text(180), grant: z.string().trim().min(40).max(1100),
 });
-export type Idea = z.infer<typeof ideaSchema>;
+export type Idea = z.infer<typeof ideaSchema> & {
+  batch?: string;
+  batchRank?: number;
+  visuals: { check?: z.infer<typeof coverCheck>; preview?: string; hasPreview?: boolean; previewAlt?: string; coverCredit?: string; coverSource?: string };
+};
+export const creativeReference = z.object({
+  source: text(240), observedOn: z.string().date(), audience: text(180),
+  observation: text(700), metrics: z.string().trim().max(300),
+  hypothesis: text(500), confidence: z.enum(['low', 'medium', 'high']),
+  experiment: text(420), active: z.boolean(),
+}).strict();
+export type CreativeReference = z.infer<typeof creativeReference> & { revision: number };
+export type CreativeGuidance = Pick<CreativeReference, 'revision' | 'audience' | 'hypothesis' | 'confidence' | 'experiment'>;
+export type DiscoveryRequest = {
+  preset: Preset; direction: string; previous: string[]; format?: StoryFormat; guidance?: CreativeGuidance;
+};
+export const captionBasisSchema = z.enum(['provisional', 'photos', 'manual']);
+export type CaptionBasis = z.infer<typeof captionBasisSchema>;
+export const captionLengths = ['adaptive', 'short', 'standard', 'long'] as const;
 export type Source = z.infer<typeof sourceSchema>;
 export type Frame = z.infer<typeof frameSchema>;
 export type Slide = z.infer<typeof slideSchema>;
@@ -61,7 +99,7 @@ export const presetInput = z.object({
 export type PresetInput = z.infer<typeof presetInput>;
 export type Preset = PresetInput & { id: string; revision: number };
 export type CaptionOptions = {
-  selection?: string; direction?: string; length?: 'short' | 'standard' | 'long'; mode?: 'draft' | 'rewrite' | 'hook';
+  selection?: string; direction?: string; length?: typeof captionLengths[number]; guidance?: CreativeGuidance; mode?: 'draft' | 'rewrite' | 'hook';
   current?: string; photos?: Asset[];
 };
 export type MusicTrack = {
@@ -79,7 +117,7 @@ export const preparationBlocksHandoff = (preparation?: Preparation | null) => Bo
   preparation && ([preparation.steps.photos, preparation.steps.caption]).some(step => step.status === 'pending' || step.status === 'running'),
 );
 export type Creative = {
-  tracks: MusicTrack[]; music: MusicChoice; preparation: Preparation | null;
+  tracks: MusicTrack[]; music: MusicChoice; preparation: Preparation | null; captionBasis?: CaptionBasis;
   savedForLater: boolean; skipReason: string;
 };
 export const emptyCreative = (): Creative => ({
@@ -104,6 +142,7 @@ export type PhotoEvidence = {
   description: string;
   relevance: Relevance;
   matchNote: string;
+  itemSubject?: string;
   vision: boolean;
   visualScore: number;
   viewpoint: string;
@@ -164,4 +203,6 @@ export type ResearchFeedback = {
   examined: number;
   duplicates: number;
   unavailable: string[];
+  stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
+    visionChecks: number; visionFailures: number; exact: number; ready: number };
 };

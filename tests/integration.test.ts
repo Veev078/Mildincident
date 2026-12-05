@@ -364,3 +364,48 @@ test('optional music in progress never holds an otherwise eligible photo draft',
   assert.equal(saved.story.creative.music.kind, 'open');
   assert.equal(drafts.creates, 1);
 });
+
+test('private creative guidance is opt-in, versioned and scoped, and preview bytes survive story edits', async t => {
+  const { call, login, checked, store } = await setup(t);
+  const reference = {
+    source: 'New study notes', observedOn: '2026-12-04', audience: 'Independent culture readers',
+    observation: 'The first image centers one recognizable printed object.', metrics: '',
+    hypothesis: 'A close detail may make the first frame more readable.', confidence: 'low',
+    experiment: 'Compare a detail cover with a wider cover on similar posts.', active: false, revision: 0,
+  };
+  const endpoint = brand + '/creative-reference';
+  assert.equal((await call(endpoint)).status, 401);
+  await login();
+  assert.equal(await checked(endpoint), null);
+  const saved = await checked<typeof reference>(endpoint, 'PUT', reference);
+  assert.equal(saved.revision, 1);
+  assert.equal(store.creativeGuidance('mildincident'), undefined);
+  const active = await checked<typeof reference>(endpoint, 'PUT', { ...saved, active: true });
+  assert.equal(active.revision, 2);
+  assert.equal((await call(endpoint, 'PUT', reference)).status, 409);
+  assert.deepEqual(store.creativeGuidance('mildincident'), {
+    audience: reference.audience, hypothesis: reference.hypothesis,
+    experiment: reference.experiment, confidence: 'low', revision: 2,
+  });
+  assert.equal(await checked('/brands/separate/creative-reference'), null);
+
+  const [story, second] = await checked<Story[]>(brand + '/discover', 'POST', {
+    presetId: 'brazil', direction: 'Cartazes de rua', language: 'pt-BR', format: 'roundup',
+  });
+  assert.equal(story.idea.commission?.items.length, 3);
+  assert.equal(story.idea.batch, second.idea.batch);
+  assert.deepEqual([story.idea.batchRank, second.idea.batchRank], [0, 1]);
+  assert.equal(story.idea.visuals.hasPreview, true);
+  assert.equal(story.idea.visuals.preview, undefined);
+  const storyPath = brand + '/stories/' + story.id;
+  const cover = await call(storyPath + '/cover');
+  assert.match(cover.headers.get('content-type') || '', /^image\/jpeg/);
+  const pixels = await sharp(Buffer.from(await cover.arrayBuffer())).metadata();
+  assert.equal(pixels.width, 320);
+  assert.equal((await call('/brands/separate/stories/' + story.id + '/cover')).status, 404);
+  const edited = await checked<Workspace>(storyPath, 'PATCH', { revision: story.revision, angle: 'Um cartaz conta a história da rua.' });
+  assert.equal(edited.story.idea.commission?.pitch, 'Um cartaz conta a história da rua.');
+  await checked(storyPath + '/decision', 'POST', { revision: edited.story.revision, decision: 'approved' });
+  assert.equal((await call(storyPath + '/cover')).status, 200);
+  assert.equal((await checked<Story[]>(brand + '/stories')).filter(idea => idea.status === 'candidate').length, 2);
+});

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
-import type { Asset, CaptionOptions, Idea, MusicTrack, PhotoEvidence, Preset, Story } from '../../shared/domain.ts';
+import type { Asset, CaptionOptions, DiscoveryRequest, Idea, MusicTrack, PhotoEvidence, Preset, Story, StoryFormat } from '../../shared/domain.ts';
 import type { Target } from '../config.ts';
 import { inspectImage } from '../images.ts';
 import { photoQueries } from './sources.ts';
@@ -15,10 +15,11 @@ const title = {
   'art-design': ['Light Study No. 4', 'Soft Geometry', 'The room that turned blue', 'A pavilion of folded paper'],
 };
 
-export function fixtureIdeas(preset: Preset, direction: string, previous: string[]): Idea[] {
+export function fixtureIdeas(preset: Preset, direction: string, previous: string[], format?: StoryFormat): Idea[] {
   const pt = preset.language === 'pt-BR';
   const brazil = preset.researchLanguages.includes('pt-BR');
-  const names = pt ? ['O cinema de bairro antes da sessão', 'Um letreiro para a maré', 'A gráfica do último bonde', 'Cadernos de um clube de som']
+  const names = pt && format ? ['Dois cinemas na mesma rua', 'Um cartaz para cada sessão', 'O papel antes do letreiro', 'A cidade em duas capas']
+    : pt ? ['O cinema de bairro antes da sessão', 'Um letreiro para a maré', 'A gráfica do último bonde', 'Cadernos de um clube de som']
     : title[preset.id as keyof typeof title] || title['art-design'];
   return names.map((name, i) => ({ name, i })).filter(({ name }) => !previous.includes(name)).slice(0, 3).map(({ name, i }) => {
     const place = brazil ? (pt ? 'Recife, Brasil' : 'Recife, Brazil') : 'Fixture City';
@@ -55,11 +56,12 @@ async function fixtureImage(view: number) {
 }
 
 export function fixturePhoto(idea: Idea, n: number): PhotoEvidence {
+  const itemSubject = idea.commission?.items[n]?.subject;
   const names = ['Installation view', 'Folded surface detail', 'Publication reference'];
   const url = fixtureBase + 'photos/view-' + n;
   return {
     source: url, imageUrl: url + '.jpg', sourceName: 'Fixture Archive',
-    title: idea.subject + ' — ' + names[n % 3], creator: n === 1 ? 'Meridian Studio' : 'Fixture Archive',
+    itemSubject, title: (itemSubject || idea.subject) + ' — ' + names[n % 3], creator: n === 1 ? 'Meridian Studio' : 'Fixture Archive',
     date: idea.date, description: 'Original synthetic catalogue view of the test installation. Fixture data only.',
     relevance: 'exact', matchNote: 'The fixture catalogue and the synthetic image identify this installation and view.',
     vision: false, visualScore: 9 - n, viewpoint: ['establishing view', 'detail', 'alternate view'][n % 3],
@@ -76,8 +78,20 @@ export class FixtureEditorial implements EditorialProvider {
   readonly vision = false;
   readonly caption = true;
   readonly music = true;
-  async discover({ preset, direction, previous }: { preset: Preset; direction: string; previous: string[] }) {
-    return fixtureIdeas(preset, direction, previous);
+  async discover({ preset, direction, previous, format }: DiscoveryRequest) {
+    const ideas = fixtureIdeas(preset, direction, previous, format);
+    return Promise.all(ideas.map(async (idea, index): Promise<Idea> => {
+      const items = format === 'parallel' || format === 'roundup' ? Array.from({ length: format === 'parallel' ? 2 : 3 }, (_, i) => ({
+        subject: idea.subject + ' — ' + (i + 1), kind: idea.kind, date: idea.date, place: idea.place, aliases: [],
+        evidenceUrls: idea.sources.map(source => source.url),
+      })) : [];
+      const preview = index === 0 ? await sharp(await fixtureImage(0)).resize(320).jpeg({ quality: 73 }).toBuffer() : null;
+      return { ...idea, commission: {
+        format: format || (['object', 'visual-mystery', 'project'] as const)[index],
+        pitch: idea.angle.slice(0, 460), cover: 'Synthetic catalogue cover used to test photo preview in Discover.',
+        scores: { curiosity: 3, accessibility: 3, visual: 3, relevance: 3, narrative: 3, evidence: 3 }, items,
+      }, visuals: { ...idea.visuals, check: preview ? 'ready' : 'lead', preview: preview?.toString('base64') } };
+    }));
   }
   async photos(story: Story, direction: string, example?: PhotoEvidence) {
     const queries = photoQueries(story.idea, direction, example, story.preset);

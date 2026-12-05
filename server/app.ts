@@ -2,8 +2,9 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
+import sharp from 'sharp';
 import {
-  captionSchema, directionSchema, focusSchema, frameSchema, httpsUrl, ideaSchema, identifier, languageSchema, mediaSchema,
+  captionBasisSchema, captionLengths, captionSchema, creativeReference, storyFormat, directionSchema, focusSchema, frameSchema, httpsUrl, ideaSchema, identifier, languageSchema, mediaSchema,
   permissionSchema, presetInput, text, type Bootstrap, type MusicChoice, type Workspace,
 } from '../shared/domain.ts';
 import { authentication } from './auth.ts';
@@ -22,8 +23,9 @@ import type { EditorialProvider } from './providers/types.ts';
 const revision = z.number().int().positive();
 const note = z.string().trim().max(500);
 const decision = z.object({ revision, decision: z.enum(['approved', 'declined']), reason: note.optional() }).strict();
-const patchStory = z.object({ revision, caption: captionSchema.optional(), media: mediaSchema.optional(), title: text(170).optional(), angle: text(1100).optional(), savedForLater: z.boolean().optional() }).strict()
-  .refine(value => Object.keys(value).length > 1, 'Enter an edit to save.');
+const patchStory = z.object({ revision, caption: captionSchema.optional(), captionBasis: captionBasisSchema.optional(), media: mediaSchema.optional(), title: text(170).optional(), angle: text(1100).optional(), savedForLater: z.boolean().optional() }).strict()
+  .refine(value => Object.keys(value).some(key => !['revision', 'captionBasis'].includes(key)) &&
+    (value.captionBasis === undefined || value.caption !== undefined), 'Enter an edit to save.');
 const photoInput = z.object({
   source: httpsUrl, imageUrl: httpsUrl.optional(), title: text(230), creator: z.string().trim().max(180),
   note: z.string().trim().max(600), date: z.string().trim().max(100), exact: z.boolean(),
@@ -116,15 +118,39 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
     const { id: _id, revision: _revision, ...profile } = store.preset(brand, identifier.parse(req.params.preset));
     res.status(201).json(store.savePreset(brand, { ...profile, name: name || profile.name.slice(0, 62) + ' copy' }));
   });
+  app.get(brandRoute + '/creative-reference', (req, res) => { res.json(store.creativeReference(getBrand(req))); });
+  app.post(brandRoute + '/creative-reference/screenshot',
+    express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '6mb' }), async (req, res) => {
+      const brand = getBrand(req);
+      if (config.fixture || !live.vision) throw new AppError(503, 'reference_vision', 'Screenshot notes need a live vision connection.');
+      if (!Buffer.isBuffer(req.body) || !req.body.length) throw new AppError(415, 'reference_image', 'Choose a still JPEG, PNG or WebP screenshot.');
+      await production.once(brand + '/creative-reference/screenshot', async () => {
+        let jpeg: Buffer;
+        try {
+          const image = sharp(req.body, { limitInputPixels: 24_000_000 });
+          const metadata = await image.metadata();
+          if (!['jpeg', 'png', 'webp'].includes(metadata.format || '') || (metadata.pages || 1) > 1) throw new Error('Unsupported upload');
+          jpeg = await image.autoOrient().resize({ width: 1400, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer();
+        } catch {
+          throw new AppError(415, 'reference_image', 'Choose a readable still JPEG, PNG or WebP screenshot.');
+        }
+        res.json(await live.model.readReference(jpeg));
+      });
+    });
+  app.put(brandRoute + '/creative-reference', (req, res) => {
+    const brand = getBrand(req);
+    const { revision, ...input } = creativeReference.extend({ revision: z.number().int().nonnegative() }).parse(req.body);
+    res.json(store.saveCreativeReference(brand, revision, input));
+  });
   app.get(brandRoute + '/stories', (req, res) => { res.json(store.list(getBrand(req))); });
   app.post(brandRoute + '/discover', async (req, res) => {
     const brand = getBrand(req);
-    const body = z.object({ presetId: identifier, direction: directionSchema, language: languageSchema.optional() }).strict().parse(req.body);
+    const body = z.object({ presetId: identifier, direction: directionSchema, language: languageSchema.optional(), format: storyFormat.optional() }).strict().parse(req.body);
     const saved = store.preset(brand, body.presetId);
     const preset = { ...saved, language: body.language || saved.language };
     await production.once(brand + '/discovery', async () => {
-      const previous = store.list(brand).map(story => story.idea.subject);
-      const ideas = await editorial.discover({ preset, direction: body.direction, previous });
+      const previous = store.list(brand).slice(0, 35).map(story => story.idea.subject);
+      const ideas = await editorial.discover({ preset, direction: body.direction, previous, format: body.format, guidance: store.creativeGuidance(brand) });
       res.status(201).json(store.addIdeas(brand, preset, body.direction, ideas));
     });
   });
@@ -150,6 +176,10 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
   });
 
   app.get(storyRoute, (req, res) => { res.json(workspace(req)); });
+  app.get(storyRoute + '/cover', (req, res) => {
+    const story = getStory(req);
+    res.set('Cache-Control', 'private, max-age=3600').type('jpeg').send(store.coverPreview(story.brandId, story.id));
+  });
   app.patch(storyRoute, (req, res) => {
     const story = getStory(req);
     const { revision, ...edits } = patchStory.parse(req.body);
@@ -165,7 +195,7 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
   app.post(storyRoute + '/caption', async (req, res) => {
     const story = studioStory(req);
     const { selectionMedia, ...options } = z.object({ selection: text(1200).optional(), direction: directionSchema.optional(), current: captionSchema.optional(),
-      length: z.enum(['short', 'standard', 'long']).optional(), mode: z.enum(['draft', 'rewrite', 'hook']).optional(),
+      length: z.enum(captionLengths).optional(), mode: z.enum(['draft', 'rewrite', 'hook']).optional(),
       selectionMedia: mediaSchema.optional() }).strict().parse(req.body);
     const result = await production.caption(story, options, selectionMedia);
     res.json(result);

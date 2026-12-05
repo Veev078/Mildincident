@@ -9,8 +9,9 @@ export class RequestError extends Error {
 export async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
   const { method = 'GET', body } = options;
   const form = body instanceof FormData;
+  const file = body instanceof Blob;
   const headers: Record<string, string> = { 'X-MI-Action': '1' };
-  if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
+  if (body !== undefined && !form) headers['Content-Type'] = file ? body.type : 'application/json';
   const response = await fetch('/api' + path, {
     method, headers, body: form ? body : body === undefined ? undefined : JSON.stringify(body),
     credentials: 'same-origin',

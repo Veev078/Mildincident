@@ -1,8 +1,23 @@
 import React, { useEffect, useState, type FormEvent } from 'react';
-import { ArrowDownRight, ArrowRight, BookOpen, Bookmark, Compass, Copy, ExternalLink, Sparkles, X, Image, LoaderCircle, Plus, SlidersHorizontal } from 'lucide-react';
-import { contentLanguages, type Bootstrap, type Preset, type Story, type Workspace } from '../shared/domain.ts';
+import { ArrowRight, BookOpen, Bookmark, Compass, Copy, ExternalLink, Sparkles, X, Image, LoaderCircle, Plus, SlidersHorizontal } from 'lucide-react';
+import { contentLanguages, storyFormats, type Bootstrap, type Idea, type Preset, type StoryFormat, type Story, type Workspace } from '../shared/domain.ts';
 import { api, brandPath, message } from './api.ts';
+import { CreativeReferenceForm } from './reference.tsx';
 import { PresetEditor } from './presets.tsx';
+
+type Brief = { language?: Preset['language']; direction?: string; format?: StoryFormat };
+const readBriefs = (brand: string): Record<string, Brief> => {
+  try { return JSON.parse(sessionStorage.getItem('mi-briefs:' + brand) || '{}'); } catch { return {}; }
+};
+const photoLabels: Record<NonNullable<Idea['visuals']['check']>, string> = {
+  ready: 'Reusable cover verified', exact: 'Original image found', lead: 'Original lead to check',
+  limited: 'Limited photo leads', unavailable: 'Source check unavailable',
+};
+function pitchFor(idea: Idea) {
+  const pitch = idea.commission?.pitch || idea.angle;
+  const words = pitch.split(/\s+/);
+  return words.length > 65 ? words.slice(0, 65).join(' ') + '…' : pitch;
+}
 
 export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
   data: Bootstrap; brand: string; stories: Story[];
@@ -11,16 +26,30 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
   const [presetId, setPreset] = useState(() => localStorage.getItem('mi-discover-preset:' + brand) || data.presets[0].id);
   const [presets, setPresets] = useState(data.presets);
   const [editor, setEditor] = useState<'new' | Preset | null>(null);
-  const [language, setLanguage] = useState<Preset['language'] | ''>('');
+  const [briefs, setBriefs] = useState(() => readBriefs(brand));
   const [savedOnly, setSavedOnly] = useState(false);
-  const [direction, setDirection] = useState('');
+  const [limit, setLimit] = useState(9);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [decision, setDecision] = useState('');
   const preset = presets.find(item => item.id === presetId) || presets[0];
   const candidates = stories.filter(story => story.presetId === preset.id && story.status === 'candidate');
-  const ideas = candidates.filter(story => !savedOnly || story.creative.savedForLater);
+  const { language, direction = '', format } = briefs[preset.id] || {};
+  const batches = new Map<string, Story[]>();
+  for (const story of [...candidates].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
+    const key = story.idea.batch || story.id;
+    const batch = batches.get(key) || [];
+    batch.push(story);
+    batches.set(key, batch);
+  }
+  const ideas = [...batches.values()].flatMap(batch => batch.sort((a, b) => (a.idea.batchRank ?? 0) - (b.idea.batchRank ?? 0)))
+    .filter(story => !savedOnly || story.creative.savedForLater);
+  function changeBrief(edit: Brief) {
+    const next = { ...briefs, [preset.id]: { ...briefs[preset.id], ...edit } };
+    setBriefs(next);
+    sessionStorage.setItem('mi-briefs:' + brand, JSON.stringify(next));
+  }
   const query = brandPath(brand);
   const presetsEndpoint = query + '/presets';
   const activeStories = stories.filter(story => story.status === 'approved').slice(0, 4);
@@ -31,7 +60,7 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
     return () => { active = false; };
   }, [presetsEndpoint]);
 
-  function pick(preset: Preset) { localStorage.setItem('mi-discover-preset:' + brand, preset.id); setPreset(preset.id); setLanguage(''); setError(''); setNotice(''); }
+  function pick(preset: Preset) { localStorage.setItem('mi-discover-preset:' + brand, preset.id); setPreset(preset.id); setSavedOnly(false); setLimit(9); setError(''); setNotice(''); }
   function savedPreset(saved: Preset) {
     setPresets(items => items.some(item => item.id === saved.id)
       ? items.map(item => item.id === saved.id ? saved : item) : [...items, saved]);
@@ -47,9 +76,9 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
     event.preventDefault();
     setWorking(true); setError(''); setNotice('');
     try {
-      const results = await api<Story[]>(query + '/discover', { method: 'POST', body: { presetId: preset.id, direction, language: language || preset.language } });
+      const results = await api<Story[]>(query + '/discover', { method: 'POST', body: { presetId: preset.id, direction, language: language || preset.language, ...(format ? { format } : {}) } });
       onIdeas(results);
-      if (results.length) setSavedOnly(false);
+      if (results.length) { setSavedOnly(false); setLimit(9); }
       setNotice(results.length ? results.length + (results.length === 1 ? ' idea added.' : ' ideas added.') : 'No new ideas for this brief. Try a more specific direction.');
     } catch (error) { setError(message(error)); } finally { setWorking(false); }
   }
@@ -79,12 +108,8 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
 
   return <main className="page discover-page" id="main-content">
     <section className="discover-hero">
-      <div className="hero-text"><span className="eyebrow"><Compass size={15} /> Story discovery</span>
-        <h1>Find a story<br />worth <em>seeing.</em></h1>
-        <p>Explore cultural stories with a point of view, reliable sources and an original photo trail.</p>
-      </div>
-      <form className="brief" onSubmit={discover}>
-        <div className="brief-heading"><h2>Research brief</h2><ArrowDownRight size={23} aria-hidden="true" /></div>
+      <div className="hero-text"><h1><Compass size={20} /> Discover<em>.</em></h1></div>
+      <form className="brief" onSubmit={discover} aria-label="Research brief">
         <fieldset disabled={working}><legend>Editorial preset</legend><div className="presets">
           {presets.map(item => <button key={item.id} type="button" className={'preset ' + (preset.id === item.id ? 'selected' : '')}
             aria-pressed={preset.id === item.id} onClick={() => pick(item)}>{item.name}</button>)}
@@ -95,13 +120,16 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
           <button className="button quiet" type="button" disabled={working} onClick={() => setEditor('new')}><Plus size={14} /> New preset</button>
         </div>
         <div className="brief-language"><label>Writing language
-          <select aria-label="Writing language" value={language || preset.language} disabled={working} onChange={event => setLanguage(event.target.value as Preset['language'])}>
+          <select aria-label="Writing language" value={language || preset.language} disabled={working} onChange={event => changeBrief({ language: event.target.value as Preset['language'] })}>
             {Object.entries(contentLanguages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          </select></label>
+          <label>Story format<select value={format || ''} disabled={working} onChange={event => changeBrief({ format: event.target.value as StoryFormat || undefined })}>
+            <option value="">Automatic</option>{Object.entries(storyFormats).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
           <p className="note">Research in {preset.researchLanguages.map(code => contentLanguages[code]).join(', ') || 'languages appropriate to the subject'}</p>
         </div>
         <label htmlFor="direction">Custom direction <span>optional</span></label>
-        <textarea id="direction" placeholder="A place, an era, a scene…" value={direction} maxLength={500} onChange={event => setDirection(event.target.value)} rows={2} />
+        <textarea id="direction" placeholder="A place, an era, a scene…" value={direction} maxLength={500} onChange={event => changeBrief({ direction: event.target.value })} rows={1} />
         <button className="button primary" disabled={working}>{working ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
           {working ? 'Researching stories' : ideas.length ? 'Generate more ideas' : 'Find stories'} <ArrowRight size={17} className="trailing" /></button>
       </form>
@@ -110,7 +138,13 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
       close={() => setEditor(null)} saved={savedPreset} />}
     {error && <div className="error" role="alert">{error}</div>}
     {!data.providers.research && !error && <div className="inline-note" role="status">AI discovery needs an OpenAI connection. You can start with an original source below.</div>}
-    {notice && <div className="inline-note" role="status">{notice}</div>}
+    <section className="discover-results" aria-labelledby="ideas-heading">
+      <div className="section-line"><div><h2 id="ideas-heading">Story ideas</h2><span>{preset.name}</span>{notice && <span role="status">{notice}</span>}</div>
+        {candidates.some(story => story.creative.savedForLater) && <button className="button quiet" aria-pressed={savedOnly} onClick={() => setSavedOnly(!savedOnly)}><Bookmark size={14} /> {savedOnly ? 'Show all ideas' : 'Saved for later'}</button>}</div>
+      {ideas.length === 0 ? <div className="empty discover-empty"><BookOpen size={23} /><div><h3>{working ? 'Checking sources and original photo leads' : 'Your brief is ready'}</h3><p>{working ? 'Ideas appear as soon as this research run finishes.' : 'Find stories to start a new editorial selection.'}</p></div></div>
+        : <div className="idea-grid">{ideas.slice(0, limit).map(story => <IdeaCard key={story.id} story={story} brandPath={query} onEdit={onUpdate} busy={decision === story.id} decide={(next, reason) => decide(story, next, reason)} />)}</div>}
+      {ideas.length > limit && <button className="button quiet more-ideas" onClick={() => setLimit(limit + 9)}>Show earlier ideas ({ideas.length - limit})</button>}
+    </section>
     <details className="sources sourced-story">
       <summary>Start from a source</summary>
       <form className="small-form" onSubmit={startFromSource}>
@@ -129,12 +163,7 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
         <button className="button" disabled={working}>Add sourced story <ArrowRight size={15} /></button>
       </form>
     </details>
-    <section className="discover-results" aria-labelledby="ideas-heading">
-      <div className="section-line"><div><h2 id="ideas-heading">Story ideas</h2><span>{preset.name}</span></div>
-        {candidates.some(story => story.creative.savedForLater) && <button className="button quiet" aria-pressed={savedOnly} onClick={() => setSavedOnly(!savedOnly)}><Bookmark size={14} /> {savedOnly ? 'Show all ideas' : 'Saved for later'}</button>}</div>
-      {ideas.length === 0 ? <div className="empty discover-empty"><BookOpen size={23} /><div><h3>{working ? 'Checking sources and original photo leads' : 'Your brief is ready'}</h3><p>{working ? 'Ideas appear as soon as this research run finishes.' : 'Find stories to start a new editorial selection.'}</p></div></div>
-        : <div className="idea-grid">{ideas.map(story => <IdeaCard key={story.id} story={story} brandPath={query} onEdit={onUpdate} busy={decision === story.id} decide={(next, reason) => decide(story, next, reason)} />)}</div>}
-    </section>
+    <CreativeReferenceForm endpoint={query + '/creative-reference'} screenshotEnabled={data.providers.vision && !data.fixture} />
     {activeStories.length > 0 && <section className="discover-results"><div className="section-line"><div><h2>In Studio</h2></div></div>
       <div className="studio-links">{activeStories.map(story => <button key={story.id} className="button" onClick={() => onOpen(story.id)}>{story.idea.title} <ArrowRight size={15} /></button>)}</div>
     </section>}
@@ -167,17 +196,28 @@ function IdeaCard({ story, brandPath, busy, decide, onEdit }: {
     } catch (error) { setError(message(error)); } finally { setSaving(false); }
   }
   return <article className="idea-card">
-    <div className="idea-meta"><span className="eyebrow">{story.idea.date}</span><span>{story.idea.place}</span></div>
+    {story.idea.visuals.hasPreview && <img className="idea-cover" loading="lazy" src={'/api' + brandPath + '/stories/' + story.id + '/cover'}
+      alt={story.idea.visuals.previewAlt || story.idea.subject} />}
+    <div className="idea-meta"><span className="eyebrow">{story.idea.commission ? storyFormats[story.idea.commission.format] : story.idea.date}</span><span>{story.idea.place}</span></div>
     {edit ? <form className="small-form" onSubmit={save}>
       <label>Headline<input value={title} onChange={event => setTitle(event.target.value)} maxLength={170} required /></label>
       <label>Angle<textarea value={angle} onChange={event => setAngle(event.target.value)} maxLength={1100} rows={4} required /></label>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="button-row"><button className="button primary" disabled={saving}>Save idea</button><button className="button" type="button" onClick={() => setEdit(false)}>Cancel</button></div>
-    </form> : <><h3>{story.idea.title}</h3>{story.idea.detail && <p className="idea-detail">{story.idea.detail}</p>}<p>{story.idea.angle}</p>
-        {story.idea.why && <p>{story.idea.why}</p>}</>}
-    <div className="visual-lead"><Image size={16} /><div><strong>{story.idea.visuals.strength === 'strong' ? 'Strong photo leads' : story.idea.visuals.strength === 'promising' ? 'Promising photo leads' : 'Limited photo leads'}</strong>
-      <p>{story.idea.visuals.note}</p></div></div>
+    </form> : <><h3>{story.idea.title}</h3><p>{pitchFor(story.idea)}</p></>}
+    <div className="visual-lead"><Image size={15} /><strong>{story.idea.visuals.check ? photoLabels[story.idea.visuals.check]
+      : story.idea.visuals.strength === 'limited' ? 'Limited photo leads' : 'Photo leads to check'}</strong></div>
     <details className="sources"><summary>Research sources <span>{story.idea.sources.length}</span></summary>
+      <p><span>{story.idea.date} · {story.idea.place}</span></p>
+      {story.idea.detail && <p>{story.idea.detail}</p>}
+      {story.idea.angle !== pitchFor(story.idea) && <p>{story.idea.angle}</p>}
+      {story.idea.why && <p>{story.idea.why}</p>}
+      {story.idea.commission?.cover && <p><strong>Cover concept</strong><span>{story.idea.commission.cover}</span></p>}
+      <p>{story.idea.visuals.note}</p>
+      {story.idea.visuals.coverSource && <p><a href={story.idea.visuals.coverSource} target="_blank" rel="noreferrer">Verified cover source <ExternalLink size={12} /></a>
+        <span>{story.idea.visuals.coverCredit}</span></p>}
+      {story.idea.commission?.items.map(item => <p key={item.subject}><strong>{item.subject}</strong><span>{item.date} · {item.place}</span>
+        {item.evidenceUrls.map((url, index) => <a href={url} key={url} target="_blank" rel="noreferrer">Item source {index + 1} <ExternalLink size={12} /></a>)}</p>)}
       {story.idea.sources.map(source => <p key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.title} <ExternalLink size={12} /></a><span>{source.evidence}</span></p>)}
       {story.idea.visuals.leads.map(lead => <p key={lead.url}><a href={lead.url} target="_blank" rel="noreferrer">Original photo lead <ExternalLink size={12} /></a><span>{lead.note}</span></p>)}
     </details>

@@ -45,8 +45,16 @@ export class StudioProduction {
           rightsOrder[imageRights(a.evidence, Boolean(a.bytes)).status] - rightsOrder[imageRights(b.evidence, Boolean(b.bytes)).status]
           || b.evidence.visualScore - a.evidence.visualScore);
         for (const photo of eligibleOrder) {
-          const prior = existing.find(asset => asset.imageUrl === photo.evidence.imageUrl);
+          const index = existing.findIndex(asset => asset.imageUrl === photo.evidence.imageUrl);
+          const prior = existing[index];
+          const duplicate = photo.bytes && existing.some(asset => asset.id !== prior?.id &&
+            (asset.checksum === photo.checksum || nearDuplicate(asset.perceptualHash, photo.perceptualHash)));
+          if (prior && !prior.bytes && photo.bytes && !duplicate) {
+            existing[index] = this.store.resolvePhotoLead(current, prior.id, photo);
+            continue;
+          }
           if (prior && prior.checksum === photo.checksum) {
+            if (prior.bytes && !photo.bytes && photo.evidence.relevance === 'uncertain' && !photo.evidence.vision) continue;
             const grant = prior.rights.kind === 'permission' && !photo.evidence.rights.flags.length ? prior.rights : photo.evidence.rights;
             this.store.updateEvidence(current, prior.id, { ...photo.evidence, rights: grant });
             result.feedback.duplicates++;
@@ -59,8 +67,7 @@ export class StudioProduction {
               rights: { ...evidence.rights, flags: ['The original file changed after this version was verified. Replace this image.'] },
             });
           }
-          if (prior || (photo.bytes && existing.some(asset =>
-            asset.checksum === photo.checksum || nearDuplicate(asset.perceptualHash, photo.perceptualHash)))) {
+          if (prior || duplicate) {
             result.feedback.duplicates++;
             continue;
           }
@@ -78,7 +85,10 @@ export class StudioProduction {
     if (photos.length !== media.slides.length || photos.some(photo => !photo.hasImage)) {
       throw new AppError(400, 'caption_photos', 'Choose photographs from this story before requesting a caption.');
     }
-    return this.once(story.id + '/caption', () => this.editorial.write(story, story.preset, { ...options, photos }));
+    return this.once(story.id + '/caption', async () => {
+      const result = await this.editorial.write(story, story.preset, { ...options, photos, guidance: this.store.creativeGuidance(story.brandId) });
+      return { ...result, basis: photos.length ? 'photos' as const : 'provisional' as const };
+    });
   }
 
   async soundtrack(story: Story, direction: string) {
@@ -143,22 +153,22 @@ export class StudioProduction {
     };
     await step('photos', async current => {
       if (current.media.slides.length) return { status: 'kept', message: 'Kept your selected photographs.' };
-      let media = suggestedSequence(this.store.assetList(story.id), current.media.frame);
+      let media = suggestedSequence(this.store.assetList(story.id), current.media.frame, current.idea);
       if (!media.slides.length) await this.photos(current, '');
       const latest = this.current(story);
       if (!sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel edits.' };
-      media = suggestedSequence(this.store.assetList(story.id), latest.media.frame);
+      media = suggestedSequence(this.store.assetList(story.id), latest.media.frame, latest.idea);
       if (!media.slides.length) return { status: 'failed', message: 'No exact, reusable photos found. Try another direction or add an original source.' };
       this.store.edit(story.brandId, story.id, latest.revision, { media });
       return { status: 'ready', message: media.slides.length + (media.slides.length === 1 ? ' photo selected.' : ' photos curated.') };
     });
     await step('caption', async current => {
       if (current.caption.trim()) return { status: 'kept', message: 'Kept your saved caption.' };
-      const result = await this.caption(current, { mode: 'draft', length: 'standard' });
+      const result = await this.caption(current, { mode: 'draft', length: 'adaptive' });
       const latest = this.current(story);
       if (latest.caption !== current.caption) return { status: 'kept', message: 'Kept your caption edits.' };
       if (!sameSelection(current, latest)) return { status: 'failed', message: 'The carousel changed. Generate a caption for the current sequence.' };
-      this.store.edit(story.brandId, story.id, latest.revision, { caption: result.text });
+      this.store.edit(story.brandId, story.id, latest.revision, { caption: result.text, captionBasis: result.basis });
       return { status: 'ready', message: result.method + ' saved.' };
     });
     await step('music', async current => {
