@@ -1,7 +1,7 @@
 # Codex assignment — MILDINCIDENT V2
 
 ## Current assignment
-Continue the implemented V2 app; follow [Sprint 2 — Editorial quality and connected production](docs/editorial-sprint-2.md) as the latest product direction. Preset flexibility, independent content/research languages, photography, caption, and integrated basic music are core requirements now, alongside the real Buffer handoff. The sprint supersedes earlier deferral of basic music; analytics and Muse expansion remain deferred.
+Continue the implemented V2 app. The current assignment is [Live editorial quality](docs/live-editorial-quality.md) together with [Editorial playbook v1](docs/editorial-playbook-v1.md), building on [Sprint 2](docs/editorial-sprint-2.md). Apply the playbook in actual shared creative behavior and tests; no rebuild. The founder has authorized reuse of the existing Render service for V2, with its separate V2 database; preserve it and do not provision a second service. Integrated music stays core; performance-backed music guidance needs more evidence. Lightweight reference learning is in scope; advanced analytics remain deferred.
 
 ## Mission
 Build a usable clean-room editorial application, not a collection of disconnected demos. Deliver the first complete vertical slice before improving individual features. Work autonomously through implementation and tests, then provide evidence of what actually works and what is blocked. Keep working when a nonessential dependency is missing; never pretend a mocked integration is live.
@@ -9,7 +9,7 @@ Build a usable clean-room editorial application, not a collection of disconnecte
 ## Boundaries
 - New code, database, records and editorial preferences. Do not import or read legacy stories, captions, media, tables, brand memory, approval history or creative research. Do not copy old dashboard code.
 - Existing provider accounts and credential bindings may be reused through secure runtime configuration, not committed secrets. Existing public repository: no private records, identifiers, credentials, logs or user data in Git.
-- Develop on this branch or a descendant. Do not alter legacy branches, Render deployment, n8n workflows/tables or other projects. Use a separately configured V2 staging service and datastore. Do not provision paid services or expose private assets without explicit authorization.
+- Develop on this branch or a descendant. Do not alter legacy branches, n8n workflows/tables or other projects. The existing Render service has been repurposed for V2 with a separate datastore; coordinate tested releases and preserve its data, credentials and settings. Do not provision paid services or expose private assets without explicit authorization.
 - No automatic Instagram posting. Live Buffer verification must use an explicitly approved unscheduled draft, correctly targeted channel and assets eligible under the evidence-based reuse policy. If live write authorization/configuration is unavailable, run contract tests and report the live blocker. Never schedule, publish or delete existing posts.
 - Verify current official API documentation and actual credential availability before choosing models, search, image hosting or Buffer API implementations. ChatGPT connector access does not imply Codex/runtime credentials.
 
