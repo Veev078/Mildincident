@@ -1,7 +1,7 @@
 # Codex assignment — MILDINCIDENT V2
 
 ## Current assignment
-Continue the existing V2 app. The active assignment is [Editorial intelligence v2 — selection before writing](docs/editorial-intelligence-v2.md), superseding conflicting earlier creative guidance in [Editorial playbook v1](docs/editorial-playbook-v1.md) and [Live editorial quality](docs/live-editorial-quality.md). Fix selection, independent editorial evaluation, preset scope and real provider reliability; preserve the current app, database, automatic evidence-based rights policy, integrated music and one final approval. Do not rebuild or provision another service. Test live where authorized and report exact blockers.
+Continue the live V2 application. The active assignment is [Studio reliability and creative quality](docs/studio-reliability-and-creative-quality.md), building on [Editorial intelligence v2](docs/editorial-intelligence-v2.md). Prioritize confirmed production memory failure, photo yield and preview reliability, Open in Studio recovery, simplified source/reference inputs, and better broad-batch creative diversity. Preserve existing service, database, credentials, user choices and publishing safeguards. No rebuild or paid upgrade; test realistic live repeated workloads before claiming success.
 
 ## Mission
 Build a usable clean-room editorial application, not a collection of disconnected demos. Deliver the first complete vertical slice before improving individual features. Work autonomously through implementation and tests, then provide evidence of what actually works and what is blocked. Keep working when a nonessential dependency is missing; never pretend a mocked integration is live.
