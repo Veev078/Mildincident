@@ -36,6 +36,32 @@ const cleanUrl = (url: string) => {
   try { return publicUrl(url).href.replace(/\/$/, ''); } catch { return ''; }
 };
 
+// Search responses can contain citation text or Markdown outside a JSON object.
+// Extract only complete objects, respecting quoted braces and escapes. Never
+// repair missing fields, invent content, or accept a truncated object.
+export function jsonCandidates(text: string): string[] {
+  const result = [text.trim().replace(/^\uFEFF/, '')];
+  let start = -1, depth = 0, quoted = false, escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (depth === 0) {
+      if (char === '{') { start = i; depth = 1; quoted = false; escaped = false; }
+      continue;
+    }
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === '{') depth++;
+    else if (char === '}' && --depth === 0) {
+      result.push(text.slice(start, i + 1));
+      if (result.length >= 12) break;
+    }
+  }
+  return [...new Set(result)].filter(Boolean);
+}
+
 function imageContext(photos: Asset[] = []) {
   return photos.map(photo => ({
     title: photo.title, description: photo.description, context: photo.matchNote,
@@ -57,8 +83,8 @@ export class OpenAIEditorial {
   private async structured<T>(
     operation: string, schema: z.ZodType<T>, instructions: string,
     input: string | Array<{ role: string; content: Array<Record<string, string>> }>,
-    { search = false, vision = false, recover }: { search?: boolean; vision?: boolean; recover?: (value: unknown) => T | undefined } = {},
-  ) {
+    { search = false, vision = false, recover, retry = false }: { search?: boolean; vision?: boolean; recover?: (value: unknown) => T | undefined; retry?: boolean } = {},
+  ): Promise<{ value: T; urls: Set<string> }> {
     if (!this.key) throw new AppError(503, 'openai_config', 'AI research is unavailable. Configure OPENAI_API_KEY to use live discovery, vision and caption refinement.');
     return measured('openai', operation, async () => {
       // Remove schema metadata only, never a real object property named format.
@@ -108,9 +134,12 @@ export class OpenAIEditorial {
       // A Responses result can include multiple messages. Prefer the final valid JSON,
       // not an earlier search-progress message. Never use unvalidated raw content.
       let issueCodes: Array<{ code: string; path: string }> = [];
-      for (const candidate of [...texts].reverse().concat(texts.join(''))) {
+      let decodedCount = 0;
+      const candidates = [...new Set([...texts].reverse().concat(texts.join('')).flatMap(jsonCandidates))];
+      for (const candidate of candidates) {
         let decoded: unknown;
         try { decoded = JSON.parse(candidate.trim()); } catch { continue; }
+        decodedCount++;
         const valid = schema.safeParse(decoded);
         if (valid.success) return { value: valid.data, urls };
         issueCodes = valid.error.issues.slice(0, 12).map(issue => ({
@@ -123,7 +152,15 @@ export class OpenAIEditorial {
           return { value: recovered, urls };
         }
       }
-      console.warn(JSON.stringify({ provider: 'openai', operation, outcome: 'invalid_output', outputTextCount: texts.length, issues: issueCodes }));
+      const refused = messages.some(item => item.type === 'refusal');
+      console.warn(JSON.stringify({ provider: 'openai', operation, outcome: 'invalid_output', outputTextCount: texts.length,
+        outputChars: texts.map(text => text.length), decodedCount, refused, retry, issues: issueCodes }));
+      if (!retry && !refused && operation === 'discover') {
+        // One bounded retry only. Use the new response's own source evidence.
+        return this.structured(operation, schema, instructions +
+          ' The previous output could not be parsed. Return exactly one complete JSON object with three concise ideas. No Markdown, commentary or citation markers outside JSON. Use only explicit source URL fields.',
+          input, { search, vision, recover, retry: true });
+      }
       throw new AppError(502, 'openai_format', 'AI research did not meet the response format. No unverified content was saved.');
     });
   }
