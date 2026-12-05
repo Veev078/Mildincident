@@ -100,3 +100,29 @@ test('caption and music requests use the saved Brazilian voice, live selection o
   assert.equal((await model.musicLeads(story, photos, 'Percussão baixa'))[0].title, 'A cidade');
   assert.deepEqual(observed, ['caption', 'soundtrack']);
 });
+
+test('discovery accepts final JSON after progress messages and retains valid grounded candidates from a mixed batch', async t => {
+  const [fixture] = await new FixtureEditorial().discover({ preset: presets[0], direction: '', previous: [] });
+  const record = 'https://gallery.example.org/exhibitions/this-work';
+  const idea = { ...fixture, detail: 'A documented detail.', why: 'It reveals a cultural moment.',
+    sources: [{ title: 'Original record', url: record, evidence: 'Documented by the gallery.' }],
+    visuals: { ...fixture.visuals, leads: [{ url: record, note: 'Original exhibition record.' }] } };
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    const schema = body.text.format.schema;
+    assert.equal(schema.properties.ideas.maxItems, 5);
+    assert.equal(schema.properties.ideas.items.properties.title.maxLength, 170);
+    return Response.json({ status: 'completed', output: [
+      { type: 'web_search_call', action: { sources: [{ url: record }] } },
+      { type: 'message', content: [{ type: 'output_text', text: 'Researching the original records.' }] },
+      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+        ideas: [{ ...idea, title: 'x'.repeat(171) }, idea],
+      }) }] },
+    ] });
+  });
+  const provider = new OpenAIEditorial('test-key', 'test-reasoning-model', 'test-vision-model');
+  const results = await provider.discover(presets[0], '', []);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].title, idea.title);
+  assert.deepEqual(results[0].sources.map(source => source.url), [record]);
+});
