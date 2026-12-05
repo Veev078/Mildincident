@@ -61,8 +61,10 @@ export class OpenAIEditorial {
   ) {
     if (!this.key) throw new AppError(503, 'openai_config', 'AI research is unavailable. Configure OPENAI_API_KEY to use live discovery, vision and caption refinement.');
     return measured('openai', operation, async () => {
+      // Remove schema metadata only, never a real object property named format.
+      // The commission.format property must remain in properties and required.
       const format = JSON.parse(JSON.stringify(z.toJSONSchema(schema), (key, value) =>
-        ['$schema', 'format'].includes(key) ? undefined : value));
+        ((key === '$schema' || key === 'format') && typeof value === 'string') ? undefined : value));
       let reply;
       try {
         reply = await credentialedJson('https://api.openai.com/v1/responses', {
