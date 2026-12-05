@@ -44,6 +44,15 @@ test('Brazil research in Portuguese with independent writing language and one co
   await expect(card.getByText('Saved for later', { exact: true })).toBeVisible();
   await screenshot('discover-pt');
   await card.getByRole('button', { name: 'Open in Studio' }).click();
+  // Returning from Studio must not hide the rest of this discovery batch.
+  await page.getByRole('link', { name: 'Discover', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Recife Cultural Archive' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('heading', { name: 'Um letreiro para a maré' })).toBeVisible();
+  await page.getByRole('link', { name: 'Archive', exact: true }).click();
+  const remaining = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Um letreiro para a maré' }) });
+  await remaining.getByRole('button', { name: 'Review idea' }).click();
+  await expect(page.getByRole('heading', { name: 'Um letreiro para a maré' })).toBeVisible();
+  await page.getByRole('link', { name: 'Studio', exact: true }).click();
   await page.getByRole('button', { name: 'Prepare post', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Preparation progress' })).toBeVisible();
   await page.reload();
