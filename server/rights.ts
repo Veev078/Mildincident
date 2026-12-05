@@ -13,7 +13,7 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
   const result = (status: Rights['status'], label: string, reason: string, credit = '', edits = false): Rights =>
     ({ status, label, reason, credit, edits });
 
-  if (photo.relevance !== 'exact' || !hasImage) {
+  if (photo.pageContextOnly || photo.relevance !== 'exact' || !hasImage) {
     return result('research', 'Research only', photo.matchNote || 'The original image has not been verified.');
   }
   if (rights.flags.length) {

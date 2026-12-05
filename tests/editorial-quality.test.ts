@@ -6,7 +6,7 @@ import { suggestedSequence } from '../shared/production.ts';
 import { configuration, presets } from '../server/config.ts';
 import { LiveEditorial } from '../server/providers/editorial.ts';
 import { isBroadBrief, repeatedStory, reviewResult, selectIdeas, wideningFor } from '../server/editorial-selection.ts';
-import { assessment, pitched } from './editorial-fixtures.ts';
+import { assessment, pitched, proposed } from './editorial-fixtures.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { OpenAIEditorial } from '../server/providers/openai.ts';
 import { confirmSparseRecord, factualExcerpt, identify, parseBrasilianaItem, parseManifest, parseOriginalPage } from '../server/providers/sources.ts';
@@ -37,6 +37,8 @@ test('independent review requires a support excerpt and rejects weak visual or a
   assert.equal(reviewResult({ ...candidate, evidence: [{ url: source, excerpt: null }] }, pass).decision, 'HOLD');
   assert.equal(reviewResult(candidate, { ...pass, scores: { ...pass.scores, visualStrength: 1 } }).decision, 'REJECT');
   assert.equal(reviewResult(candidate, { ...pass, decision: 'REJECT', reason: 'An institutional overview without a specific point of interest.' }).decision, 'REJECT');
+  const generic = { ...idea, commission: { ...idea.commission, pitch: 'A portrait-led feature on the idea of creative belonging.' } };
+  assert.equal(reviewResult({ ...candidate, idea: generic }, pass).decision, 'HOLD');
 });
 
 test('broad selection protects pillars, eras and sources and respects scoped requests', () => {
@@ -71,8 +73,8 @@ test('broad selection protects pillars, eras and sources and respects scoped req
 test('a compound commission needs separate grounded items and a valid candidate survives a mixed response', async t => {
   const matching = pitched({ ...base, sources: [evidence],
     commission: { ...commission, format: 'roundup', items } }, source);
-  const wrong = { ...matching, title: 'Wrong format', commission: { ...matching.commission, format: 'parallel', items: items.slice(0, 2) } };
-  const missing: Idea = { ...matching, title: 'Title with missing evidence', commission: {
+  const wrong = { ...matching, title: 'Wrong format', commission: { ...matching.commission, format: 'parallel' as const, items: items.slice(0, 2) } };
+  const missing = { ...matching, title: 'Title with missing evidence', commission: {
     ...matching.commission!, items: [items[0], items[1], { ...items[2], evidenceUrls: ['https://example.org/unvisited'] }],
   } };
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
@@ -83,7 +85,7 @@ test('a compound commission needs separate grounded items and a valid candidate 
     assert.ok(request.text.format.schema.properties.ideas.items.required.includes('commission'));
     return Response.json({ status: 'completed', output: [
       { type: 'web_search_call', action: { sources: [source, ...items.flatMap(item => item.evidenceUrls)].map(url => ({ url })) } },
-      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ ideas: [wrong, missing, matching] }) }] },
+      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ ideas: [proposed(wrong), proposed(missing), proposed(matching)] }) }] },
     ] });
   });
   const output = await new OpenAIEditorial('fixture-key', 'model', 'vision').discover(

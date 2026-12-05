@@ -10,7 +10,7 @@ const readBriefs = (brand: string): Record<string, Brief> => {
   try { return JSON.parse(sessionStorage.getItem('mi-briefs:' + brand) || '{}'); } catch { return {}; }
 };
 const photoLabels: Record<NonNullable<Idea['visuals']['check']>, string> = {
-  ready: 'Reusable cover verified', exact: 'Original image found', lead: 'Original lead to check',
+  ready: 'Reusable cover verified', exact: 'Original image found', research: 'Original file needs verification', lead: 'Original lead to check',
   limited: 'Limited photo leads', unavailable: 'Source check unavailable',
 };
 function pitchFor(idea: Idea) {
@@ -214,7 +214,7 @@ function IdeaCard({ story, brandPath, busy, decide, onEdit }: {
       {story.idea.why && <p>{story.idea.why}</p>}
       {story.idea.commission?.cover && <p><strong>Cover concept</strong><span>{story.idea.commission.cover}</span></p>}
       <p>{story.idea.visuals.note}</p>
-      {story.idea.visuals.coverSource && <p><a href={story.idea.visuals.coverSource} target="_blank" rel="noreferrer">Verified cover source <ExternalLink size={12} /></a>
+      {story.idea.visuals.coverSource && <p><a href={story.idea.visuals.coverSource} target="_blank" rel="noreferrer">{story.idea.visuals.check === 'research' ? 'Original image page' : 'Verified cover source'} <ExternalLink size={12} /></a>
         <span>{story.idea.visuals.coverCredit}</span></p>}
       {story.idea.commission?.items.map(item => <p key={item.subject}><strong>{item.subject}</strong><span>{item.date} · {item.place}</span>
         {item.evidenceUrls.map((url, index) => <a href={url} key={url} target="_blank" rel="noreferrer">Item source {index + 1} <ExternalLink size={12} /></a>)}</p>)}

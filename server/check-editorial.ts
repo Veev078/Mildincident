@@ -48,7 +48,7 @@ async function checkCase(live: LiveEditorial, name: Case, history: DiscoveryHist
         family: idea.commission?.sketch?.subjectFamily, aliases: idea.aliases });
       if (name === 'brazil-pt' || name === 'art-design') {
         try {
-          const { assets, feedback } = await live.photos(story, '', undefined);
+          const { assets, feedback } = await live.photos(story, '', undefined, 3);
           const available = assets.filter(asset => asset.bytes).map(({ evidence, width, height }, index): Asset => ({
             ...evidence, width, height, id: 'source-' + index, hasImage: true, eligibility: imageRights(evidence, true),
           }));
@@ -99,7 +99,7 @@ async function main() {
   for (const name of selectedCases) {
     const result = await checkCase(live, name, history);
     // These briefs use built-in presets and public sources. No workspace or Buffer client is opened.
-    console.log(JSON.stringify({ operation: 'editorial_smoke', ...result }));
+    console.log(JSON.stringify({ operation: 'editorial_smoke', reasoningModel: live.model.model, visionModel: live.model.visionModel, ...result }));
     if (result.status !== 'generated') process.exitCode = 1;
     if ('code' in result && ['openai_auth', 'openai_access', 'openai_schema', 'openai_unavailable', 'openai_quota'].includes(result.code || '')) break;
   }

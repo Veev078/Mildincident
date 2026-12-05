@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { presets } from '../server/config.ts';
 import { FixtureEditorial, fixturePhoto } from '../server/providers/fixtures.ts';
 import { OpenAIEditorial, jsonCandidates, strictResponseSchema } from '../server/providers/openai.ts';
-import { assessment, pitched } from './editorial-fixtures.ts';
+import { assessment, pitched, proposed } from './editorial-fixtures.ts';
 import { z } from 'zod';
 
 test('grounded discovery retains only returned research URLs and original photo leads; vision receives inspected bytes', async t => {
@@ -49,7 +49,8 @@ test('grounded discovery retains only returned research URLs and original photo 
       assert.ok(commission.properties.format);
       assert.ok(commission.required.includes('format'));
       assert.equal(commission.properties.scores, undefined);
-      assert.ok(commission.properties.sketch);
+      assert.ok(commission.properties.sketch.properties.hingeSourceNumbers);
+      assert.equal(commission.properties.sketch.properties.hingeSources, undefined);
     }
     calls++;
     if (body.text.format.name === 'discover') {
@@ -58,7 +59,7 @@ test('grounded discovery retains only returned research URLs and original photo 
       assert.equal(body.max_tool_calls, 4);
       return Response.json({ status: 'completed', output: [
         { type: 'web_search_call', action: { sources: [{ url: record }, { url: encyclopedia }] } },
-        { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ ideas: [idea] }) }] },
+        { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ ideas: [proposed(idea)] }) }] },
       ] });
     }
     assert.equal(body.model, 'test-vision-model');
@@ -132,13 +133,13 @@ test('discovery accepts final JSON after progress messages and retains valid gro
   t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
     const body = JSON.parse(String(options.body));
     const schema = body.text.format.schema;
-    assert.equal(schema.properties.ideas.maxItems, 7);
+    assert.equal(schema.properties.ideas.maxItems, 5);
     assert.equal(schema.properties.ideas.items.properties.title.maxLength, 170);
     return Response.json({ status: 'completed', output: [
       { type: 'web_search_call', action: { sources: [{ url: record }] } },
       { type: 'message', content: [{ type: 'output_text', text: 'Researching the original records.' }] },
       { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
-        ideas: [{ ...idea, title: 'x'.repeat(171) }, idea],
+        ideas: [{ ...proposed(idea), title: 'x'.repeat(171) }, proposed(idea)],
       }) }] },
     ] });
   });
@@ -177,7 +178,7 @@ test('malformed discovery retries once and preserves only the retry response sou
     assert.match(body.instructions, /Keep entries concise/);
     return Response.json({ status: 'completed', output: [
       { type: 'web_search_call', action: { sources: [{ url: record }] } },
-      { type: 'message', content: [{ type: 'output_text', text: 'Result:\n' + JSON.stringify({ ideas: [idea] }) + '\nSources: [1]' }] },
+      { type: 'message', content: [{ type: 'output_text', text: 'Result:\n' + JSON.stringify({ ideas: [proposed(idea)] }) + '\nSources: [1]' }] },
     ] });
   });
   const provider = new OpenAIEditorial('test-key', 'test-reasoning-model', 'test-vision-model');

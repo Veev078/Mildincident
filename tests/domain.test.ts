@@ -88,3 +88,18 @@ test('preview and upload renderer share exact cropped bytes; original is decoded
   assert.deepEqual([dimensions.width, dimensions.height, dimensions.format], [1080, 1350, 'jpeg']);
   assert.equal(dimensions.exif, undefined);
 });
+
+test('a publisher-declared article image is a research lead even with a page-wide license', () => {
+  const title = 'The Meridian Exhibition';
+  const url = 'https://culture.example.org/exhibitions/meridian';
+  const html = '<html><main><h1>' + title + '</h1><p>About the exhibition.</p></main>' +
+    '<link rel="license" href="https://creativecommons.org/licenses/by/4.0/">' +
+    '<script type="application/ld+json">' + JSON.stringify({
+      '@type': 'NewsArticle', headline: title, image: 'https://media.example.org/gallery-photo.jpg',
+    }) + '</script></html>';
+  const [photo] = parseOriginalPage(html, url);
+  assert.equal(photo.imageUrl, 'https://media.example.org/gallery-photo.jpg');
+  assert.equal(photo.pageContextOnly, true);
+  assert.equal(classify({ ...idea, subject: title }, photo).relevance, 'contextual');
+  assert.equal(imageRights({ ...photo, relevance: 'exact' }, true).status, 'research');
+});

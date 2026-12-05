@@ -71,6 +71,12 @@ export function isBroadBrief({ preset, direction, format }: DiscoveryRequest) {
     JSON.stringify(current.topics) === JSON.stringify(preset.topics));
 }
 
+function metaPitch(pitch: string) {
+  const copy = normalized(pitch);
+  return /^(?:a |an |this is a |this |one )?(?:portrait led |short |long |in depth )?(?:story about|feature on|piece on|look at|deep dive into|survey of|exploration of)\b/.test(copy) ||
+    /\b(?:the (?:hook|angle|human stake|strongest angle) is|this (?:story|feature) (?:is about|starts from|explores)|a pauta e sobre|o gancho e|o recorte e|esta materia aborda|un reportaje sobre|un articulo sobre|un reportage sur)\b/.test(copy);
+}
+
 export function reviewResult(candidate: ReviewCandidate, assessment: Assessment | undefined) {
   const score = assessment ? Object.values(assessment.scores).reduce((sum, level) => sum + level, 0) : 0;
   // A good overall score cannot compensate for an unsupported revelation or a generic cover.
@@ -79,11 +85,12 @@ export function reviewResult(candidate: ReviewCandidate, assessment: Assessment 
       [assessment.scores.visualStrength, assessment.scores.specificity, assessment.scores.taste].some(value => value < 2)) {
     return { decision: 'REJECT' as const, score };
   }
+  if (metaPitch(candidate.idea.commission.pitch)) return { decision: 'HOLD' as const, score };
   const supported = candidate.evidence.some(item => item.excerpt && item.url === assessment.verifiedSource);
   return { decision: supported && assessment.scores.photoFeasibility > 0 ? 'PASS' as const : 'HOLD' as const, score };
 }
 
-const coverage = { ready: 4, exact: 2, lead: 0, limited: -2, unavailable: -2 };
+const coverage = { ready: 5, exact: 3, research: 1, lead: 0, limited: -2, unavailable: -2 };
 export const excellent = (entry: ReviewedIdea) => entry.score >= excellentScore;
 export const hasPhoto = ({ idea }: ReviewedIdea) => idea.visuals.check === 'ready' || idea.visuals.check === 'exact';
 

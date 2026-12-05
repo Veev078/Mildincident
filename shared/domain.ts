@@ -46,7 +46,7 @@ export const commissionSchema = z.object({
   sketch: editorialSketchSchema.optional(),
   items: z.array(storyItem).max(5),
 });
-export const coverCheck = z.enum(['ready', 'exact', 'lead', 'limited', 'unavailable']);
+export const coverCheck = z.enum(['ready', 'exact', 'research', 'lead', 'limited', 'unavailable']);
 export const ideaSchema = z.object({
   title: text(170),
   angle: text(1100),
@@ -171,6 +171,7 @@ export type PhotoEvidence = {
   relevance: Relevance;
   matchNote: string;
   itemSubject?: string;
+  pageContextOnly?: boolean;
   vision: boolean;
   visualScore: number;
   viewpoint: string;

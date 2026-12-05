@@ -75,6 +75,9 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   if (idea.kind === 'collection' && !when && !where && !names.some(name => name.split(' ').length >= 3 && contains(wording, name))) {
     return { relevance: 'contextual', matchNote: 'The record does not establish the specific collection or edition.' } as const;
   }
+  if (photo.pageContextOnly) {
+    return { relevance: 'contextual', matchNote: 'The original page identifies the subject. The frame needs its own identifying record.' } as const;
+  }
   return { relevance: 'exact', matchNote: 'The original image record identifies the specific subject' + (idea.kind === 'event' ? ', date and location.' : '.') } as const;
 }
 
@@ -96,7 +99,7 @@ export function identify(idea: Idea, photo: PhotoEvidence) {
 }
 
 export function confirmSparseRecord(subject: Idea, photo: PhotoEvidence, visibleIdentity: string | null) {
-  if (!visibleIdentity || photo.relevance === 'rejected') return false;
+  if (!visibleIdentity || photo.relevance === 'rejected' || photo.pageContextOnly) return false;
   const names = [subject.subject, ...subject.aliases].map(normalized).filter(name => name.length >= 5);
   const record = normalized(photo.title + ' ' + photo.description);
   const visible = normalized(visibleIdentity);
@@ -227,7 +230,8 @@ function imageObjects(node: unknown, remaining = 5): Json[] {
   if (remaining < 0) return [];
   if (Array.isArray(node)) return node.slice(0, 30).flatMap(value => imageObjects(value, remaining - 1));
   const entry = object(node);
-  const own = (entry['@type'] === 'ImageObject' || array(entry['@type']).includes('ImageObject')) ? [entry] : [];
+  const types = [entry['@type'], ...array(entry['@type'])].map(string);
+  const own = types.some(type => type === 'ImageObject' || type === 'https://schema.org/ImageObject') ? [entry] : [];
   return [...own, ...['@graph', 'image', 'associatedMedia', 'primaryImageOfPage', 'mainEntity'].flatMap(key => imageObjects(entry[key], remaining - 1))];
 }
 
@@ -303,19 +307,28 @@ export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
     return clean(image.attr('data-full') || image.attr('data-original') || resized?.[0] ||
       image.attr('data-src') || image.attr('data-lazy-src') || image.attr('src'), url);
   }
-  const entries = $('script[type="application/ld+json"]').slice(0, 18).toArray().flatMap(node => {
-    try { return imageObjects(JSON.parse($(node).text())); } catch { return []; }
-  }).map(item => ({ item, image: clean(item.contentUrl || item.url, url) })).filter(item => item.image);
+  const linkedData = $('script[type="application/ld+json"]').slice(0, 18).toArray().flatMap(node => {
+    try { return [JSON.parse($(node).text()) as unknown]; } catch { return []; }
+  });
+  const entries = linkedData.flatMap(item => imageObjects(item))
+    .map(item => ({ item, image: clean(item.contentUrl || item.url, url) })).filter(item => item.image);
+  const articles = linkedData.flatMap(item => Array.isArray(item) ? item : [item, ...array(object(item)['@graph'])])
+    .map(object).filter(item => ['Article', 'NewsArticle', 'BlogPosting', 'VisualArtwork'].includes(string(item['@type']).split('/').at(-1) || ''));
+  const declared = articles.flatMap(item => {
+    const images = Array.isArray(item.image) ? item.image : [item.image];
+    return images.slice(0, 2).map(value => clean(typeof value === 'string' ? value : object(value).url || object(value).contentUrl, url));
+  }).filter(Boolean);
   const figures = $('figure img, .wp-caption img, main img, article img, [role=main] img').slice(0, 36).toArray().flatMap(node => {
     const image = $(node);
     const src = imageSource(image);
     const caption = image.closest('figure, .wp-caption').find('figcaption, .wp-caption-text').first();
-    const figureText = limited(caption.text());
+    const figureText = limited(caption.text() || image.attr('data-caption'));
     const alt = limited(image.attr('alt'), 230);
     if (!src || (!figureText && !alt) || (!figureText && /^(logo|icon|banner|avatar|placeholder|thumbnail|foto|imagem|image|photo)\s*\d*$/i.test(alt))) return [];
     return [{
       src, figureText, alt,
-      credit: limited(caption.find('[itemprop=creator], .photo-credit, .credit').first().text(), 160),
+      credit: limited(caption.find('[itemprop=creator], .photo-credit, .credit').first().text() ||
+        image.attr('data-credit') || figureText.match(/(?:^|·\s*)(?:foto|photograph|photo|imagem|cr[eé]dito)\s*:\s*([^·|;]+)/i)?.[1], 160),
       date: limited(caption.find('time[datetime]').first().attr('datetime'), 100),
       license: clean(caption.find('a[rel~=license]').first().attr('href'), url),
     }];
@@ -324,13 +337,21 @@ export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
   // An uncaptioned site-wide Open Graph image is not an originating image record.
   const visiblePrimary = figures.some(figure => figure.src === og && (figure.figureText || figure.alt));
   const labelledPrimary = og && pageTitle && (primaryAlt || visiblePrimary) ? og : '';
-  return [...new Set([labelledPrimary, ...entries.map(entry => entry.image), ...figures.map(figure => figure.src)].filter(Boolean))]
+  const itemTitle = pageTitle || limited(articles[0]?.headline || articles[0]?.name, 230);
+  // A publisher's article-image association allows a bounded fetch for research.
+  // It does not identify the contents of the frame or grant permission.
+  return [...new Set([labelledPrimary, ...entries.map(entry => entry.image), ...figures.map(figure => figure.src),
+    ...(itemTitle ? declared : [])].filter(Boolean))]
     .slice(0, 18).flatMap(imageUrl => {
       const record = entries.find(entry => entry.image === imageUrl)?.item || {};
       const figure = figures.find(item => item.src === imageUrl);
       const imageTitle = limited(record.name || record.caption || figure?.alt || figure?.figureText || (imageUrl === labelledPrimary ? primaryAlt : ''), 230);
       const description = [limited(record.description), limited(record.caption), figure?.figureText, imageUrl === labelledPrimary ? pageTitle + ' · ' + pageSummary : ''].filter(Boolean).join(' · ').slice(0, 1500);
-      if (!imageTitle && !description) return [];
+      if (!imageTitle && !description) {
+        if (!itemTitle || !declared.includes(imageUrl)) return [];
+        return [{ ...evidence(url, { imageUrl, title: itemTitle, description: pageSummary, creator: '', date: '' }),
+          pageContextOnly: true }];
+      }
       const credit = limited(record.creditText || object(record.creator).name || object(array(record.creator)[0]).name || record.creator || figure?.credit, 160);
       const license = licenseUri(record.license) || figure?.license || '';
       const rightsText = [limited(record.copyrightNotice), limited(record.usageInfo), limited(record.conditionsOfAccess), limited(record.acquireLicensePage), figure?.figureText].filter(Boolean).join(' ');

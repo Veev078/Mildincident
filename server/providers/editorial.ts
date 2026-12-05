@@ -30,7 +30,8 @@ const coverQualityMinimum = 6;
 export type DiscoveryReport = {
   version: string; broad: boolean; widened: boolean; wideningError?: string;
   grounded: number; duplicates: number; assessed: number; passed: number; held: number; rejected: number;
-  excerpts: number; originalsChecked: number; excellent: number; elapsedMs: number;
+  excerpts: number; originalsChecked: number; coverFiles: number; coverVision: number;
+  confirmedCovers: number; eligibleCovers: number; excellent: number; elapsedMs: number;
 };
 
 export class LiveEditorial implements EditorialProvider {
@@ -49,14 +50,14 @@ export class LiveEditorial implements EditorialProvider {
     this.research = this.vision = this.caption = this.music = Boolean(config.openaiKey);
   }
 
-  private async assessCover(idea: PitchedIdea, preset: Preset): Promise<PitchedIdea> {
+  private async assessCover(idea: PitchedIdea, preset: Preset, report: DiscoveryReport): Promise<PitchedIdea> {
     const itemPages = idea.commission.items.flatMap(item => item.evidenceUrls);
     const pages = [...new Set([...idea.visuals.leads.map(lead => lead.url), ...itemPages, ...idea.commission.sketch.hingeSources])]
       .filter(url => originalHost(url, idea.subject)).slice(0, 2);
     const checked = await Promise.allSettled(pages.map(page => this.sources.originals(page, idea.subject)));
     const records = checked.flatMap(result => result.status === 'fulfilled' ? result.value : []);
     let unavailable = checked.some(result => result.status === 'rejected');
-    if (!records.some(photo => identify(idea, photo).relevance === 'exact')) {
+    if (!records.length) {
       try {
         const links = await this.sources.searchArchive(subjectsFor(idea)[0], preset);
         const archive = links.find(url => !pages.includes(url));
@@ -64,20 +65,35 @@ export class LiveEditorial implements EditorialProvider {
       } catch { unavailable = true; }
     }
 
-    const exact = [...new Map(records.filter(photo => identify(idea, photo).relevance === 'exact' && photo.imageUrl)
-      .map(photo => [photo.imageUrl, { ...photo, relevance: 'exact' as const }])).values()];
     const imageMaker = normalized(idea.commission.sketch.imageMaker || '');
-    exact.sort((a, b) => Number(imageRights(b, true).status === 'ready') - Number(imageRights(a, true).status === 'ready') ||
-      Number(Boolean(imageMaker && normalized(b.creator) === imageMaker)) - Number(Boolean(imageMaker && normalized(a.creator) === imageMaker)));
+    const matching = new Map<string, { photo: PhotoEvidence; subject: Idea }>();
+    for (const record of records) {
+      if (!record.imageUrl) continue;
+      const { subject, relevance, matchNote } = identify(idea, record);
+      if (relevance === 'rejected') continue;
+      if (matching.get(record.imageUrl)?.photo.relevance === 'exact') continue;
+      matching.set(record.imageUrl, { subject, photo: { ...record, relevance, matchNote } });
+    }
+    const candidateRank = ({ photo }: { photo: PhotoEvidence }) =>
+      (photo.relevance === 'exact' ? 6 : photo.relevance === 'contextual' ? 3 : 0) +
+      (imageRights(photo, true).status === 'ready' ? 2 : 0) +
+      (imageMaker && normalized(photo.creator) === imageMaker ? 1 : 0);
+    const options = [...matching.values()].sort((a, b) => candidateRank(b) - candidateRank(a)).slice(0, 2);
     let best: Cover | undefined;
-    for (const record of exact.slice(0, 2)) {
+    let research: Cover | undefined;
+    for (const { photo: record, subject } of options) {
       try {
         const reply = await this.sources.http.get(record.imageUrl!, PHOTO_BYTES_MAX, imageTypes);
         const photo = await inspectImage(reply.bytes, { ...record, imageUrl: reply.url });
+        report.coverFiles++;
         if (!photo.bytes || !editorialResolution(photo.width, photo.height)) continue;
+        research ||= { check: 'research', strength: 'limited', coverSource: record.source };
         const jpeg = await sharp(photo.bytes).resize({ width: 900, height: 900, fit: 'inside' }).jpeg({ quality: 79 }).toBuffer();
-        const vision = await this.model.inspect(identify(idea, record).subject, photo.evidence, jpeg);
+        const vision = await this.model.inspect(subject, photo.evidence, jpeg);
+        report.coverVision++;
         if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum) continue;
+        if (record.relevance !== 'exact' && !confirmSparseRecord(subject, record, vision.visibleIdentity)) continue;
+        photo.evidence.relevance = 'exact';
         const rights = imageRights(photo.evidence, true);
         if (rights.status === 'ready') {
           const thumb = await sharp(jpeg).resize({ width: 320, height: 320, fit: 'inside' }).jpeg({ quality: 73 }).toBuffer();
@@ -90,8 +106,12 @@ export class LiveEditorial implements EditorialProvider {
         }
       } catch { unavailable = true; }
     }
-    const check = unavailable && (!records.length || exact.length) ? 'unavailable' : records.length ? 'lead' : 'limited';
-    return { ...idea, visuals: { ...idea.visuals, ...(best || { check, strength: 'limited' }) } };
+    if (best) {
+      report.confirmedCovers++;
+      if (best.check === 'ready') report.eligibleCovers++;
+    }
+    const check = unavailable && (!records.length || options.length) ? 'unavailable' : records.length ? 'lead' : 'limited';
+    return { ...idea, visuals: { ...idea.visuals, ...(best || research || { check, strength: 'limited' }) } };
   }
 
   async discover(request: DiscoveryRequest, onReport?: (report: DiscoveryReport) => void) {
@@ -100,7 +120,7 @@ export class LiveEditorial implements EditorialProvider {
     const history = request.history || previous.map(subject => ({ subject }));
     const broad = isBroadBrief(request);
     const report: DiscoveryReport = { version: reviewVersion, broad, widened: false, grounded: 0, duplicates: 0,
-      assessed: 0, passed: 0, held: 0, rejected: 0, excerpts: 0, originalsChecked: 0, excellent: 0, elapsedMs: 0 };
+      assessed: 0, passed: 0, held: 0, rejected: 0, excerpts: 0, originalsChecked: 0, coverFiles: 0, coverVision: 0, confirmedCovers: 0, eligibleCovers: 0, excellent: 0, elapsedMs: 0 };
     const pool: ReviewedIdea[] = [];
     const run = async (widen?: Widening) => {
       const seen = [...pool.map(({ idea }) => historyForIdea(idea)), ...history];
@@ -149,7 +169,7 @@ export class LiveEditorial implements EditorialProvider {
       // The cheap editorial and diversity checks run before original image retrieval.
       const shortlist = selectIdeas(accepted, seen, broad).slice(0, widen ? 3 : shortlistSize);
       const entries = await Promise.all(shortlist.map(async ({ idea, score }) => ({
-        idea: await this.assessCover(idea, preset), score,
+        idea: await this.assessCover(idea, preset, report), score,
       })));
       report.originalsChecked += entries.length;
       pool.push(...entries);
@@ -182,7 +202,7 @@ export class LiveEditorial implements EditorialProvider {
     }
   }
 
-  async photos(story: Story, direction: string, example: PhotoEvidence | undefined) {
+  async photos(story: Story, direction: string, example: PhotoEvidence | undefined, imageLimit = 8) {
     const subjects = subjectsFor(story.idea);
     const queries = [...new Set(subjects.flatMap(subject => photoQueries(subject, direction || story.direction, example, story.preset)
       .slice(0, subjects.length > 1 ? 2 : 7)))];
@@ -241,9 +261,9 @@ export class LiveEditorial implements EditorialProvider {
       Number(imageRights(b.photo, true).status === 'ready') - Number(imageRights(a.photo, true).status === 'ready') ||
       Number(b.photo.source === story.idea.visuals.coverSource) - Number(a.photo.source === story.idea.visuals.coverSource));
     const identifiable = classified.filter(({ photo }) => photo.relevance === 'exact' || photo.relevance === 'contextual');
-    const sparse = classified.filter(({ photo }) => photo.relevance === 'uncertain').slice(0, 2);
+    const sparse = classified.filter(({ photo }) => photo.relevance === 'uncertain').slice(0, Math.min(2, imageLimit - 1));
     const perItem = subjects.length > 1 ? subjects.flatMap(subject => identifiable.find(candidate => candidate.subject.subject === subject.subject) || []) : [];
-    const candidates = [...new Set([...perItem, ...identifiable])].slice(0, 8 - sparse.length).concat(sparse);
+    const candidates = [...new Set([...perItem, ...identifiable])].slice(0, imageLimit - sparse.length).concat(sparse);
     results.push(...classified.filter(entry => !candidates.includes(entry)).slice(0, 8).map(({ photo }) => declinedPhoto(photo)));
     for (let offset = 0; offset < candidates.length; offset += 4) {
       const inspected = await Promise.allSettled(candidates.slice(offset, offset + 4).map(async ({ photo, subject }) => {
@@ -281,7 +301,7 @@ export class LiveEditorial implements EditorialProvider {
           image.evidence.relevance = 'uncertain';
           image.evidence.matchNote = 'This original lead needs a successful vision check before it can be used.';
         }
-        if (['rejected', 'uncertain'].includes(image.evidence.relevance)) image.bytes = null;
+        if (photo.pageContextOnly || ['rejected', 'uncertain'].includes(image.evidence.relevance)) image.bytes = null;
         return image;
       }));
       for (const result of inspected) {

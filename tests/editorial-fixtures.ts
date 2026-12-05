@@ -19,6 +19,13 @@ export function pitched(idea: Idea, source: string, sketch: Partial<EditorialSke
   };
 }
 
+export function proposed(idea: PitchedIdea) {
+  const { hingeSources, ...sketch } = idea.commission.sketch;
+  return { ...idea, commission: { ...idea.commission, sketch: {
+    ...sketch, hingeSourceNumbers: hingeSources.map(url => idea.sources.findIndex(source => source.url === url) + 1),
+  } } };
+}
+
 export function assessment(id: number, verifiedSource: string | null, patch: Partial<Assessment> = {}): Assessment {
   return {
     id, verifiedSource, decision: 'PASS', reason: 'An exact maker decision and an original frame support the pitch.',

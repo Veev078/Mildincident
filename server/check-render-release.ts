@@ -18,7 +18,7 @@ function verifyRenderRelease() {
 
   console.info(JSON.stringify({ operation: 'editorial_release_check', commit: RENDER_GIT_COMMIT, status: 'running' }));
   const result = spawnSync(process.execPath, ['--use-env-proxy', 'server/check-editorial.ts', '--live', 'all'],
-    { stdio: 'inherit', timeout: 720_000 });
+    { stdio: 'inherit', timeout: 960_000 });
   if (result.status !== 0) {
     console.error(JSON.stringify({ operation: 'editorial_release_check', status: 'failed', timedOut: (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' }));
     process.exitCode = 1;
