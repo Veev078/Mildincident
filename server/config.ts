@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { identifier, presetInput, text, type Brand, type Preset } from '../shared/domain.ts';
 import presetsJson from '../config/presets.json' with { type: 'json' };
+import previousPresetsJson from '../config/presets-v1.json' with { type: 'json' };
 
 export type Target = { organizationId: string; channelId: string; handle: string };
 export type Configuration = {
@@ -12,7 +13,10 @@ export type Configuration = {
   sourceHosts: string[]; contact: string;
 };
 
-export const presets: Preset[] = presetsJson.map(({ id, ...input }) => ({ id, revision: 1, ...presetInput.parse(input) }));
+const readPresets = (entries: Array<{ id: string }>) =>
+  entries.map(({ id, ...profile }): Preset => ({ id: identifier.parse(id), revision: 1, ...presetInput.parse(profile) }));
+export const presets = readPresets(presetsJson);
+export const previousPresets = readPresets(previousPresetsJson);
 const brandsSchema = z.array(z.object({
   id: identifier, name: text(70),
   target: z.object({ organizationId: text(100), channelId: text(100), handle: text(100) }).optional(),

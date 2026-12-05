@@ -21,9 +21,29 @@ export const storyItem = z.object({
   evidenceUrls: z.array(httpsUrl).min(1).max(3),
 });
 const score = z.number().int().min(0).max(4);
+export const editorialPillars = [
+  'music', 'design', 'street-culture', 'fashion', 'photography', 'art', 'film', 'digital-life',
+  'everyday-life', 'sport', 'technology', 'performance',
+] as const;
+export const editorialEras = ['historical', 'contemporary', 'emerging', 'evergreen'] as const;
+export const editorialSketchSchema = z.object({
+  pillar: z.enum(editorialPillars),
+  era: z.enum(editorialEras),
+  timely: z.boolean(),
+  subjectFamily: text(110),
+  grain: z.enum(['object', 'incident', 'ritual', 'creative-decision', 'project', 'specific-connection', 'person-in-a-moment']),
+  familiarEntry: text(170),
+  revelation: text(280),
+  relevance: text(220),
+  livingElement: text(170).nullable(),
+  coverQuestion: text(170),
+  imageMaker: text(140).nullable(),
+  hingeSources: z.array(httpsUrl).min(1).max(2),
+});
 export const commissionSchema = z.object({
   format: storyFormat, pitch: text(460), cover: text(230),
-  scores: z.object({ curiosity: score, accessibility: score, visual: score, relevance: score, narrative: score, evidence: score }),
+  scores: z.object({ curiosity: score, accessibility: score, visual: score, relevance: score, narrative: score, evidence: score }).optional(),
+  sketch: editorialSketchSchema.optional(),
   items: z.array(storyItem).max(5),
 });
 export const coverCheck = z.enum(['ready', 'exact', 'lead', 'limited', 'unavailable']);
@@ -61,7 +81,11 @@ export const permissionSchema = z.object({
 export type Idea = z.infer<typeof ideaSchema> & {
   batch?: string;
   batchRank?: number;
-  visuals: { check?: z.infer<typeof coverCheck>; preview?: string; hasPreview?: boolean; previewAlt?: string; coverCredit?: string; coverSource?: string };
+  visuals: { check?: z.infer<typeof coverCheck>; preview?: string; hasPreview?: boolean; previewAlt?: string; coverCredit?: string; coverSource?: string; coverQuality?: number };
+};
+export type EditorialSketch = z.infer<typeof editorialSketchSchema>;
+export type PitchedIdea = Idea & {
+  commission: Omit<z.infer<typeof commissionSchema>, 'scores' | 'sketch'> & { sketch: EditorialSketch };
 };
 export const creativeReference = z.object({
   source: text(240), observedOn: z.string().date(), audience: text(180),
@@ -73,6 +97,10 @@ export type CreativeReference = z.infer<typeof creativeReference> & { revision: 
 export type CreativeGuidance = Pick<CreativeReference, 'revision' | 'audience' | 'hypothesis' | 'confidence' | 'experiment'>;
 export type DiscoveryRequest = {
   preset: Preset; direction: string; previous: string[]; format?: StoryFormat; guidance?: CreativeGuidance;
+  history?: DiscoveryHistory[];
+};
+export type DiscoveryHistory = {
+  subject: string; title?: string; aliases?: string[]; family?: string; source?: string; declined?: boolean;
 };
 export const captionBasisSchema = z.enum(['provisional', 'photos', 'manual']);
 export type CaptionBasis = z.infer<typeof captionBasisSchema>;

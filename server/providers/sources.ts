@@ -2,8 +2,7 @@ import { load } from 'cheerio';
 import { z } from 'zod';
 import type { Idea, PhotoEvidence, Preset, RightsEvidence } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
-import { publicUrl, PublicHttp } from './http.ts';
-import { originalHost } from './openai.ts';
+import { originalHost, publicUrl, PublicHttp } from './http.ts';
 
 type Json = Record<string, unknown>;
 type SourceAdapter = {
@@ -118,9 +117,28 @@ export function photoQueries(idea: Idea, direction: string, example?: PhotoEvide
     const alias = idea.aliases[index] || idea.aliases[0] || name;
     return ['"' + alias.replace(/"/g, '') + '"', year, idea.place, localized[language]].filter(Boolean).join(' ');
   });
-  return [...new Set([exact, ...local, direction ? exact + ' ' + direction : '',
+  const maker = idea.commission?.sketch?.imageMaker;
+  const byline = maker ? '"' + maker.replace(/"/g, '') + '" "' + name + '" ' + year : '';
+  return [...new Set([byline, exact, ...local, direction ? exact + ' ' + direction : '',
     example ? exact + ' ' + example.viewpoint + ' ' + new URL(example.source).hostname : '',
     exact + ' ' + specialist[idea.kind]].filter(Boolean))].slice(0, 7);
+}
+
+export function factualExcerpt(html: string, phrase: string) {
+  const page = load(html);
+  page('script,style,noscript,nav,footer,header,aside,[hidden],[aria-hidden=true]').remove();
+  const scope = page('main').first().length ? page('main').first() : page('body');
+  const terms = [...new Set(normalized(phrase).split(' ').filter(word => word.length >= 4))];
+  const sections = scope.find('h1,h2,p,figcaption,blockquote,dl').slice(0, 160).toArray()
+    .map(node => plain(page(node).text()).slice(0, 720)).filter(part => part.length >= 24);
+  const matches = sections.map((part, index) => {
+    const words = new Set(normalized(part).split(' '));
+    return { index, hits: terms.filter(term => words.has(term)).length };
+  }).sort((a, b) => b.hits - a.hits || a.index - b.index);
+  const chosen = matches.filter(match => match.hits > 0).slice(0, 4).sort((a, b) => a.index - b.index);
+  const title = limited(page('meta[property="og:title"]').attr('content') || page('title').text(), 180);
+  const description = limited(page('meta[name=description]').attr('content'), 350);
+  return [...new Set([title, description, ...chosen.map(entry => sections[entry.index])].filter(Boolean))].join('\n').slice(0, 2200);
 }
 
 function evidence(source: string, fields: Pick<PhotoEvidence, 'imageUrl' | 'title' | 'description' | 'creator' | 'date'>, rights?: RightsEvidence): PhotoEvidence {
@@ -304,7 +322,8 @@ export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
   });
   const primaryAlt = limited($('meta[property="og:image:alt"]').attr('content'), 230);
   // An uncaptioned site-wide Open Graph image is not an originating image record.
-  const labelledPrimary = og && primaryAlt && pageTitle ? og : '';
+  const visiblePrimary = figures.some(figure => figure.src === og && (figure.figureText || figure.alt));
+  const labelledPrimary = og && pageTitle && (primaryAlt || visiblePrimary) ? og : '';
   return [...new Set([labelledPrimary, ...entries.map(entry => entry.image), ...figures.map(figure => figure.src)].filter(Boolean))]
     .slice(0, 18).flatMap(imageUrl => {
       const record = entries.find(entry => entry.image === imageUrl)?.item || {};
@@ -372,6 +391,12 @@ const Openverse = z.object({ results: z.array(z.object({ foreign_landing_url: z.
 export class OriginalSources {
   readonly http: PublicHttp;
   constructor(http: PublicHttp) { this.http = http; }
+
+  async support(url: string, phrase: string) {
+    const reply = await this.http.get(url, 1_400_000, 'text/html,application/xhtml+xml');
+    if (!/text\/html|application\/xhtml\+xml/i.test(reply.contentType)) return null;
+    return factualExcerpt(reply.bytes.toString('utf8'), phrase) || null;
+  }
 
   async searchIndex(query: string, subject: string) {
     const url = new URL('https://api.openverse.org/v1/images/');

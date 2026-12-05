@@ -149,8 +149,10 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
     const saved = store.preset(brand, body.presetId);
     const preset = { ...saved, language: body.language || saved.language };
     await production.once(brand + '/discovery', async () => {
-      const previous = store.list(brand).slice(0, 35).map(story => story.idea.subject);
-      const ideas = await editorial.discover({ preset, direction: body.direction, previous, format: body.format, guidance: store.creativeGuidance(brand) });
+      const history = store.discoveryHistory(brand);
+      const previous = history.map(story => story.subject);
+      const ideas = await editorial.discover({ preset, direction: body.direction, previous, history,
+        format: body.format, guidance: store.creativeGuidance(brand) });
       res.status(201).json(store.addIdeas(brand, preset, body.direction, ideas));
     });
   });

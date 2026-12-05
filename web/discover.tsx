@@ -141,7 +141,7 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
     <section className="discover-results" aria-labelledby="ideas-heading">
       <div className="section-line"><div><h2 id="ideas-heading">Story ideas</h2><span>{preset.name}</span>{notice && <span role="status">{notice}</span>}</div>
         {candidates.some(story => story.creative.savedForLater) && <button className="button quiet" aria-pressed={savedOnly} onClick={() => setSavedOnly(!savedOnly)}><Bookmark size={14} /> {savedOnly ? 'Show all ideas' : 'Saved for later'}</button>}</div>
-      {ideas.length === 0 ? <div className="empty discover-empty"><BookOpen size={23} /><div><h3>{working ? 'Checking sources and original photo leads' : 'Your brief is ready'}</h3><p>{working ? 'Ideas appear as soon as this research run finishes.' : 'Find stories to start a new editorial selection.'}</p></div></div>
+      {ideas.length === 0 ? <div className="empty discover-empty"><BookOpen size={23} /><div><h3>{working ? 'Researching and reviewing pitches' : 'Your brief is ready'}</h3><p>{working ? 'Ideas appear as soon as this research run finishes.' : 'Find stories to start a new editorial selection.'}</p></div></div>
         : <div className="idea-grid">{ideas.slice(0, limit).map(story => <IdeaCard key={story.id} story={story} brandPath={query} onEdit={onUpdate} busy={decision === story.id} decide={(next, reason) => decide(story, next, reason)} />)}</div>}
       {ideas.length > limit && <button className="button quiet more-ideas" onClick={() => setLimit(limit + 9)}>Show earlier ideas ({ideas.length - limit})</button>}
     </section>

@@ -1,0 +1,106 @@
+[
+  {
+    "id": "forgotten-pop-culture",
+    "name": "Forgotten Pop Culture",
+    "niche": "Underreported pop ephemera and scenes behind familiar culture",
+    "audience": "Culturally curious readers drawn to the margins of pop history",
+    "topics": [
+      "overlooked cultural moments",
+      "music and fashion history",
+      "independent media",
+      "internet-era artifacts"
+    ],
+    "exclusions": [
+      "celebrity trivia",
+      "greatest-hits retrospectives",
+      "nostalgia lists"
+    ],
+    "geography": "",
+    "era": "Late twentieth century to early web culture",
+    "tone": "Curious, understated and precise",
+    "storytelling": "Open on a revealing object or incident. Connect it to the people and scene around it.",
+    "visual": "Original scene photographs, contact sheets, independent magazines and ephemera",
+    "music": "Scene-specific selections, independent labels, left-field pop and club music",
+    "musicEra": "Match the original scene where useful",
+    "language": "en",
+    "researchLanguages": []
+  },
+  {
+    "id": "brazil",
+    "name": "Brazil",
+    "niche": "Brazilian cultural history through its local scenes and makers",
+    "audience": "Readers curious about Brazil beyond canonical export stories",
+    "topics": [
+      "regional cultural scenes",
+      "Brazilian music and art",
+      "design and architecture",
+      "independent publishing"
+    ],
+    "exclusions": [
+      "tourist clichés",
+      "bossa-nova-by-default",
+      "Rio and São Paulo as the whole story"
+    ],
+    "geography": "Brazil, including regional cities and diasporic connections",
+    "era": "",
+    "tone": "Culturally fluent, intimate and exact. Brazilian Portuguese when requested.",
+    "storytelling": "Begin with a locally recognizable detail, then give context without flattening regional distinctions.",
+    "visual": "Local press, independent photographers, regional archives and original material in Portuguese",
+    "music": "Brazilian recordings with a meaningful regional or scene connection",
+    "musicEra": "Prefer a defensible period or thematic connection",
+    "language": "en",
+    "researchLanguages": [
+      "pt-BR"
+    ]
+  },
+  {
+    "id": "strange-history",
+    "name": "Strange History",
+    "niche": "Strange but documented chapters in everyday and material history",
+    "audience": "Readers who like unexpected details and credible evidence",
+    "topics": [
+      "unexpected real events",
+      "forgotten inventions",
+      "odd civic experiments"
+    ],
+    "exclusions": [
+      "debunked legends",
+      "morbid bait",
+      "Internet trivia staples"
+    ],
+    "geography": "",
+    "era": "",
+    "tone": "Dry, factual and surprising",
+    "storytelling": "Follow the small decision with the unexpectedly large consequence.",
+    "visual": "Date- and place-specific documentary records, patents and contemporary publications",
+    "music": "Unusual textures, restrained instrumental choices, period recordings where verified",
+    "musicEra": "",
+    "language": "en",
+    "researchLanguages": []
+  },
+  {
+    "id": "art-design",
+    "name": "Art & Design",
+    "niche": "Objects, spaces and visual movements with surprising backstories",
+    "audience": "Design-aware readers who appreciate material and formal details",
+    "topics": [
+      "installations",
+      "design movements",
+      "architecture",
+      "artist publications"
+    ],
+    "exclusions": [
+      "unattributed inspiration boards",
+      "generic design trend summaries"
+    ],
+    "geography": "",
+    "era": "",
+    "tone": "Visual, minimal and culturally informed",
+    "storytelling": "Let a formal or material detail lead into the people, context and stakes.",
+    "visual": "Original gallery and studio archives, strong establishing compositions and close material studies",
+    "music": "Spatial, textural and experimental recordings that leave the images room",
+    "musicEra": "",
+    "language": "en",
+    "researchLanguages": []
+  }
+]

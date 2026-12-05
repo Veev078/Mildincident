@@ -2,52 +2,63 @@
   {
     "id": "forgotten-pop-culture",
     "name": "Forgotten Pop Culture",
-    "niche": "Underreported pop ephemera and scenes behind familiar culture",
-    "audience": "Culturally curious readers drawn to the margins of pop history",
+    "niche": "The overlooked recordings, objects, scenes and habits that shaped popular culture, from pre-web life to the present",
+    "audience": "Curious readers who recognize the song, game, look or ritual and want to know the surprising thing behind it",
     "topics": [
-      "overlooked cultural moments",
-      "music and fashion history",
-      "independent media",
-      "internet-era artifacts"
+      "recordings and live scenes",
+      "games and online communities",
+      "film and everyday media",
+      "fashion and street culture",
+      "fan rituals and rediscoveries",
+      "new uses of familiar technology"
     ],
     "exclusions": [
       "celebrity trivia",
       "greatest-hits retrospectives",
-      "nostalgia lists"
+      "nostalgia lists",
+      "unverified origin myths"
     ],
     "geography": "",
-    "era": "Late twentieth century to early web culture",
-    "tone": "Curious, understated and precise",
-    "storytelling": "Open on a revealing object or incident. Connect it to the people and scene around it.",
-    "visual": "Original scene photographs, contact sheets, independent magazines and ephemera",
-    "music": "Scene-specific selections, independent labels, left-field pop and club music",
-    "musicEra": "Match the original scene where useful",
+    "era": "",
+    "tone": "Curious, direct and dry. Name the detail that makes the story worth telling.",
+    "storytelling": "Start with a recognizable object, sound, scene or habit. Follow one remembered detail into a documented creative choice, incident or afterlife.",
+    "visual": "Start with the people who made or photographed it. Look for a frame from the event, a production still, contact sheet, maker photograph or specific object in use.",
+    "music": "Pick a recording with the texture, tempo or sense of place the images call for. Seek left-field pop and scene-specific releases.",
+    "musicEra": "Use a period recording when the story earns the connection.",
     "language": "en",
-    "researchLanguages": []
+    "researchLanguages": [
+      "en"
+    ]
   },
   {
     "id": "brazil",
     "name": "Brazil",
-    "niche": "Brazilian cultural history through its local scenes and makers",
-    "audience": "Readers curious about Brazil beyond canonical export stories",
+    "niche": "Brazilian culture as people make and live it, through local scenes, creative work and everyday rituals across generations",
+    "audience": "Readers drawn to the sounds, images, styles and habits of Brazil, including those who live them",
     "topics": [
-      "regional cultural scenes",
-      "Brazilian music and art",
-      "design and architecture",
-      "independent publishing"
+      "music and sound-system scenes",
+      "street culture and subcultures",
+      "fashion and personal style",
+      "sport and movement",
+      "photography, design and visual art",
+      "film and performance",
+      "digital life and fan communities",
+      "food, work and everyday rituals",
+      "emerging makers and future-facing projects"
     ],
     "exclusions": [
       "tourist clichés",
       "bossa-nova-by-default",
-      "Rio and São Paulo as the whole story"
+      "Rio and São Paulo as the whole story",
+      "institutional overviews without a specific human or visual payoff"
     ],
-    "geography": "Brazil, including regional cities and diasporic connections",
+    "geography": "Brazil, across its regions and local scenes, with documented diasporic connections",
     "era": "",
-    "tone": "Culturally fluent, intimate and exact. Brazilian Portuguese when requested.",
-    "storytelling": "Begin with a locally recognizable detail, then give context without flattening regional distinctions.",
-    "visual": "Local press, independent photographers, regional archives and original material in Portuguese",
-    "music": "Brazilian recordings with a meaningful regional or scene connection",
-    "musicEra": "Prefer a defensible period or thematic connection",
+    "tone": "Specific, direct and locally fluent. Use natural Brazilian Portuguese when requested, and retain local terms that carry meaning.",
+    "storytelling": "Start with a recognizable detail, ritual or visual. Tell one concrete story about a maker, scene, decision or object. Keep regional language and context specific.",
+    "visual": "Find Brazilian photographers, makers, studios, event coverage and independent cultural publications in Portuguese. Follow the actual frame and its source. Use archives when they hold the right subject.",
+    "music": "Explore recordings from across Brazil. Listen for the story’s mood, rhythm and setting. Connect music to a region or scene when the evidence supports it.",
+    "musicEra": "Allow an era match or contrast when it serves the images.",
     "language": "en",
     "researchLanguages": [
       "pt-BR"
@@ -56,24 +67,27 @@
   {
     "id": "strange-history",
     "name": "Strange History",
-    "niche": "Strange but documented chapters in everyday and material history",
-    "audience": "Readers who like unexpected details and credible evidence",
+    "niche": "Specific, documented historical moments that make everyday life, conventions and objects feel unfamiliar again",
+    "audience": "Readers interested in the human choices behind an unexpected event, object or habit",
     "topics": [
-      "unexpected real events",
-      "forgotten inventions",
-      "odd civic experiments"
+      "daily rituals and material ingenuity",
+      "odd moments in sport and public life",
+      "media and subcultures before the web",
+      "unexpected uses of existing technology",
+      "forgotten creative and social experiments"
     ],
     "exclusions": [
       "debunked legends",
       "morbid bait",
-      "Internet trivia staples"
+      "internet trivia staples",
+      "paperwork as the whole story"
     ],
     "geography": "",
-    "era": "",
-    "tone": "Dry, factual and surprising",
-    "storytelling": "Follow the small decision with the unexpectedly large consequence.",
-    "visual": "Date- and place-specific documentary records, patents and contemporary publications",
-    "music": "Unusual textures, restrained instrumental choices, period recordings where verified",
+    "era": "Historical subjects across eras",
+    "tone": "Dry, exact and humane. Let the surprising detail set the tone.",
+    "storytelling": "Tell the moment a person used, made or changed something in an unexpected way. Show what actually happened and why that choice mattered.",
+    "visual": "Find pictures from the people, place and occasion involved. Try original photographers, makers, local publications, personal archives and specific collection objects.",
+    "music": "Use an unusual texture or a quiet recording that fits the picture. Choose a period track when it helps locate the moment.",
     "musicEra": "",
     "language": "en",
     "researchLanguages": []
@@ -81,24 +95,28 @@
   {
     "id": "art-design",
     "name": "Art & Design",
-    "niche": "Objects, spaces and visual movements with surprising backstories",
-    "audience": "Design-aware readers who appreciate material and formal details",
+    "niche": "The decisions behind images, objects, materials and spaces, from everyday design to artists and prototypes emerging now",
+    "audience": "Readers who notice how things are made, used and seen, with or without a design background",
     "topics": [
-      "installations",
-      "design movements",
-      "architecture",
-      "artist publications"
+      "working artists and photographers",
+      "objects in ordinary use",
+      "material experiments and prototypes",
+      "built spaces and street lettering",
+      "fashion and image-making",
+      "graphic design and digital craft",
+      "unusual creative processes"
     ],
     "exclusions": [
       "unattributed inspiration boards",
-      "generic design trend summaries"
+      "generic design trend summaries",
+      "career surveys without a specific work or decision"
     ],
     "geography": "",
     "era": "",
-    "tone": "Visual, minimal and culturally informed",
-    "storytelling": "Let a formal or material detail lead into the people, context and stakes.",
-    "visual": "Original gallery and studio archives, strong establishing compositions and close material studies",
-    "music": "Spatial, textural and experimental recordings that leave the images room",
+    "tone": "Visual, concise and plainspoken. Use exact material and process terms when useful.",
+    "storytelling": "Enter through one detail visible in the work. Describe the decision, experiment or tension that put it there.",
+    "visual": "Begin with creators, photographers, workshops, exhibitions and documented work in progress. Look for an establishing frame and a detail that answers the cover question.",
+    "music": "Choose a texture, tempo or space that gives the work room. Use a contrasting recording when the choice has a clear purpose.",
     "musicEra": "",
     "language": "en",
     "researchLanguages": []

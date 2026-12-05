@@ -138,3 +138,10 @@ export async function credentialedJson(url: string, options: RequestInit, wait =
   const bytes = await limitedBody(response, 6_000_000);
   return { status: response.status, ok: response.ok, body: JSON.parse(bytes.toString('utf8')) as unknown };
 }
+
+export function originalHost(url: string, subject: string) {
+  const { hostname: host, pathname } = publicUrl(url);
+  if (host === 'artsandculture.google.com' && pathname.startsWith('/asset/')) return true;
+  if (/(^|\.)(wikipedia\.org|wikimedia\.org|pinterest\.com|unsplash\.com|pexels\.com|openverse\.org|google\.com|bing\.com)$/.test(host)) return false;
+  return !/(^|\.)nasa\.gov$/.test(host) || /\b(nasa|apollo|space shuttle|skylab|voyager|gemini|hubble|mars rover)\b/i.test(subject);
+}

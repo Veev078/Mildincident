@@ -1,10 +1,14 @@
 import sharp from 'sharp';
 import type { Configuration } from '../config.ts';
 import type { AssetWrite } from '../db.ts';
-import type { Asset, CaptionOptions, DiscoveryRequest, PhotoEvidence, Idea, Preset, ResearchFeedback, Story } from '../../shared/domain.ts';
+import type { Asset, CaptionOptions, DiscoveryRequest, PhotoEvidence, Idea, PitchedIdea, Preset, ResearchFeedback, Story } from '../../shared/domain.ts';
 import { AppError } from '../errors.ts';
+import {
+  historyForIdea, isBroadBrief, repeatedStory, reviewResult, reviewVersion, selectIdeas, shortlistSize, wideningFor,
+  type Assessment, type ReviewedIdea, type ReviewCandidate, type Widening,
+} from '../editorial-selection.ts';
 import { editorialResolution, inspectImage } from '../images.ts';
-import { PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
+import { originalHost, PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
 import { OpenAIEditorial } from './openai.ts';
 import { confirmSparseRecord, identify, normalized, OriginalSources, photoQueries, subjectsFor } from './sources.ts';
 import type { EditorialProvider } from './types.ts';
@@ -19,32 +23,15 @@ const declinedPhoto = (evidence: PhotoEvidence): AssetWrite => ({
   evidence, width: 0, height: 0, bytes: null, checksum: null, perceptualHash: null,
 });
 
-const coverageRank = { ready: 3, exact: 2, lead: 1, limited: 0, unavailable: 0 };
 const imageTypes = 'image/jpeg,image/png,image/webp';
+type Cover = Omit<PitchedIdea['visuals'], 'note' | 'leads'>;
+const coverQualityMinimum = 6;
 
-export function rankIdeas(ideas: Idea[], previous: string[]) {
-  const seen = new Set(previous.map(normalized));
-  const weights = { curiosity: 4, accessibility: 3, visual: 3, relevance: 3, narrative: 2, evidence: 3 };
-  const score = (idea: Idea) => {
-    const scores = idea.commission?.scores;
-    const merits = (Object.keys(weights) as Array<keyof typeof weights>)
-      .reduce((sum, key) => sum + (scores?.[key] ?? 2) * weights[key], 0);
-    return merits + (idea.visuals.check ? coverageRank[idea.visuals.check] * 5 : 0);
-  };
-  const selected: Idea[] = [];
-  const pool = [...ideas].sort((a, b) => score(b) - score(a));
-  while (pool.length && selected.length < 5) {
-    const top = pool[0];
-    const previousFormat = selected.at(-1)?.commission?.format;
-    const distinct = previousFormat ? pool.findIndex(idea => idea.commission?.format !== previousFormat && score(top) - score(idea) <= 8) : -1;
-    const [idea] = pool.splice(Math.max(0, distinct), 1);
-    const key = normalized(idea.subject);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    selected.push(idea);
-  }
-  return selected;
-}
+export type DiscoveryReport = {
+  version: string; broad: boolean; widened: boolean; wideningError?: string;
+  grounded: number; duplicates: number; assessed: number; passed: number; held: number; rejected: number;
+  excerpts: number; originalsChecked: number; excellent: number; elapsedMs: number;
+};
 
 export class LiveEditorial implements EditorialProvider {
   readonly model: OpenAIEditorial;
@@ -62,77 +49,137 @@ export class LiveEditorial implements EditorialProvider {
     this.research = this.vision = this.caption = this.music = Boolean(config.openaiKey);
   }
 
-  private async assessCover(idea: Idea, preset: Preset): Promise<Idea> {
-    const itemPages = idea.commission?.items.flatMap(item => item.evidenceUrls) || [];
-    const pages = [...new Set([...idea.visuals.leads.map(lead => lead.url), ...itemPages])].slice(0, 2);
+  private async assessCover(idea: PitchedIdea, preset: Preset): Promise<PitchedIdea> {
+    const itemPages = idea.commission.items.flatMap(item => item.evidenceUrls);
+    const pages = [...new Set([...idea.visuals.leads.map(lead => lead.url), ...itemPages, ...idea.commission.sketch.hingeSources])]
+      .filter(url => originalHost(url, idea.subject)).slice(0, 2);
     const checked = await Promise.allSettled(pages.map(page => this.sources.originals(page, idea.subject)));
     const records = checked.flatMap(result => result.status === 'fulfilled' ? result.value : []);
-    let archiveUnavailable = false;
-    if (pages.length < 2 && !records.some(photo => identify(idea, photo).relevance === 'exact')) {
-      const alternate = await this.sources.searchArchive(subjectsFor(idea)[0], preset)
-        .then(links => links.find(url => !pages.includes(url))).catch(() => { archiveUnavailable = true; return undefined; });
-      if (alternate) {
-        const [check] = await Promise.allSettled([this.sources.originals(alternate, idea.subject)]);
-        checked.push(check);
-        if (check.status === 'fulfilled') records.push(...check.value);
-      }
-    }
-    const exact = records.filter(photo => identify(idea, photo).relevance === 'exact' && photo.imageUrl);
-    exact.sort((a, b) => Number(imageRights({ ...b, relevance: 'exact' }, true).status === 'ready') -
-      Number(imageRights({ ...a, relevance: 'exact' }, true).status === 'ready'));
-    let check: NonNullable<Idea['visuals']['check']> = records.length ? 'lead' : 'limited';
-    if (!records.length && (checked.some(result => result.status === 'rejected') || archiveUnavailable)) check = 'unavailable';
-    let preview: string | undefined;
-    let previewAlt: string | undefined;
-    let coverCredit: string | undefined;
-    let coverSource: string | undefined;
-    if (exact[0]?.imageUrl) {
-      const subject = identify(idea, exact[0]).subject;
+    let unavailable = checked.some(result => result.status === 'rejected');
+    if (!records.some(photo => identify(idea, photo).relevance === 'exact')) {
       try {
-        const reply = await this.sources.http.get(exact[0].imageUrl, PHOTO_BYTES_MAX, imageTypes);
-        const photo = await inspectImage(reply.bytes, { ...exact[0], imageUrl: reply.url, relevance: 'exact' });
-        if (photo.bytes && editorialResolution(photo.width, photo.height)) {
-          check = 'exact';
-          const rights = imageRights(photo.evidence, true);
-          if (rights.status === 'ready') {
-            const jpeg = await sharp(photo.bytes).resize({ width: 900, height: 900, fit: 'inside' }).jpeg({ quality: 79 }).toBuffer();
-            const vision = await this.model.inspect(subject, photo.evidence, jpeg).catch(() => null);
-            if (vision?.verdict === 'consistent') {
-              check = 'ready';
-              const thumb = await sharp(jpeg).resize({ width: 320, height: 320, fit: 'inside' }).jpeg({ quality: 73 }).toBuffer();
-              preview = thumb.toString('base64');
-              previewAlt = photo.evidence.title;
-              coverCredit = rights.credit;
-              coverSource = photo.evidence.source;
-            } else if (vision) {
-              check = 'lead';
-            }
-          }
-        }
-      } catch {
-        check = 'unavailable';
-      }
+        const links = await this.sources.searchArchive(subjectsFor(idea)[0], preset);
+        const archive = links.find(url => !pages.includes(url));
+        if (archive) records.push(...await this.sources.originals(archive, idea.subject));
+      } catch { unavailable = true; }
     }
-    const strength = check === 'ready' ? 'strong' : check === 'exact' ? 'promising' : 'limited';
-    return { ...idea, visuals: { ...idea.visuals, check, strength, preview, previewAlt, coverCredit, coverSource } };
+
+    const exact = [...new Map(records.filter(photo => identify(idea, photo).relevance === 'exact' && photo.imageUrl)
+      .map(photo => [photo.imageUrl, { ...photo, relevance: 'exact' as const }])).values()];
+    const imageMaker = normalized(idea.commission.sketch.imageMaker || '');
+    exact.sort((a, b) => Number(imageRights(b, true).status === 'ready') - Number(imageRights(a, true).status === 'ready') ||
+      Number(Boolean(imageMaker && normalized(b.creator) === imageMaker)) - Number(Boolean(imageMaker && normalized(a.creator) === imageMaker)));
+    let best: Cover | undefined;
+    for (const record of exact.slice(0, 2)) {
+      try {
+        const reply = await this.sources.http.get(record.imageUrl!, PHOTO_BYTES_MAX, imageTypes);
+        const photo = await inspectImage(reply.bytes, { ...record, imageUrl: reply.url });
+        if (!photo.bytes || !editorialResolution(photo.width, photo.height)) continue;
+        const jpeg = await sharp(photo.bytes).resize({ width: 900, height: 900, fit: 'inside' }).jpeg({ quality: 79 }).toBuffer();
+        const vision = await this.model.inspect(identify(idea, record).subject, photo.evidence, jpeg);
+        if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum) continue;
+        const rights = imageRights(photo.evidence, true);
+        if (rights.status === 'ready') {
+          const thumb = await sharp(jpeg).resize({ width: 320, height: 320, fit: 'inside' }).jpeg({ quality: 73 }).toBuffer();
+          best = { check: 'ready', strength: 'strong', preview: thumb.toString('base64'),
+            previewAlt: photo.evidence.title, coverCredit: rights.credit, coverSource: photo.evidence.source, coverQuality: vision.quality };
+          break;
+        }
+        if (!best || vision.quality > (best.coverQuality || 0)) {
+          best = { check: 'exact', strength: 'promising', coverSource: photo.evidence.source, coverQuality: vision.quality };
+        }
+      } catch { unavailable = true; }
+    }
+    const check = unavailable && (!records.length || exact.length) ? 'unavailable' : records.length ? 'lead' : 'limited';
+    return { ...idea, visuals: { ...idea.visuals, ...(best || { check, strength: 'limited' }) } };
   }
 
-  async discover({ preset, direction, previous, format, guidance }: DiscoveryRequest) {
-    const options = { format, guidance };
-    const batch = await this.model.discover(preset, direction, previous, options);
-    const assess = (ideas: Idea[]) => Promise.all(ideas.map(idea => this.assessCover(idea, preset)));
-    const first = await assess(batch);
-    const combined = [...first];
-    if (first.length < 3 || !first.some(idea => idea.visuals.check === 'ready' || idea.visuals.check === 'exact')) {
+  async discover(request: DiscoveryRequest, onReport?: (report: DiscoveryReport) => void) {
+    const start = performance.now();
+    const { preset, previous } = request;
+    const history = request.history || previous.map(subject => ({ subject }));
+    const broad = isBroadBrief(request);
+    const report: DiscoveryReport = { version: reviewVersion, broad, widened: false, grounded: 0, duplicates: 0,
+      assessed: 0, passed: 0, held: 0, rejected: 0, excerpts: 0, originalsChecked: 0, excellent: 0, elapsedMs: 0 };
+    const pool: ReviewedIdea[] = [];
+    const run = async (widen?: Widening) => {
+      const seen = [...pool.map(({ idea }) => historyForIdea(idea)), ...history];
+      const pitches = await this.model.discover({
+        ...request, history: seen, previous: [...new Set([...seen.map(item => item.subject), ...previous])],
+      }, broad, widen);
+      report.grounded += pitches.length;
+      const fresh = pitches.filter(idea => !seen.some(prior => repeatedStory(idea, prior)));
+      report.duplicates += pitches.length - fresh.length;
+      if (!fresh.length) return;
+
+      const candidates: ReviewCandidate[] = await Promise.all(fresh.map(async (idea, index) => ({
+        id: index + 1, idea,
+        evidence: await Promise.all(idea.commission.sketch.hingeSources.map(async url => ({
+          url, excerpt: await this.sources.support(url, idea.subject + ' ' + idea.commission.sketch.revelation).catch(() => null),
+        }))),
+      })));
+      report.excerpts += candidates.reduce((count, item) => count + item.evidence.filter(source => source.excerpt).length, 0);
+      let assessments: Assessment[];
       try {
-        const alternate = await this.model.discover(preset, direction, [...first.map(idea => idea.subject), ...previous], options, true);
-        combined.push(...await assess(alternate.slice(0, 3)));
+        assessments = await this.model.review(candidates, { ...request, history: seen }, broad);
       } catch (error) {
-        console.info(JSON.stringify({ operation: 'discovery_alternative', outcome: 'kept_first_batch',
-          code: error instanceof AppError ? error.code : 'unexpected' }));
+        const detail = error instanceof AppError ? ' ' + error.message : '';
+        throw new AppError(502, 'editorial_review_unavailable', 'Independent editorial review is unavailable.' + detail);
       }
+      const reviewed = new Map<number, Assessment | undefined>();
+      for (const item of assessments) {
+        if (item.id > candidates.length) continue;
+        reviewed.set(item.id, reviewed.has(item.id) ? undefined : item);
+      }
+      if (![...reviewed.values()].some(Boolean)) {
+        throw new AppError(502, 'editorial_review_unavailable', 'Independent editorial review returned no usable assessments.');
+      }
+      const accepted: ReviewedIdea[] = [];
+      for (const candidate of candidates) {
+        const assessment = reviewed.get(candidate.id);
+        if (assessment) report.assessed++;
+        const result = reviewResult(candidate, assessment);
+        if (result.decision === 'PASS') {
+          report.passed++;
+          if (result.score >= 21) report.excellent++;
+          accepted.push({ idea: candidate.idea, score: result.score });
+        } else if (result.decision === 'HOLD') report.held++;
+        else report.rejected++;
+      }
+      // The cheap editorial and diversity checks run before original image retrieval.
+      const shortlist = selectIdeas(accepted, seen, broad).slice(0, widen ? 3 : shortlistSize);
+      const entries = await Promise.all(shortlist.map(async ({ idea, score }) => ({
+        idea: await this.assessCover(idea, preset), score,
+      })));
+      report.originalsChecked += entries.length;
+      pool.push(...entries);
+    };
+
+    try {
+      await run();
+      const missing = wideningFor(selectIdeas(pool, history, broad), broad);
+      if (missing) {
+        report.widened = true;
+        try { await run(missing); }
+        catch (error) {
+          report.wideningError = error instanceof AppError ? error.code : 'unexpected';
+          if (!pool.length) throw error;
+        }
+      }
+      const selected = selectIdeas(pool, history, broad);
+      if (!selected.length) {
+        if (!report.grounded) throw new AppError(422, 'no_grounded_ideas', 'No researched pitch had a supported factual detail. Try a narrower brief or add an original source.');
+        if (report.duplicates === report.grounded) {
+          throw new AppError(422, 'repeated_ideas', 'Research returned topics already in this workspace. Try a different scene, creator or timeframe.');
+        }
+        throw new AppError(422, 'editorial_no_pass', 'No pitch passed editorial review. Try a more specific subject with an accessible original source and a clear visual angle.');
+      }
+      return selected.map(({ idea }) => idea);
+    } finally {
+      report.elapsedMs = Math.round(performance.now() - start);
+      onReport?.(report);
+      console.info(JSON.stringify({ operation: 'editorial_selection', ...report }));
     }
-    return rankIdeas(combined, previous);
   }
 
   async photos(story: Story, direction: string, example: PhotoEvidence | undefined) {
@@ -151,8 +198,11 @@ export class LiveEditorial implements EditorialProvider {
     const found = await Promise.allSettled(tasks.map(task => task.run));
     const unavailable = found.flatMap((result, i) => result.status === 'rejected' ? [tasks[i].name] : []);
     const initial = story.idea.visuals.leads.map(lead => lead.url);
-    const queues = [initial, story.idea.commission?.items.flatMap(item => item.evidenceUrls) || [],
-      ...found.map(result => result.status === 'fulfilled' ? result.value : [])];
+    const firstHand = story.idea.commission?.sketch?.hingeSources || [];
+    const checkedCover = story.idea.visuals.coverSource ? [story.idea.visuals.coverSource] : [];
+    const grounded = found.map(result => result.status === 'fulfilled' ? result.value : []);
+    const queues = [checkedCover, initial, grounded[0], story.idea.commission?.items.flatMap(item => item.evidenceUrls) || [],
+      firstHand, ...grounded.slice(1)];
     const pages = new Set<string>();
     for (let i = 0; i < 6 && pages.size < 14; i++) {
       for (const queue of queues) {
@@ -188,7 +238,8 @@ export class LiveEditorial implements EditorialProvider {
     stages.records = originals.size;
     const classified = [...originals.values()].sort((a, b) =>
       Number(b.photo.relevance === 'exact') - Number(a.photo.relevance === 'exact') ||
-      Number(imageRights(b.photo, true).status === 'ready') - Number(imageRights(a.photo, true).status === 'ready'));
+      Number(imageRights(b.photo, true).status === 'ready') - Number(imageRights(a.photo, true).status === 'ready') ||
+      Number(b.photo.source === story.idea.visuals.coverSource) - Number(a.photo.source === story.idea.visuals.coverSource));
     const identifiable = classified.filter(({ photo }) => photo.relevance === 'exact' || photo.relevance === 'contextual');
     const sparse = classified.filter(({ photo }) => photo.relevance === 'uncertain').slice(0, 2);
     const perItem = subjects.length > 1 ? subjects.flatMap(subject => identifiable.find(candidate => candidate.subject.subject === subject.subject) || []) : [];

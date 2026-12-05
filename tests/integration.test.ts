@@ -8,7 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import { createApp } from '../server/app.ts';
-import { configuration } from '../server/config.ts';
+import { configuration, presets, previousPresets } from '../server/config.ts';
 import { Store } from '../server/db.ts';
 import { FixtureDrafts, FixtureEditorial, fixtureIdeas } from '../server/providers/fixtures.ts';
 import type { BufferMedia } from '../server/providers/buffer.ts';
@@ -408,4 +408,37 @@ test('private creative guidance is opt-in, versioned and scoped, and preview byt
   await checked(storyPath + '/decision', 'POST', { revision: edited.story.revision, decision: 'approved' });
   assert.equal((await call(storyPath + '/cover')).status, 200);
   assert.equal((await checked<Story[]>(brand + '/stories')).filter(idea => idea.status === 'candidate').length, 2);
+});
+
+test('the selection-first migration upgrades untouched defaults and preserves edits and saved story briefs', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'mi-preset-upgrade-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const path = join(temp, 'upgrade.sqlite');
+  const brands = [{ id: 'mildincident', name: 'MILDINCIDENT' }, { id: 'separate', name: 'Another brand' }];
+  const original = new Store(path, false, brands);
+  const oldBrazil = previousPresets.find(preset => preset.id === 'brazil')!;
+  const oldArt = previousPresets.find(preset => preset.id === 'art-design')!;
+  const { id: _id, revision: _revision, ...oldProfile } = oldBrazil;
+  const { id: _artId, revision: _artRevision, ...artProfile } = oldArt;
+  const update = original.db.prepare('UPDATE editorial_presets SET profile=?, revision=? WHERE brand_id=? AND id=?');
+  // The legacy profile can have a different key order, even when its values match exactly.
+  update.run(JSON.stringify(Object.fromEntries(Object.entries(oldProfile).reverse())), 1, 'mildincident', oldBrazil.id);
+  update.run(JSON.stringify(oldProfile), 2, 'separate', oldBrazil.id);
+  update.run(JSON.stringify({ ...artProfile, visual: 'Use the independent photographer’s notes.' }), 1, 'mildincident', oldArt.id);
+  const custom = original.savePreset('mildincident', { ...oldProfile, name: 'Repair culture' });
+  const [story] = original.addIdeas('mildincident', oldBrazil, '', fixtureIdeas(oldBrazil, '', []).slice(0, 1));
+  const saved = original.edit('mildincident', story.id, story.revision, { decision: 'approved' });
+  original.edit('mildincident', saved.id, saved.revision, { caption: 'The editor’s saved caption.' });
+  original.db.exec('PRAGMA user_version = 2');
+  original.db.close();
+
+  const reopened = new Store(path, false, brands);
+  t.after(() => reopened.db.close());
+  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 3);
+  assert.deepEqual(reopened.preset('mildincident', 'brazil'), { ...presets.find(item => item.id === 'brazil'), revision: 2 });
+  assert.deepEqual(reopened.preset('separate', 'brazil'), { ...oldBrazil, revision: 2 });
+  assert.equal(reopened.preset('mildincident', 'art-design').visual, 'Use the independent photographer’s notes.');
+  assert.deepEqual(reopened.preset('mildincident', custom.id), custom);
+  assert.deepEqual(reopened.get('mildincident', story.id).preset, oldBrazil);
+  assert.equal(reopened.get('mildincident', story.id).caption, 'The editor’s saved caption.');
 });

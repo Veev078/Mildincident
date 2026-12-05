@@ -2,8 +2,8 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { emptyCreative, type CaptionBasis, type CreativeReference, type CreativeGuidance, type Asset, type Brand, type Creative, type Idea, type Media, type MusicChoice, type PhotoEvidence, type Preset, type PresetInput, type Receipt, type ReceiptState, type Story } from '../shared/domain.ts';
-import { presets, type Target } from './config.ts';
+import { emptyCreative, presetInput, type CaptionBasis, type CreativeReference, type CreativeGuidance, type Asset, type Brand, type Creative, type DiscoveryHistory, type Idea, type Media, type MusicChoice, type PhotoEvidence, type Preset, type PresetInput, type Receipt, type ReceiptState, type Story } from '../shared/domain.ts';
+import { presets, previousPresets, type Target } from './config.ts';
 import { AppError } from './errors.ts';
 import { imageRights } from './rights.ts';
 
@@ -84,7 +84,7 @@ export class Store {
         const id = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
         const occupied = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get();
         if ((occupied || version || id) && id !== applicationId) throw new Error('Choose a fresh MILDINCIDENT V2 database path.');
-        if (version > 2) throw new Error('This database needs a newer version of MILDINCIDENT.');
+        if (version > 3) throw new Error('This database needs a newer version of MILDINCIDENT.');
         if (version === 0) {
           this.db.exec(readFileSync(new URL('./migrations/001-initial.sql', import.meta.url), 'utf8'));
           this.db.prepare('INSERT INTO workspace_meta VALUES (?, ?)').run('mode', fixture ? 'fixture' : 'editorial');
@@ -101,11 +101,29 @@ export class Store {
             'strange-history': ['factual, surprising, restrained', 'event-specific historical documentation'],
             'art-design': ['visual, minimal, culturally informed', 'original creator or institutional archives'],
           };
-          for (const preset of presets) {
+          for (const preset of previousPresets) {
             const [tone, visual] = original[preset.id];
             snapshot.run(JSON.stringify({ ...preset, tone, visual }), preset.id);
           }
           this.db.exec('PRAGMA user_version = 2');
+        }
+        if (version < 3) {
+          // Compare the parsed profile with the exact historical default.
+          // Revision 1 also protects an editor who saved the original values intentionally.
+          const rows = this.db.prepare('SELECT brand_id,profile FROM editorial_presets WHERE id=? AND revision=1');
+          const update = this.db.prepare('UPDATE editorial_presets SET profile=?,revision=2 WHERE brand_id=? AND id=? AND revision=1');
+          for (const { id: presetId, revision: _previous, ...previousProfile } of previousPresets) {
+            const current = presets.find(preset => preset.id === presetId);
+            if (!current) continue;
+            const { id: _id, revision: _revision, ...currentProfile } = current;
+            for (const row of rows.all(presetId)) {
+              const stored = presetInput.safeParse(JSON.parse(String(row.profile)));
+              if (stored.success && JSON.stringify(stored.data) === JSON.stringify(previousProfile)) {
+                update.run(JSON.stringify(currentProfile), String(row.brand_id), presetId);
+              }
+            }
+          }
+          this.db.exec('PRAGMA user_version = 3');
         }
         const addBrand = this.db.prepare('INSERT INTO brands VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name');
         const addPreset = this.db.prepare('INSERT OR IGNORE INTO editorial_presets (brand_id,id,profile) VALUES (?,?,?)');
@@ -147,6 +165,23 @@ export class Store {
     const row = this.db.prepare('SELECT * FROM stories WHERE brand_id=? AND id=?').get(brand, id);
     if (!row) throw new AppError(404, 'story_missing', 'This story is unavailable in the selected brand.');
     return storyFrom(row);
+  }
+
+  discoveryHistory(brand: string): DiscoveryHistory[] {
+    return this.db.prepare(`
+      SELECT status, json_extract(idea, '$.subject') AS subject,
+        json_extract(idea, '$.title') AS title, json_extract(idea, '$.aliases') AS aliases,
+        json_extract(idea, '$.commission.sketch.subjectFamily') AS family,
+        json_extract(idea, '$.visuals.coverSource') AS cover,
+        json_extract(idea, '$.sources[0].url') AS source
+      FROM stories WHERE brand_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 50`)
+      .all(brand).map(row => {
+        const source = row.cover || row.source;
+        return { subject: String(row.subject), title: String(row.title), aliases: JSON.parse(String(row.aliases || '[]')),
+          family: typeof row.family === 'string' ? row.family : undefined,
+          source: typeof source === 'string' ? new URL(source).hostname.replace(/^www\./, '') : undefined,
+          declined: row.status === 'declined' };
+      });
   }
 
   coverPreview(brand: string, id: string) {

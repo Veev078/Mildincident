@@ -24,3 +24,15 @@ Photographer/creator/project-first research, then follow original sources and ne
 
 ## Release standard
 Fix recent shared OpenAI schema/parser regressions, do not add new strict output fields without contract tests and actual API compatibility checks. Test independent evaluator, negative fixtures and diverse positive fixtures, batch widening, near-duplicate rejection, preset migrations/user edits, manual caption edits, navigation and photo diagnostics. Evaluate live fresh unseen briefs for Brazil (en/pt-BR), broad pop culture, art/design and a narrow custom preset; compare actual output to benchmarks without using benchmark subjects as seeds. Measure rejected and accepted ideas, original photo access, eligible yield, time/cost and quality; no fictitious live results. Use existing Render service, preserve database and secrets. Add safe hosted smoke-test mechanism with authenticated/authorized execution, no publishing or exposure of credentials, bounded spend, and no persistent fixture pollution. Run build/tests before release; if live access unavailable, report precisely and do not say production verified. No new paid services, no UI redesign, no changes to legacy n8n. First real Buffer draft still requires explicit post approval and independent readback. Founder review is the final taste decision.
+
+## Running the checks
+
+Run the build, unit and integration tests, and the browser suite. The tests cover strict request shapes, partial and wrapped provider output, bounded retry, editorial rejects, diversity, preset migration, retained editing and the existing draft contract.
+
+Run an actual provider check from an authorized Render Shell or a configured runtime with the service's OpenAI connection. It creates in-memory briefs using the shipped presets and public research. No Studio records or Buffer operations are involved.
+
+    npm run check:editorial -- --live brazil-pt
+
+Use one of brazil-en, brazil-pt, pop-culture, art-design, custom or all. The command reports accepted and rejected counts, cover status, captions, elapsed time and actual token and web-search usage. The Brazil Portuguese and Art & Design cases also run Studio photo research, and Pop Culture checks music. Each case is capped at 24 provider requests.
+
+A commit trailer of the form Editorial-Smoke: <exact Render service name> opts a manually deployed commit into the suite on that service. The build verifies its Render branch and commit before spending on provider calls. Normal builds and previews skip live tests. A missing credential, invalid response contract or failed generation makes the opt-in build fail before replacing the live service. The authorized deployment supplies execution access and the existing provider credential stays in Render.
