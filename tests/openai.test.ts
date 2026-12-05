@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { presets } from '../server/config.ts';
+import { emptyCreative, type Story } from '../shared/domain.ts';
 import { FixtureEditorial, fixturePhoto } from '../server/providers/fixtures.ts';
 import { OpenAIEditorial, jsonCandidates, strictResponseSchema } from '../server/providers/openai.ts';
 import { assessment, pitched, proposed } from './editorial-fixtures.ts';
+import { reviewResult } from '../server/editorial-selection.ts';
 import { z } from 'zod';
 
 test('grounded discovery retains only returned research URLs and original photo leads; vision receives inspected bytes', async t => {
@@ -81,7 +83,6 @@ test('grounded discovery retains only returned research URLs and original photo 
 test('caption and music requests use the saved Brazilian voice, live selection order and the current edit', async t => {
   const preset = { ...presets.find(item => item.id === 'brazil')!, language: 'pt-BR' as const };
   const [idea] = await new FixtureEditorial().discover({ preset, direction: 'Cinema de rua', previous: [] });
-  const { emptyCreative } = await import('../shared/domain.ts');
   const { imageRights } = await import('../server/rights.ts');
   const photos = [1, 0].map(index => {
     const photo = fixturePhoto(idea, index);
@@ -216,7 +217,7 @@ test('review uses a separate strict schema and independently obtained factual ev
   });
   const live = new OpenAIEditorial('test-key', 'model', 'vision');
   assert.deepEqual(await live.review([{ id: 1, idea, evidence: [{ url: record, excerpt: observed }] }],
-    { preset: presets[0], direction: '', previous: [] }, true), [rejected]);
+    { preset: presets[0], direction: '', previous: [] }, true), [{ ...rejected, verifiedBySearch: false }]);
   assert.equal(calls, 1);
   assert.throws(() => strictResponseSchema(z.object({ missing: z.string().optional() })), /incompatible/);
 });
@@ -251,4 +252,47 @@ test('token-limit responses retry without taking truncated data and an explicit 
   refuse = true;
   await assert.rejects(live.inspect(fixture, photo, Buffer.alloc(8)), { code: 'openai_refusal' });
   assert.equal(calls, 3);
+});
+
+
+test('new caption drafts use only pipeline credits and keep author-edited copy intact', async t => {
+  const preset = { ...presets.find(item => item.id === 'brazil')!, language: 'pt-BR' as const };
+  const [idea] = await new FixtureEditorial().discover({ preset, direction: '', previous: [] });
+  const story: Story = { id: 'fixture', brandId: 'fixture', presetId: preset.id, preset, direction: '', status: 'approved',
+    idea, caption: '', media: { frame: 'portrait', slides: [] }, creative: emptyCreative(), revision: 1, createdAt: '', updatedAt: '' };
+  const body = 'O tecido passou por duas mãos.\n\nCrédito da imagem: um nome sugerido.';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed', output: [
+    { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ caption: body }) }] },
+  ] }));
+  const live = new OpenAIEditorial('test-key', 'model', 'vision');
+  assert.equal(await live.caption(story, preset, { mode: 'draft' }), 'O tecido passou por duas mãos.');
+  assert.equal(await live.caption(story, preset, { mode: 'rewrite', current: body }), body);
+});
+
+
+test('independent review can verify a public source when direct fetch fails, using only its own returned evidence', async t => {
+  const [fixture] = await new FixtureEditorial().discover({ preset: presets[0], direction: '', previous: [] });
+  const source = 'https://gallery.example.org/projects/meridian';
+  const idea = pitched({ ...fixture, sources: [{ title: 'The project', url: source, evidence: 'The maker used a fold to direct light.' }] }, source);
+  const candidate = { id: 1, idea, evidence: [{ url: source, excerpt: null }] };
+  const returned = assessment(1, source);
+  let checked = 'https://gallery.example.org/projects/another';
+  t.mock.method(globalThis, 'fetch', async (_url: string, opts: RequestInit) => {
+    const body = JSON.parse(String(opts.body));
+    assert.deepEqual(body.include, ['web_search_call.action.sources']);
+    assert.equal(body.tool_choice, 'auto');
+    assert.equal(body.max_tool_calls, 3);
+    return Response.json({ status: 'completed', output: [
+      { type: 'web_search_call', action: { sources: [{ url: checked }] } },
+      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ assessments: [returned] }) }] },
+    ] });
+  });
+  const provider = new OpenAIEditorial('fixture', 'model', 'vision');
+  const request = { preset: presets[0], direction: '', previous: [] };
+  const [unsupported] = await provider.review([candidate], request, true);
+  assert.equal(reviewResult(candidate, unsupported).decision, 'HOLD');
+  checked = source;
+  const [verified] = await provider.review([candidate], request, true);
+  assert.equal(verified.verifiedBySearch, true);
+  assert.equal(reviewResult(candidate, verified).decision, 'PASS');
 });

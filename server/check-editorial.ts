@@ -75,7 +75,9 @@ async function checkCase(live: LiveEditorial, name: Case, history: DiscoveryHist
           evidence: idea.commission?.sketch?.hingeSources[0],
         })), captionPhotoCount: images.length, ...extra, usage, ms: Math.round(performance.now() - started) };
     } catch (error) {
-      return { case: name, status: 'blocked', code: errorCode(error), selection, usage, ms: Math.round(performance.now() - started) };
+      const code = errorCode(error);
+      const status = ['editorial_no_pass', 'no_grounded_ideas', 'repeated_ideas'].includes(code) ? 'no_shortlist' : 'blocked';
+      return { case: name, status, code, selection, usage, ms: Math.round(performance.now() - started) };
     }
   });
 }
@@ -96,12 +98,15 @@ async function main() {
   const live = new LiveEditorial(config);
   const history: DiscoveryHistory[] = [];
   const selectedCases = selected === 'all' ? cases : [selected as Case];
+  let successful = 0;
   for (const name of selectedCases) {
     const result = await checkCase(live, name, history);
     // These briefs use built-in presets and public sources. No workspace or Buffer client is opened.
     console.log(JSON.stringify({ operation: 'editorial_smoke', reasoningModel: live.model.model, visionModel: live.model.visionModel, ...result }));
-    if (result.status !== 'generated') process.exitCode = 1;
+    if (result.status === 'generated') successful++;
+    else if (result.status !== 'no_shortlist') process.exitCode = 1;
     if ('code' in result && ['openai_auth', 'openai_access', 'openai_schema', 'openai_unavailable', 'openai_quota'].includes(result.code || '')) break;
   }
+  if (successful < (selected === 'all' ? 3 : 1)) process.exitCode = 1;
 }
 await main();

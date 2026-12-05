@@ -41,7 +41,7 @@ export const editorialSketchSchema = z.object({
   hingeSources: z.array(httpsUrl).min(1).max(2),
 });
 export const commissionSchema = z.object({
-  format: storyFormat, pitch: text(460), cover: text(230),
+  format: storyFormat, pitch: text(540), cover: text(230),
   scores: z.object({ curiosity: score, accessibility: score, visual: score, relevance: score, narrative: score, evidence: score }).optional(),
   sketch: editorialSketchSchema.optional(),
   items: z.array(storyItem).max(5),

@@ -238,3 +238,29 @@ test('original extraction, bad downloads, bounded sparse verification and rights
   assert.equal(result.assets.find(result => result.evidence.title === 'Untitled')?.bytes, null);
   assert.equal(result.assets.find(result => result.evidence.title === 'Festa do Papel')?.evidence.relevance, 'exact');
 });
+
+test('Discover decodes an article image but keeps it a research lead when the specific frame is undocumented', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const candidate = pitched({ ...base, sources: [evidence],
+    visuals: { ...base.visuals, leads: [{ url: source, note: 'The publisher labels this as the lead image.' }] } }, source);
+  const jpeg = await sharp({ create: { width: 900, height: 900, channels: 3, background: '#89443b' } }).jpeg().toBuffer();
+  t.mock.method(live.model, 'discover', async (...[, , widen]: Parameters<OpenAIEditorial['discover']>) => widen ? [] : [candidate]);
+  t.mock.method(live.sources, 'support', async () => 'The original publication explains the maker’s decision and identifies the object.');
+  t.mock.method(live.model, 'review', async () => [assessment(1, source)]);
+  t.mock.method(live.sources, 'originals', async () => [{
+    ...fixturePhoto(candidate, 0), source, imageUrl: source + '.jpg', pageContextOnly: true,
+  }]);
+  t.mock.method(live.sources.http, 'get', async () => ({ url: source + '.jpg', bytes: jpeg, contentType: 'image/jpeg' }));
+  t.mock.method(live.model, 'inspect', async () => ({
+    verdict: 'consistent', visibleIdentity: candidate.subject, detail: 'The image agrees with the page.',
+    quality: 9, viewpoint: 'document',
+  }));
+  let report: import('../server/providers/editorial.ts').DiscoveryReport | undefined;
+  const [result] = await live.discover({ preset: brazil, direction: 'Original designs', previous: [] },
+    run => { report = run; });
+  assert.equal(result.visuals.check, 'research');
+  assert.equal(result.visuals.preview, undefined);
+  assert.equal(report?.coverFiles, 1);
+  assert.equal(report?.coverVision, 1);
+  assert.equal(report?.confirmedCovers, 0);
+});

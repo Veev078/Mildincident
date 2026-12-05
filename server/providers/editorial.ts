@@ -5,7 +5,7 @@ import type { Asset, CaptionOptions, DiscoveryRequest, PhotoEvidence, Idea, Pitc
 import { AppError } from '../errors.ts';
 import {
   historyForIdea, isBroadBrief, repeatedStory, reviewResult, reviewVersion, selectIdeas, shortlistSize, wideningFor,
-  type Assessment, type ReviewedIdea, type ReviewCandidate, type Widening,
+  type IndependentAssessment, type ReviewedIdea, type ReviewCandidate, type Widening,
 } from '../editorial-selection.ts';
 import { editorialResolution, inspectImage } from '../images.ts';
 import { originalHost, PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
@@ -30,7 +30,7 @@ const coverQualityMinimum = 6;
 export type DiscoveryReport = {
   version: string; broad: boolean; widened: boolean; wideningError?: string;
   grounded: number; duplicates: number; assessed: number; passed: number; held: number; rejected: number;
-  excerpts: number; originalsChecked: number; coverFiles: number; coverVision: number;
+  excerpts: number; independentlyVerified: number; originalsChecked: number; coverFiles: number; coverVision: number;
   confirmedCovers: number; eligibleCovers: number; excellent: number; elapsedMs: number;
 };
 
@@ -120,7 +120,7 @@ export class LiveEditorial implements EditorialProvider {
     const history = request.history || previous.map(subject => ({ subject }));
     const broad = isBroadBrief(request);
     const report: DiscoveryReport = { version: reviewVersion, broad, widened: false, grounded: 0, duplicates: 0,
-      assessed: 0, passed: 0, held: 0, rejected: 0, excerpts: 0, originalsChecked: 0, coverFiles: 0, coverVision: 0, confirmedCovers: 0, eligibleCovers: 0, excellent: 0, elapsedMs: 0 };
+      assessed: 0, passed: 0, held: 0, rejected: 0, excerpts: 0, independentlyVerified: 0, originalsChecked: 0, coverFiles: 0, coverVision: 0, confirmedCovers: 0, eligibleCovers: 0, excellent: 0, elapsedMs: 0 };
     const pool: ReviewedIdea[] = [];
     const run = async (widen?: Widening) => {
       const seen = [...pool.map(({ idea }) => historyForIdea(idea)), ...history];
@@ -139,14 +139,14 @@ export class LiveEditorial implements EditorialProvider {
         }))),
       })));
       report.excerpts += candidates.reduce((count, item) => count + item.evidence.filter(source => source.excerpt).length, 0);
-      let assessments: Assessment[];
+      let assessments: IndependentAssessment[];
       try {
         assessments = await this.model.review(candidates, { ...request, history: seen }, broad);
       } catch (error) {
         const detail = error instanceof AppError ? ' ' + error.message : '';
         throw new AppError(502, 'editorial_review_unavailable', 'Independent editorial review is unavailable.' + detail);
       }
-      const reviewed = new Map<number, Assessment | undefined>();
+      const reviewed = new Map<number, IndependentAssessment | undefined>();
       for (const item of assessments) {
         if (item.id > candidates.length) continue;
         reviewed.set(item.id, reviewed.has(item.id) ? undefined : item);
@@ -162,7 +162,10 @@ export class LiveEditorial implements EditorialProvider {
         if (result.decision === 'PASS') {
           report.passed++;
           if (result.score >= 21) report.excellent++;
-          accepted.push({ idea: candidate.idea, score: result.score });
+          if (assessment?.verifiedBySearch) report.independentlyVerified++;
+          const { idea } = candidate;
+          const hingeSources = [...new Set([result.source, ...idea.commission.sketch.hingeSources])].slice(0, 2);
+          accepted.push({ idea: { ...idea, commission: { ...idea.commission, sketch: { ...idea.commission.sketch, hingeSources } } }, score: result.score });
         } else if (result.decision === 'HOLD') report.held++;
         else report.rejected++;
       }

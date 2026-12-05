@@ -4,7 +4,7 @@ import { editorialEras, editorialPillars, httpsUrl, text, type DiscoveryHistory,
 import { presets } from './config.ts';
 import { normalized } from './providers/sources.ts';
 
-export const reviewVersion = 'editorial-review-v2';
+export const reviewVersion = 'editorial-review-v2.1';
 export const shortlistSize = 5;
 const minimumScore = 15;
 const excellentScore = 21;
@@ -23,6 +23,7 @@ export const assessmentSchema = z.object({
   rescue: text(240).nullable(),
 });
 export type Assessment = z.infer<typeof assessmentSchema>;
+export type IndependentAssessment = Assessment & { verifiedBySearch?: boolean };
 export type ReviewCandidate = {
   id: number;
   idea: PitchedIdea;
@@ -74,10 +75,10 @@ export function isBroadBrief({ preset, direction, format }: DiscoveryRequest) {
 function metaPitch(pitch: string) {
   const copy = normalized(pitch);
   return /^(?:a |an |this is a |this |one )?(?:portrait led |short |long |in depth )?(?:story about|feature on|piece on|look at|deep dive into|survey of|exploration of)\b/.test(copy) ||
-    /\b(?:the (?:hook|angle|human stake|strongest angle) is|this (?:story|feature) (?:is about|starts from|explores)|a pauta e sobre|o gancho e|o recorte e|esta materia aborda|un reportaje sobre|un articulo sobre|un reportage sur)\b/.test(copy);
+    /\b(?:the (?:hook|angle|human stake|strongest angle|unexpected detail) is|the source text says|this (?:story|feature) (?:is about|starts from|explores)|a pauta e sobre|o gancho e|o recorte e|esta materia aborda|un reportaje sobre|un articulo sobre|un reportage sur)\b/.test(copy);
 }
 
-export function reviewResult(candidate: ReviewCandidate, assessment: Assessment | undefined) {
+export function reviewResult(candidate: ReviewCandidate, assessment: IndependentAssessment | undefined) {
   const score = assessment ? Object.values(assessment.scores).reduce((sum, level) => sum + level, 0) : 0;
   // A good overall score cannot compensate for an unsupported revelation or a generic cover.
   if (!assessment || assessment.decision === 'HOLD') return { decision: 'HOLD' as const, score };
@@ -86,8 +87,12 @@ export function reviewResult(candidate: ReviewCandidate, assessment: Assessment 
     return { decision: 'REJECT' as const, score };
   }
   if (metaPitch(candidate.idea.commission.pitch)) return { decision: 'HOLD' as const, score };
-  const supported = candidate.evidence.some(item => item.excerpt && item.url === assessment.verifiedSource);
-  return { decision: supported && assessment.scores.photoFeasibility > 0 ? 'PASS' as const : 'HOLD' as const, score };
+  const source = assessment.verifiedSource;
+  if (!source) return { decision: 'HOLD' as const, score };
+  const supported = candidate.evidence.some(item => item.excerpt && item.url === source) ||
+    Boolean(assessment.verifiedBySearch && candidate.idea.sources.some(entry => entry.url === source));
+  if (!supported || assessment.scores.photoFeasibility === 0) return { decision: 'HOLD' as const, score };
+  return { decision: 'PASS' as const, score, source };
 }
 
 const coverage = { ready: 5, exact: 3, research: 1, lead: 0, limited: -2, unavailable: -2 };
