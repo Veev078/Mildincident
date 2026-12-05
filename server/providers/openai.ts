@@ -75,7 +75,20 @@ export class OpenAIEditorial {
       } catch {
         throw new AppError(502, 'openai_unavailable', 'AI could not be reached. Verify the OpenAI network grant and retry.');
       }
-      if (!reply.ok) throw new AppError(502, 'openai_request', 'AI rejected the request. Check the configured model, API access and project limits.');
+      if (!reply.ok) {
+        // Never log provider response bodies, which can contain credentials or editorial data.
+        const error = z.object({ error: z.object({ code: z.string().nullable().optional() }).optional() }).safeParse(reply.body);
+        const code = error.success ? error.data.error?.code : undefined;
+        const knownCodes = ['invalid_api_key', 'insufficient_quota', 'rate_limit_exceeded', 'model_not_found', 'invalid_json_schema', 'unsupported_parameter', 'invalid_request_error', 'permission_denied'];
+        const safeCode = code && knownCodes.includes(code) ? code : 'other';
+        console.warn(JSON.stringify({ provider: 'openai', operation, httpStatus: reply.status, errorCode: safeCode }));
+        if (reply.status === 401) throw new AppError(502, 'openai_auth', 'OpenAI rejected the API key. Check the complete key in Render and its project permissions.');
+        if (code === 'insufficient_quota' || reply.status === 402) throw new AppError(502, 'openai_quota', 'OpenAI API quota is unavailable. Check API billing, credits and project limits.');
+        if (reply.status === 429) throw new AppError(502, 'openai_rate_limit', 'OpenAI rate or usage limit reached. Check project limits and retry.');
+        if (reply.status === 403 || reply.status === 404 || code === 'model_not_found') throw new AppError(502, 'openai_access', 'OpenAI denied access to the configured model or endpoint. Check API project permissions and model access.');
+        if (reply.status === 400) throw new AppError(502, 'openai_request', 'OpenAI rejected the request format or model settings (HTTP 400). Check the provider integration.');
+        throw new AppError(502, 'openai_request', 'OpenAI returned HTTP ' + reply.status + '. Check provider availability and configuration.');
+      }
       const parsed = Output.safeParse(reply.body);
       if (!parsed.success || parsed.data.status !== 'completed') {
         throw new AppError(502, 'openai_incomplete', 'AI returned an incomplete response. Try a narrower direction.');
