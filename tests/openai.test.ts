@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { presets } from '../server/config.ts';
 import { FixtureEditorial, fixturePhoto } from '../server/providers/fixtures.ts';
-import { OpenAIEditorial } from '../server/providers/openai.ts';
+import { OpenAIEditorial, jsonCandidates } from '../server/providers/openai.ts';
 
 test('grounded discovery retains only returned research URLs and original photo leads; vision receives inspected bytes', async t => {
   const [fixture] = await new FixtureEditorial().discover({ preset: presets[0], direction: '', previous: [] });
@@ -143,4 +143,42 @@ test('discovery accepts final JSON after progress messages and retains valid gro
   assert.equal(results.length, 1);
   assert.equal(results[0].title, idea.title);
   assert.deepEqual(results[0].sources.map(source => source.url), [record]);
+});
+
+test('JSON extraction handles fenced research, trailing citations and quoted braces without repairing truncation', () => {
+  const object = { ideas: [{ title: 'A "quoted" {detail}', note: 'one \\ two' }] };
+  const raw = JSON.stringify(object);
+  const wrapped = 'Research result:\n' + String.fromCharCode(96).repeat(3) + 'json\n' + raw + '\n' + String.fromCharCode(96).repeat(3) + '\nSources: [1]';
+  assert.ok(jsonCandidates(wrapped).includes(raw));
+  assert.ok(jsonCandidates(raw.slice(0, -1)).every(candidate => {
+    try { JSON.parse(candidate); return false; } catch { return true; }
+  }));
+});
+
+test('malformed discovery retries once and preserves only the retry response source evidence', async t => {
+  const [fixture] = await new FixtureEditorial().discover({ preset: presets[0], direction: '', previous: [] });
+  const record = 'https://gallery.example.org/exhibitions/retry-record';
+  const idea = { ...fixture, detail: 'A documented detail.', why: 'A visual discovery.',
+    sources: [{ title: 'Original record', url: record, evidence: 'Documented by the gallery.' }],
+    visuals: { ...fixture.visuals, leads: [{ url: record, note: 'Original record.' }] } };
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    calls++;
+    assert.equal(body.text.format.strict, true);
+    if (calls === 1) return Response.json({ status: 'completed', output: [
+      { type: 'web_search_call', action: { sources: [{ url: 'https://gallery.example.org/first-attempt' }] } },
+      { type: 'message', content: [{ type: 'output_text', text: '{"ideas":[' }] },
+    ] });
+    assert.match(body.instructions, /previous output could not be parsed/);
+    return Response.json({ status: 'completed', output: [
+      { type: 'web_search_call', action: { sources: [{ url: record }] } },
+      { type: 'message', content: [{ type: 'output_text', text: 'Result:\n' + JSON.stringify({ ideas: [idea] }) + '\nSources: [1]' }] },
+    ] });
+  });
+  const provider = new OpenAIEditorial('test-key', 'test-reasoning-model', 'test-vision-model');
+  const result = await provider.discover(presets[0], '', []);
+  assert.equal(calls, 2);
+  assert.equal(result.length, 1);
+  assert.deepEqual(result[0].sources.map(source => source.url), [record]);
 });
