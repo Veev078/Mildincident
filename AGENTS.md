@@ -1,7 +1,7 @@
 # Codex assignment — MILDINCIDENT V2
 
 ## Current assignment
-Continue the implemented V2 app. The current assignment is [Live editorial quality](docs/live-editorial-quality.md) together with [Editorial playbook v1](docs/editorial-playbook-v1.md), building on [Sprint 2](docs/editorial-sprint-2.md). Apply the playbook in actual shared creative behavior and tests; no rebuild. The founder has authorized reuse of the existing Render service for V2, with its separate V2 database; preserve it and do not provision a second service. Integrated music stays core; performance-backed music guidance needs more evidence. Lightweight reference learning is in scope; advanced analytics remain deferred.
+Continue the existing V2 app. The active assignment is [Editorial intelligence v2 — selection before writing](docs/editorial-intelligence-v2.md), superseding conflicting earlier creative guidance in [Editorial playbook v1](docs/editorial-playbook-v1.md) and [Live editorial quality](docs/live-editorial-quality.md). Fix selection, independent editorial evaluation, preset scope and real provider reliability; preserve the current app, database, automatic evidence-based rights policy, integrated music and one final approval. Do not rebuild or provision another service. Test live where authorized and report exact blockers.
 
 ## Mission
 Build a usable clean-room editorial application, not a collection of disconnected demos. Deliver the first complete vertical slice before improving individual features. Work autonomously through implementation and tests, then provide evidence of what actually works and what is blocked. Keep working when a nonessential dependency is missing; never pretend a mocked integration is live.
