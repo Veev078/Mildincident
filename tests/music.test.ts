@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { MusicBrainz } from '../server/providers/music.ts';
+import { OriginalSources } from '../server/providers/sources.ts';
+import { imageRights } from '../server/rights.ts';
+import type { PublicHttp } from '../server/providers/http.ts';
+
+test('catalogue verification requires exact recording and artist credit', async () => {
+  const id = 'be4dea40-c2b9-4643-8296-77927c0fb860';
+  const provider = new MusicBrainz({
+    async json(url) {
+      assert.equal(url.hostname, 'musicbrainz.org');
+      assert.equal(url.pathname, '/ws/2/recording');
+      assert.equal(url.searchParams.get('query'), 'recording:"A Cidade" AND artist:"Chico Science & Nação Zumbi"');
+      const item = { id, title: 'A Cidade', 'first-release-date': '1994', 'artist-credit': [{ name: 'Chico Science & Nação Zumbi' }] };
+      return { recordings: [
+        { ...item, id: '6918e68b-4905-4986-91ac-f9fdb4579502', 'artist-credit': [{ name: 'A tribute band' }] },
+        { ...item, id: '43e83552-3756-4949-93a7-2adfd331e726', title: 'A Cidade (Live)' }, item,
+      ] };
+    },
+  });
+  const track = await provider.find({ artist: 'Chico Science & Nação Zumbi', title: 'A Cidade', mood: 'Percussive', rationale: 'Matches the Recife music scene.' });
+  assert.equal(track?.id, id);
+  assert.equal(track?.year, '1994');
+  assert.equal(track?.source, 'musicbrainz');
+  assert.equal(track?.url, 'https://musicbrainz.org/recording/' + id);
+});
+
+test('Met adapter uses the primary image and exact item rights with no domain-wide grant', async () => {
+  let publicDomain = true;
+  const sources = new OriginalSources({
+    async json(url: URL) {
+      assert.equal(url.href, 'https://collectionapi.metmuseum.org/public/collection/v1/objects/283118');
+      return {
+        objectID: 283118, isPublicDomain: publicDomain, primaryImage: 'https://images.metmuseum.org/fixture-original.jpg',
+        title: 'Pierrot Running', artistDisplayName: 'Nadar', objectDate: '1854–55',
+        constituents: [{ role: 'Artist', name: 'Nadar' }, { role: 'Photographer', name: 'Adrien Tournachon' }],
+      };
+    },
+  } as PublicHttp);
+  const url = 'https://www.metmuseum.org/art/collection/search/283118';
+  const [image] = await sources.originals(url, 'Pierrot Running');
+  assert.equal(image.creator, 'Nadar and Adrien Tournachon');
+  assert.equal(imageRights({ ...image, relevance: 'exact' }, true).status, 'ready');
+  publicDomain = false;
+  const [restricted] = await sources.originals(url, 'Pierrot Running');
+  assert.equal(imageRights({ ...restricted, relevance: 'exact' }, true).status, 'research');
+});

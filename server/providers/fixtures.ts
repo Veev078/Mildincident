@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
-import type { Idea, PhotoEvidence, Preset, Story } from '../../shared/domain.ts';
+import type { Asset, CaptionOptions, Idea, MusicTrack, PhotoEvidence, Preset, Story } from '../../shared/domain.ts';
 import type { Target } from '../config.ts';
 import { inspectImage } from '../images.ts';
 import { photoQueries } from './sources.ts';
@@ -16,17 +16,26 @@ const title = {
 };
 
 export function fixtureIdeas(preset: Preset, direction: string, previous: string[]): Idea[] {
-  const names = title[preset.id as keyof typeof title] || title['art-design'];
-  return names.filter(name => !previous.includes(name)).slice(0, 3).map((name, i) => {
-    const place = preset.id === 'brazil' ? 'Recife, Brazil' : 'Fixture City';
+  const pt = preset.language === 'pt-BR';
+  const brazil = preset.researchLanguages.includes('pt-BR');
+  const names = pt ? ['O cinema de bairro antes da sessão', 'Um letreiro para a maré', 'A gráfica do último bonde', 'Cadernos de um clube de som']
+    : title[preset.id as keyof typeof title] || title['art-design'];
+  return names.map((name, i) => ({ name, i })).filter(({ name }) => !previous.includes(name)).slice(0, 3).map(({ name, i }) => {
+    const place = brazil ? (pt ? 'Recife, Brasil' : 'Recife, Brazil') : 'Fixture City';
     const url = fixtureBase + encodeURIComponent(name.toLowerCase().replaceAll(' ', '-'));
     return {
       title: name, subject: name, kind: 'artwork', date: '198' + (i + 1), place,
-      aliases: [preset.id === 'brazil' ? 'Travessia de cor' : name + ' exhibition'],
-      context: ['Studio Meridian'],
-      angle: 'Geometry changes with the light in this fictional archive sequence. A wide photograph establishes the space before a tighter frame catches the surface.' + (direction ? ' Direction: ' + direction + '.' : ''),
-      sources: [{ title: 'Synthetic catalogue record', url, evidence: 'Test fixture only. The fictional catalogue identifies the work, its maker and two different views.' }],
-      visuals: { note: 'A room-wide frame and a closer study give the carousel a change of scale.', strength: i === 0 ? 'strong' : 'promising', leads: [{ url, note: 'Synthetic original photographs for contract testing.' }] },
+      aliases: [brazil ? name + ' acervo de Recife' : name + ' exhibition'],
+      context: [brazil ? 'Acervo Meridian' : 'Studio Meridian'],
+      detail: pt ? 'O catálogo fictício guarda uma vista da sala e um recorte do papel dobrado.' : 'A wide room and a folded edge survive in two catalogue views.',
+      why: pt ? 'A mudança de escala ajuda a ler o material e a imaginar o espaço.' : 'The detail reveals a decision about material that the wider scene leaves quiet.',
+      angle: (pt ? 'O catálogo fictício começa pela sala e termina na dobra. As duas vistas mostram como a luz muda a leitura do papel.'
+        : 'Geometry changes with the light in this fictional archive sequence. A wide photograph establishes the space before a tighter frame catches the surface.') + (direction ? ' ' + direction + '.' : ''),
+      sources: [{ title: brazil ? 'Catálogo sintético do acervo' : 'Synthetic catalogue record', url,
+        evidence: pt ? 'Material fictício de teste. O catálogo identifica a obra, sua autoria e duas vistas.'
+          : 'Test fixture only. The fictional catalogue identifies the work, its maker and two different views.' }],
+      visuals: { note: pt ? 'A vista da sala prepara o olhar para um detalhe do papel.' : 'A room-wide frame and a closer study give the carousel a change of scale.',
+        strength: i === 0 ? 'strong' : 'promising', leads: [{ url, note: 'Synthetic original photographs for contract testing.' }] },
     };
   });
 }
@@ -66,11 +75,12 @@ export class FixtureEditorial implements EditorialProvider {
   readonly research = true;
   readonly vision = false;
   readonly caption = true;
+  readonly music = true;
   async discover({ preset, direction, previous }: { preset: Preset; direction: string; previous: string[] }) {
     return fixtureIdeas(preset, direction, previous);
   }
   async photos(story: Story, direction: string, example?: PhotoEvidence) {
-    const queries = photoQueries(story.idea, direction, example);
+    const queries = photoQueries(story.idea, direction, example, story.preset);
     if (/no credible|no photos/i.test(direction)) return { assets: [], feedback: { queries, examined: 3, duplicates: 0, unavailable: [] } };
     const assets = await Promise.all([0, 1, 2].map(async n => inspectImage(await fixtureImage(n), fixturePhoto(story.idea, n))));
     const duplicate = { ...assets[0], evidence: { ...assets[0].evidence, source: fixtureBase + 'reprint', imageUrl: fixtureBase + 'reprint.jpg' } };
@@ -80,12 +90,28 @@ export class FixtureEditorial implements EditorialProvider {
     } };
     return { assets: [...assets, duplicate, rejected], feedback: { queries, examined: 5, duplicates: 0, unavailable: [] } };
   }
-  async write(story: Story, _preset: Preset, operation: { selection?: string }) {
+  async write(story: Story, preset: Preset, operation: CaptionOptions) {
+    const pt = preset.language === 'pt-BR';
+    const draft = pt ? 'A luz muda a geometria.\n\n' + story.idea.subject + ' começa na sala e termina na dobra do papel. Na segunda imagem, a escala é outra.'
+      : 'An installation in two distances.\n\n' + story.idea.subject + ' begins with the room and ends at the fold. The change of scale is the story.\n\nSource: synthetic catalogue.';
     return {
-      text: operation.selection ? operation.selection.trim() + ' [fixture edit]' :
-        'An installation in two distances.\n\n' + story.idea.subject + ' begins with the room and ends at the fold. The change of scale is the story.\n\nSource: synthetic catalogue.',
+      text: operation.selection ? operation.selection.trim() + ' [fixture edit]' : operation.mode === 'hook'
+        ? (pt ? 'A dobra muda tudo o que a luz deixa ver.' : 'The fold changes what the room lets you see.')
+        : operation.length === 'short' ? draft.split('\n\n').slice(0, 2).join('\n\n') : draft,
       method: 'Fixture caption',
     };
+  }
+  async soundtrack(story: Story, _photos: Asset[], direction: string): Promise<MusicTrack[]> {
+    const pt = story.preset.language === 'pt-BR';
+    const brazil = story.preset.researchLanguages.includes('pt-BR');
+    const titles = brazil ? ['Sombra de azulejo', 'Passo de papel', 'Ritmo da maré', 'Som da última sessão']
+      : ['A Room in Reverb', 'Folded Frequencies', 'Night Grid', 'A Light Left On'];
+    return titles.filter(title => !story.creative.tracks.some(track => track.title === title)).concat(titles).slice(0, 3).map(title => ({
+      id: 'fixture-track-' + titles.indexOf(title), artist: brazil ? 'Conjunto Meridian' : 'Meridian Ensemble',
+      title, year: '198' + (titles.indexOf(title) + 1), mood: pt ? 'Textura contida' : 'Restrained texture',
+      rationale: (pt ? 'Trilha fictícia de teste para acompanhar a mudança de escala.' : 'Test track chosen to follow the shift between a wide frame and a material detail.') + (direction ? ' ' + direction : ''),
+      url: fixtureBase + 'recordings/' + titles.indexOf(title), source: 'fixture',
+    }));
   }
 }
 

@@ -1,0 +1,76 @@
+import { setTimeout } from 'node:timers/promises';
+import { z } from 'zod';
+import type { MusicTrack } from '../../shared/domain.ts';
+import { AppError, measured } from '../errors.ts';
+import { normalized } from './sources.ts';
+import type { PublicHttp } from './http.ts';
+
+export type TrackLead = { artist: string; title: string; mood: string; rationale: string };
+const catalogueId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const recording = z.object({
+  id: z.string().regex(catalogueId), title: z.string().min(1).max(240),
+  'first-release-date': z.string().max(20).optional(),
+  'artist-credit': z.array(z.object({ name: z.string(), joinphrase: z.string().optional(), artist: z.object({ name: z.string() }).optional() })).min(1),
+});
+const catalogue = z.object({ recordings: z.array(z.unknown()).max(12) });
+const escapeTerms = (value: string) => value.replace(/["\\]/g, '\\$&');
+const identity = (artist: string, title: string) => normalized(artist) + '|' + normalized(title);
+
+export class MusicBrainz {
+  private readonly http: Pick<PublicHttp, 'json'>;
+  private tail: Promise<void> = Promise.resolve();
+  private next = 0;
+  constructor(http: Pick<PublicHttp, 'json'>) { this.http = http; }
+
+  async find(lead: TrackLead): Promise<MusicTrack | null> {
+    const url = new URL('https://musicbrainz.org/ws/2/recording');
+    url.search = new URLSearchParams({
+      query: 'recording:"' + escapeTerms(lead.title) + '" AND artist:"' + escapeTerms(lead.artist) + '"',
+      fmt: 'json', limit: '8',
+    }).toString();
+    const job = this.tail.then(async () => {
+      if (Date.now() < this.next) await setTimeout(this.next - Date.now());
+      this.next = Date.now() + 1100;
+      return measured('musicbrainz', 'verify_recording', () => this.http.json(url));
+    });
+    this.tail = job.then(() => undefined, () => undefined);
+    const candidates = catalogue.parse(await job).recordings.flatMap(raw => {
+      const parsed = recording.safeParse(raw);
+      return parsed.success ? [parsed.data] : [];
+    });
+    for (const candidate of candidates) {
+      const credits = candidate['artist-credit'];
+      const artist = credits.map(credit => credit.name + (credit.joinphrase || '')).join('');
+      const canonical = credits.map(credit => (credit.artist?.name || credit.name) + (credit.joinphrase || '')).join('');
+      if (identity(artist, candidate.title) !== identity(lead.artist, lead.title)
+        && identity(canonical, candidate.title) !== identity(lead.artist, lead.title)) continue;
+      return {
+        id: candidate.id, artist, title: candidate.title, year: candidate['first-release-date']?.match(/^\d{4}/)?.[0] || '',
+        mood: lead.mood, rationale: lead.rationale, url: 'https://musicbrainz.org/recording/' + candidate.id, source: 'musicbrainz',
+      };
+    }
+    return null;
+  }
+
+  async shortlist(leads: TrackLead[]) {
+    const tracks: MusicTrack[] = [];
+    const seen = new Set<string>();
+    let failures = 0;
+    for (const lead of leads.slice(0, 7)) {
+      const key = identity(lead.artist, lead.title);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        const track = await this.find(lead);
+        if (track) tracks.push(track);
+      } catch {
+        failures++;
+        if (failures >= 2) break;
+      }
+      if (tracks.length === 5) break;
+    }
+    if (!tracks.length && failures) throw new AppError(502, 'music_catalogue', 'MusicBrainz could not verify these recordings. Check catalogue access or add a track manually.');
+    if (!tracks.length) throw new AppError(422, 'music_no_matches', 'No exact catalogue matches. Try a more specific scene, era or artist, or enter a track.');
+    return tracks;
+  }
+}

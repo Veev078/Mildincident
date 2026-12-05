@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { identifier, text, type Brand, type Preset } from '../shared/domain.ts';
+import { identifier, presetInput, text, type Brand, type Preset } from '../shared/domain.ts';
 import presetsJson from '../config/presets.json' with { type: 'json' };
 
 export type Target = { organizationId: string; channelId: string; handle: string };
@@ -12,7 +12,7 @@ export type Configuration = {
   sourceHosts: string[]; contact: string;
 };
 
-export const presets: Preset[] = presetsJson;
+export const presets: Preset[] = presetsJson.map(({ id, ...input }) => ({ id, revision: 1, ...presetInput.parse(input) }));
 const brandsSchema = z.array(z.object({
   id: identifier, name: text(70),
   target: z.object({ organizationId: text(100), channelId: text(100), handle: text(100) }).optional(),
@@ -48,6 +48,6 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Configurati
     bufferToken: fixture ? undefined : env.BUFFER_ACCESS_TOKEN,
     allowBuffer: fixture || env.MI_ENABLE_BUFFER_DRAFTS === '1',
     sourceHosts: (env.MI_SOURCE_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean),
-    contact: env.MI_SOURCE_CONTACT || 'MILDINCIDENT-V2 editorial research',
+    contact: env.MI_SOURCE_CONTACT || 'https://github.com/Veev078/Mildincident',
   };
 }

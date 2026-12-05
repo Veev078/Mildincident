@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import { createApp } from '../server/app.ts';
 import { configuration } from '../server/config.ts';
 import { Store } from '../server/db.ts';
-import { FixtureDrafts } from '../server/providers/fixtures.ts';
+import { FixtureDrafts, FixtureEditorial, fixtureIdeas } from '../server/providers/fixtures.ts';
 import type { BufferMedia } from '../server/providers/buffer.ts';
 import type { Target } from '../server/config.ts';
-import type { Story, Workspace } from '../shared/domain.ts';
+import { preparationActive, type CaptionOptions, type Preset, type Story, type Workspace } from '../shared/domain.ts';
 
 class DraftSpy extends FixtureDrafts {
   creates = 0;
@@ -49,7 +50,7 @@ test('migration refuses an existing unrelated SQLite database', async t => {
   reopened.close();
 });
 
-async function setup(t: TestContext, fixture = true) {
+async function setup(t: TestContext, fixture = true, editorial?: FixtureEditorial) {
   const dir = await mkdtemp(join(tmpdir(), 'mildincident-test-'));
   const databasePath = join(dir, 'v2.sqlite');
   const env = {
@@ -59,7 +60,7 @@ async function setup(t: TestContext, fixture = true) {
   };
   const config = configuration(env);
   const drafts = new DraftSpy();
-  const { app, store } = createApp(config, { drafts });
+  const { app, store } = createApp(config, { drafts, editorial });
   const listener = app.listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const address = listener.address() as { port: number };
@@ -198,4 +199,168 @@ test('an editorial database starts empty and missing research returns an actiona
   const selected = await checked<Workspace>(brand + '/stories/' + story.id + '/decision', 'POST', { decision: 'approved', revision: story.revision });
   assert.equal(selected.story.status, 'approved');
   assert.equal((await checked<{ method: string }>(brand + '/stories/' + story.id + '/caption', 'POST', {})).method, 'Source-based starting point');
+});
+
+test('Sprint 1 workspace migrates in place with the original brief and caption intact', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mi-editorial-migration-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'sprint-1.sqlite');
+  const db = new DatabaseSync(path);
+  db.exec(await readFile(new URL('../server/migrations/001-initial.sql', import.meta.url), 'utf8'));
+  db.exec("PRAGMA application_id = 1296651826; PRAGMA user_version = 1; INSERT INTO workspace_meta VALUES ('mode','editorial'); INSERT INTO brands VALUES ('mildincident','MILDINCIDENT');");
+  const preset = (await import('../server/config.ts')).presets[1];
+  const idea = fixtureIdeas(preset, '', [])[0];
+  db.prepare('INSERT INTO stories (id,brand_id,preset_id,direction,identity,status,idea,caption,media,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run('previous-story', 'mildincident', 'brazil', 'Recife archives', 'original', 'approved', JSON.stringify(idea),
+      'An existing editorial caption.', JSON.stringify({ frame: 'portrait', slides: [] }), '2026-11-01', '2026-11-01');
+  db.close();
+  const store = new Store(path, false, [{ id: 'mildincident', name: 'MILDINCIDENT' }]);
+  t.after(() => store.db.close());
+  const current = store.get('mildincident', 'previous-story');
+  assert.equal(current.caption, 'An existing editorial caption.');
+  assert.equal(current.preset.tone, 'culturally curious, specific, stylish');
+  assert.deepEqual(current.creative.music, { kind: 'open' });
+  assert.equal(store.presets('mildincident').length, 4);
+});
+
+test('presets create, duplicate, scope and snapshot independently of writing and research languages', async t => {
+  const { checked, login, call } = await setup(t);
+  await login();
+  const presetsPath = brand + '/presets';
+  const presets = await checked<Preset[]>(presetsPath);
+  assert.deepEqual(presets.map(preset => preset.name), ['Forgotten Pop Culture', 'Brazil', 'Strange History', 'Art & Design']);
+  const brazil = presets[1];
+  const { id: _id, revision, ...profile } = brazil;
+  const created = await checked<Preset>(presetsPath, 'POST', { ...profile, name: 'Recife scene notes' });
+  const duplicate = await checked<Preset>(presetsPath + '/' + brazil.id + '/duplicate', 'POST', { name: 'Brazilian visual culture' });
+  assert.notEqual(created.id, duplicate.id);
+  assert.deepEqual(duplicate.researchLanguages, ['pt-BR']);
+  assert.equal((await call('/brands/separate/presets/' + created.id + '/duplicate', 'POST', {})).status, 404);
+  const [english] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: brazil.id, direction: 'Recife archives', language: 'en' });
+  const [portuguese] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: duplicate.id, direction: 'cinemas de rua', language: 'pt-BR' });
+  assert.notEqual(english.idea.subject, portuguese.idea.subject);
+  assert.match(english.idea.sources[0].title, /Catálogo/);
+  assert.match(portuguese.idea.angle, /fictício/);
+  assert.equal(portuguese.preset.language, 'pt-BR');
+  assert.deepEqual(portuguese.preset.researchLanguages, ['pt-BR']);
+  assert.equal((await checked<Preset[]>(presetsPath)).find(item => item.id === duplicate.id)?.language, 'en');
+  await checked<Preset>(presetsPath + '/brazil', 'PUT', { revision, profile: { ...profile, tone: 'Newer voice' } });
+  assert.equal((await call(presetsPath + '/brazil', 'PUT', { revision, profile })).status, 409);
+  const storyPath = brand + '/stories/' + english.id;
+  const saved = await checked<Workspace>(storyPath, 'PATCH', { revision: english.revision, savedForLater: true });
+  assert.equal(saved.story.creative.savedForLater, true);
+  assert.equal(saved.story.preset.tone, profile.tone);
+  assert.equal(saved.story.direction, 'Recife archives');
+  const skipped = await checked<Workspace>(storyPath + '/decision', 'POST', { revision: saved.story.revision, decision: 'declined', reason: 'Too close to another issue' });
+  assert.equal(skipped.story.creative.skipReason, 'Too close to another issue');
+  assert.equal(skipped.story.creative.savedForLater, false);
+});
+
+class InterruptedSoundtrack extends FixtureEditorial {
+  fail = true;
+  readonly writing = Promise.withResolvers<void>();
+  readonly finish = Promise.withResolvers<void>();
+  override async write(story: Story, preset: Preset, options: CaptionOptions) {
+    this.writing.resolve();
+    await this.finish.promise;
+    return super.write(story, preset, options);
+  }
+  override async soundtrack(...args: Parameters<FixtureEditorial['soundtrack']>) {
+    if (this.fail) throw new Error('Temporary catalogue failure');
+    return super.soundtrack(...args);
+  }
+}
+
+test('preparation retains finished work and concurrent edits, and music can be retried without a second approval', async t => {
+  const provider = new InterruptedSoundtrack();
+  const { checked, login, call, drafts, store } = await setup(t, true, provider);
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'brazil', direction: 'Cinema de bairro', language: 'pt-BR' });
+  const path = brand + '/stories/' + idea.id;
+  const approved = await checked<Workspace>(path + '/decision', 'POST', { revision: idea.revision, decision: 'approved' });
+  const initial = await checked<Workspace>(path + '/prepare', 'POST', { revision: approved.story.revision });
+  assert.ok(preparationActive(initial.story.creative.preparation));
+  await provider.writing.promise;
+  const ready = await checked<Workspace>(path);
+  assert.equal(ready.story.media.slides.length, 2);
+  const manual = 'A geografia muda quando a câmera chega perto.';
+  const edited = await checked<Workspace>(path, 'PATCH', { revision: ready.story.revision, caption: manual });
+  assert.equal((await call(path + '/draft', 'POST', { approve: true, revision: edited.story.revision })).status, 409);
+  provider.finish.resolve();
+  let result = await checked<Workspace>(path);
+  for (let attempt = 0; preparationActive(result.story.creative.preparation) && attempt < 50; attempt++) {
+    await setTimeout(25);
+    result = await checked<Workspace>(path);
+  }
+  assert.equal(result.story.creative.preparation?.steps.photos.status, 'ready');
+  assert.equal(result.story.creative.preparation?.steps.caption.status, 'kept');
+  assert.equal(result.story.creative.preparation?.steps.music.status, 'failed');
+  assert.equal(result.story.caption, manual);
+  assert.equal(drafts.creates, 0);
+  provider.fail = false;
+
+  result = await checked<Workspace>(path + '/music/suggestions', 'POST', { direction: 'Percussão sutil' });
+  assert.equal(result.story.creative.tracks.length, 3);
+  const track = result.story.creative.tracks[0];
+  result = await checked<Workspace>(path + '/music', 'PUT', { kind: 'suggestion', id: track.id, note: 'Começar pelo trecho instrumental.', revision: result.story.revision });
+  result = await checked<Workspace>(path + '/music/suggestions', 'POST', { direction: 'Texturas menos densas' });
+  assert.equal(result.story.creative.music.kind, 'track');
+  if (result.story.creative.music.kind === 'track') {
+    assert.equal(result.story.creative.music.track.title, track.title);
+    assert.equal(result.story.creative.music.note, 'Começar pelo trecho instrumental.');
+  }
+  result = await checked<Workspace>(path + '/draft', 'POST', { approve: true, revision: result.story.revision });
+  assert.equal(result.receipt?.state, 'verified');
+  assert.equal(drafts.creates, 1);
+  assert.equal(store.attempt(idea.id)?.snapshot.music?.kind, 'track');
+  assert.equal(drafts.posts.get(result.receipt!.postId!)?.text.includes(track.title), false);
+});
+
+test('an explicit no-music choice and manual track replacement have truthful durable states', async t => {
+  const { checked, login, call } = await setup(t);
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: 'Installation archive' });
+  const path = brand + '/stories/' + idea.id;
+  let result = await checked<Workspace>(path + '/decision', 'POST', { revision: idea.revision, decision: 'approved' });
+  result = await checked<Workspace>(path + '/music', 'PUT', { kind: 'manual', title: 'An editor entry', artist: 'Example Artist',
+    url: 'https://music.example.org/track', note: 'Search the instrumental version', revision: result.story.revision });
+  assert.equal(result.story.creative.music.kind, 'track');
+  if (result.story.creative.music.kind === 'track') assert.equal(result.story.creative.music.track.source, 'editor');
+  assert.equal((await call(path + '/music/verify', 'POST', { revision: result.story.revision })).status, 422);
+  result = await checked<Workspace>(path + '/music', 'PUT', { kind: 'none', revision: result.story.revision });
+  assert.deepEqual((await checked<Workspace>(path)).story.creative.music, { kind: 'none' });
+});
+
+
+test('optional music in progress never holds an otherwise eligible photo draft', async t => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  class SlowMusic extends FixtureEditorial {
+    override async soundtrack(...args: Parameters<FixtureEditorial['soundtrack']>) {
+      started.resolve();
+      await finish.promise;
+      return super.soundtrack(...args);
+    }
+  }
+  const { checked, login, drafts } = await setup(t, true, new SlowMusic());
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + idea.id;
+  const workspace = await checked<Workspace>(path + '/decision', 'POST', { revision: idea.revision, decision: 'approved' });
+  await checked<Workspace>(path + '/prepare', 'POST', { revision: workspace.story.revision });
+  await started.promise;
+  const ready = await checked<Workspace>(path);
+  assert.equal(ready.story.creative.preparation?.steps.music.status, 'running');
+  try {
+    const sent = await checked<Workspace>(path + '/draft', 'POST', { approve: true, revision: ready.story.revision });
+    assert.equal(sent.receipt?.state, 'verified');
+    assert.equal(sent.story.creative.preparation?.steps.music.status, 'kept');
+    assert.equal(sent.story.creative.music.kind, 'open');
+  } finally {
+    finish.resolve();
+  }
+  await setTimeout(25);
+  const saved = await checked<Workspace>(path);
+  assert.equal(saved.story.creative.music.kind, 'open');
+  assert.equal(drafts.creates, 1);
 });

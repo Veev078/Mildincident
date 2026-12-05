@@ -1,15 +1,20 @@
 import sharp from 'sharp';
 import type { Configuration } from '../config.ts';
 import type { AssetWrite } from '../db.ts';
-import type { PhotoEvidence, Idea, Preset, Story } from '../../shared/domain.ts';
+import type { Asset, CaptionOptions, PhotoEvidence, Idea, Preset, Story } from '../../shared/domain.ts';
 import { AppError } from '../errors.ts';
 import { editorialResolution, inspectImage } from '../images.ts';
 import { PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
 import { OpenAIEditorial } from './openai.ts';
 import { classify, OriginalSources, photoQueries } from './sources.ts';
 import type { EditorialProvider } from './types.ts';
+import { MusicBrainz } from './music.ts';
+import { imageRights } from '../rights.ts';
 
-export const sourceAdapterHosts = ['api.openverse.org', 'api.artic.edu', 'www.artic.edu', 'loc.gov', 'www.loc.gov', 'tile.loc.gov', 'cdn.loc.gov'];
+export const sourceAdapterHosts = [
+  'api.openverse.org', 'api.artic.edu', 'www.artic.edu', 'loc.gov', 'www.loc.gov', 'tile.loc.gov', 'cdn.loc.gov',
+  'collectionapi.metmuseum.org', 'images.metmuseum.org',
+];
 const declinedPhoto = (evidence: PhotoEvidence): AssetWrite => ({
   evidence, width: 0, height: 0, bytes: null, checksum: null, perceptualHash: null,
 });
@@ -20,11 +25,14 @@ export class LiveEditorial implements EditorialProvider {
   readonly research: boolean;
   readonly vision: boolean;
   readonly caption: boolean;
+  readonly music: boolean;
+  readonly catalogue: MusicBrainz;
 
   constructor(config: Configuration) {
     this.model = new OpenAIEditorial(config.openaiKey, config.reasoningModel, config.visionModel);
     this.sources = new OriginalSources(new PublicHttp([...sourceAdapterHosts, ...config.sourceHosts], config.contact));
-    this.research = this.vision = this.caption = Boolean(config.openaiKey);
+    this.catalogue = new MusicBrainz(new PublicHttp(['musicbrainz.org'], 'MILDINCIDENT-V2/0.2 (' + config.contact + ')'));
+    this.research = this.vision = this.caption = this.music = Boolean(config.openaiKey);
   }
 
   async discover({ preset, direction, previous }: { preset: Preset; direction: string; previous: string[] }) {
@@ -34,21 +42,23 @@ export class LiveEditorial implements EditorialProvider {
       const relevant = new Set(checks.flatMap(result => result.status === 'fulfilled' ? result.value : [])
         .filter(photo => classify(idea, photo).relevance === 'exact').map(photo => photo.imageUrl));
       const strength = relevant.size > 1 ? 'strong' : relevant.size === 1 ? 'promising' : 'limited';
-      return { ...idea, visuals: { ...idea.visuals, strength: strength as Idea['visuals']['strength'] } };
+      return { ...idea, visuals: { ...idea.visuals, strength: strength as Idea['visuals']['strength'],
+        note: relevant.size ? idea.visuals.note : 'Original image availability needs a closer check. ' + idea.visuals.note.slice(0, 425) } };
     }));
-    const withOriginals = assessed.filter(idea => idea.visuals.strength !== 'limited');
-    return (withOriginals.length ? withOriginals : assessed).sort((a, b) => Number(b.visuals.strength === 'strong') - Number(a.visuals.strength === 'strong'));
+    return assessed;
   }
 
   async photos(story: Story, direction: string, example: PhotoEvidence | undefined) {
-    const queries = photoQueries(story.idea, direction, example);
+    const queries = photoQueries(story.idea, direction || story.direction, example, story.preset);
     const searchTasks = [
       this.model.leads(story, queries, direction, example).then(leads => leads.map(lead => lead.url)),
+      this.sources.searchArchive(story.idea),
       this.sources.searchIndex(story.idea.subject + ' ' + (story.idea.date.match(/\d{4}/)?.[0] || ''), story.idea.subject),
       ...(story.idea.aliases[0] ? [this.sources.searchIndex(story.idea.aliases[0], story.idea.subject)] : []),
     ];
     const found = await Promise.allSettled(searchTasks);
-    const unavailable = found.flatMap((result, i) => result.status === 'rejected' ? [i === 0 ? 'AI source search' : 'Openverse source index'] : []);
+    const unavailable = found.flatMap((result, i) => result.status === 'rejected'
+      ? [['AI source search', 'Original archive catalogue', 'Openverse source index', 'Openverse source index'][i]] : []);
     const initial = story.idea.visuals.leads.map(lead => lead.url);
     const pages = [...new Set([
       ...initial,
@@ -72,7 +82,7 @@ export class LiveEditorial implements EditorialProvider {
     }
     const near = [...originals.values()].filter(photo => photo.relevance === 'exact' || photo.relevance === 'contextual');
     near.sort((a, b) => Number(b.relevance === 'exact') - Number(a.relevance === 'exact') ||
-      Number(b.rights.kind !== 'lead' && !b.rights.flags.length) - Number(a.rights.kind !== 'lead' && !a.rights.flags.length));
+      Number(imageRights(b, true).status === 'ready') - Number(imageRights(a, true).status === 'ready'));
     results.push(...[...originals.values()].filter(photo => !near.includes(photo)).slice(0, 8).map(declinedPhoto));
     let visionFailures = 0;
     let imageFailures = 0;
@@ -123,10 +133,15 @@ export class LiveEditorial implements EditorialProvider {
     };
   }
 
-  async write(story: Story, preset: Preset, { selection, direction }: { selection?: string; direction?: string }) {
-    if (this.caption) return { text: await this.model.caption(story, preset, selection, direction), method: 'AI caption' };
-    if (selection) throw new AppError(503, 'openai_config', 'AI refinement needs OPENAI_API_KEY. You can continue editing the caption directly.');
+  async write(story: Story, preset: Preset, options: CaptionOptions) {
+    if (this.caption) return { text: await this.model.caption(story, preset, options), method: 'AI caption proposal' };
+    if (options.selection || options.direction || options.mode === 'rewrite' || options.mode === 'hook') throw new AppError(503, 'openai_config', 'AI refinement needs OPENAI_API_KEY. You can continue editing the caption directly.');
     return { text: [story.idea.title, story.idea.angle, story.idea.sources[0].evidence].join('\n\n').slice(0, 2000), method: 'Source-based starting point' };
+  }
+
+  async soundtrack(story: Story, photos: Asset[], direction: string) {
+    if (!this.music) throw new AppError(503, 'music_config', 'Music suggestions need an OpenAI connection and MusicBrainz access. You can add a track manually.');
+    return this.catalogue.shortlist(await this.model.musicLeads(story, photos, direction));
   }
 
   async manual(idea: Idea, input: { source: string; imageUrl?: string; title: string; creator: string; note: string; date: string; exact: boolean }, file?: Buffer) {

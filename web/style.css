@@ -303,3 +303,61 @@ button:disabled:not(.quiet) { opacity: .55; }
   .library-toolbar { padding-inline: 8px; }
   .studio-top .saved, .studio-top .unsaved { font-size: .66rem; }
 }
+
+.preset-actions { gap: 3px; margin-top: -7px; }
+.preset-actions .button { padding-inline: 6px; min-height: 32px; }
+.brief-language { display: grid; grid-template-columns: minmax(150px, 1fr) 1fr; gap: 12px; align-items: end; }
+.brief-language label { display: grid; gap: 5px; }
+.brief-language select { min-height: 35px; padding: 6px 8px; font-size: .77rem; }
+.brief-language .note { padding-bottom: 5px; }
+.preset-editor { margin-bottom: 17px; }
+.preset-editor > form { margin: 0; padding: 15px; gap: 12px; }
+.advanced-preset > .small-form { padding-block: 12px 3px; }
+.research-languages { border: 1px solid var(--line); margin: 3px 0 0; border-radius: 4px; padding: 8px 11px; }
+.research-languages > div { display: flex; gap: 7px 13px; flex-wrap: wrap; margin-top: 5px; }
+.idea-card .idea-detail { color: var(--text); font-weight: 650; }
+.idea-card .pill { gap: 5px; }
+.card-actions .button { padding-inline: 8px; }
+.card-actions .icon + .icon { margin-left: 0; }
+.studio-title-row { display: flex; align-items: end; justify-content: space-between; gap: 14px; }
+.prepare-button { min-width: 138px; align-self: end; }
+.production-status { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 4px; background: var(--surface); margin-bottom: 14px; }
+.production-status > div { padding: 9px 12px; border-right: 1px solid var(--line); }
+.production-status > div:last-child { border-right: 0; }
+.production-status span { display: flex; align-items: center; gap: 5px; font-size: .74rem; }
+.production-status p { font-size: .71rem; line-height: 1.4; color: var(--muted); margin-top: 3px; }
+.production-status .failed svg { color: var(--red); }
+.production-status .ready svg, .production-status .kept svg { color: #365b41; }
+.caption-settings { margin: 0 14px 10px; padding-top: 6px; border-top: 1px solid var(--line); }
+.caption-settings > .small-form { padding-top: 9px; }
+.caption-settings textarea { min-height: 67px; width: 100%; margin: 0; font-size: .8rem; }
+.caption-settings .button { min-height: 33px; }
+.music-body { display: grid; gap: 9px; padding: 12px 14px; }
+.track-selected { display: grid; grid-template-columns: 37px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 9px; border: 1px solid #d9dfd3; border-radius: 4px; background: #edf1e8; overflow-wrap: anywhere; }
+.track-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: #3e5b47; background: #dce6d7; }
+.track-selected strong, .tracks strong, .music-finish strong { font-size: .8rem; font-weight: 680; }
+.track-selected p, .tracks p, .music-finish p { font-size: .73rem; color: var(--muted); line-height: 1.45; margin-top: 3px; }
+.tracks { list-style: none; padding: 0; margin: 0; display: grid; }
+.tracks li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.tracks .button, .music-actions .button, .music-finish .button { min-height: 32px; padding: 5px 8px; }
+.tracks a { display: inline-flex; align-items: center; gap: 4px; color: var(--red); font-size: .7rem; margin-top: 4px; }
+.music-form, .music-finish { border-radius: 4px; background: #efede5; padding: 9px; }
+.music-body .sources input { margin-top: 6px; }
+.music-finish { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.music-finish .button:first-child { padding-left: 0; }
+
+@media (max-width: 760px) {
+  .studio-title-row { align-items: start; flex-direction: column; }
+  .prepare-button { align-self: start; }
+  .production-status { margin-bottom: 0; }
+  .photo-library { order: 1; }
+  .caption-panel { order: 2; }
+  .music-panel { order: 3; }
+  .handoff { order: 4; }
+  .story-sources { order: 5; }
+}
+@media (max-width: 420px) {
+  .brief-language { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .production-status > div { padding: 7px; }
+  .production-status span { font-size: .67rem; }
+}

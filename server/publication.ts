@@ -1,4 +1,4 @@
-import type { PhotoEvidence, Story } from '../shared/domain.ts';
+import { preparationBlocksHandoff, type PhotoEvidence, type Story } from '../shared/domain.ts';
 import { Store, type Snapshot, type Attempt } from './db.ts';
 import type { Configuration } from './config.ts';
 import { AppError } from './errors.ts';
@@ -42,7 +42,7 @@ export class Publication {
         throw new AppError(422, 'photo_resolution', asset.title.slice(0, 100) + ' is too small for the approved carousel.');
       }
     }
-    const text = prepareCaption(story.caption, assets.map(asset => asset.eligibility.credit));
+    const text = prepareCaption(story.caption, assets.map(asset => asset.eligibility.credit), story.preset.language);
     if ([...text].length > 2200) throw new AppError(422, 'caption_length', 'The caption and credits exceed 2,200 characters. Shorten the caption.');
     return { text, assets };
   }
@@ -56,9 +56,10 @@ export class Publication {
     const reservation = this.store.transaction(() => {
       const story = this.store.get(brandId, storyId);
       this.store.assertWritable(story, revision);
+      if (preparationBlocksHandoff(story.creative.preparation)) throw new AppError(409, 'preparation_active', 'Wait for photo and caption preparation before approving this revision.');
       const { text, assets } = this.eligible(story);
       const snapshot: Snapshot = {
-        target, text, frame: story.media.frame,
+        target, text, frame: story.media.frame, music: story.creative.music,
         slides: story.media.slides.map((slide, i) => ({ ...slide, alt: assetAlt(assets[i]), checksum: assets[i].checksum! })),
       };
       const fingerprint = hash(JSON.stringify(snapshot));

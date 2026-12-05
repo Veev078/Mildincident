@@ -3,23 +3,21 @@ import {
   ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, Image, Layers,
   LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Upload, X,
 } from 'lucide-react';
-import type { Asset, Bootstrap, Brand, Media, ResearchFeedback, Story, Workspace } from '../shared/domain.ts';
+import { contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type CaptionOptions, type Media, type ResearchFeedback, type StepName, type Story, type Workspace } from '../shared/domain.ts';
+import { suggestedSequence } from '../shared/production.ts';
 import { prepareCaption } from '../server/rights.ts';
 import { api, brandPath, message } from './api.ts';
+import { MusicFinishing, MusicPanel, type MusicEdit } from './music.tsx';
 
 type StudioProps = {
   id: string; brand: Brand & { draftTarget: string | null }; data: Bootstrap;
   onBack: () => void; onUpdate: (story: Story) => void;
 };
-type Suggestion = { text: string; method: string; range?: [number, number]; selection?: string; base: string };
+type Suggestion = { text: string; method: string; range?: [number, number]; base: string; mode: CaptionOptions['mode'] };
+type Edit<T> = { value: T; base: T };
 const initMedia: Media = { frame: 'portrait', slides: [] };
-
-function bestPhotos(assets: Asset[]) {
-  const ready = assets.filter(asset => asset.eligibility.status === 'ready');
-  const selected: Asset[] = [];
-  for (const asset of ready) if (!selected.some(item => item.viewpoint === asset.viewpoint)) selected.push(asset);
-  return [...selected, ...ready.filter(asset => !selected.includes(asset))].slice(0, 3);
-}
+const sameMedia = (a: Media, b: Media) => JSON.stringify(a) === JSON.stringify(b);
+const stepLabels: Record<StepName, string> = { photos: 'Photography', caption: 'Caption', music: 'Music' };
 
 export const photoPath = (endpoint: string, asset: Asset, media?: Media) => {
   const base = '/api' + endpoint + '/assets/' + asset.id;
@@ -32,8 +30,10 @@ export const photoPath = (endpoint: string, asset: Asset, media?: Media) => {
 export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const endpoint = brandPath(brand.id) + '/stories/' + id;
   const [bundle, setBundle] = useState<Workspace | null>(null);
-  const [caption, setCaption] = useState('');
-  const [media, setMedia] = useState<Media>(initMedia);
+  const [captionEdit, setCaptionEdit] = useState<Edit<string> | null>(null);
+  const [mediaEdit, setMediaEdit] = useState<Edit<Media> | null>(null);
+  const [length, setLength] = useState<NonNullable<CaptionOptions['length']>>('standard');
+  const [copyDirection, setCopyDirection] = useState('');
   const [focusOn, setFocusOn] = useState(0);
   const [busy, setBusy] = useState<string[]>([]);
   const [error, setError] = useState('');
@@ -51,14 +51,39 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   useEffect(() => {
     let active = true;
     api<Workspace>(endpoint).then(result => {
-      if (active) { setBundle(result); setCaption(result.story.caption); setMedia(result.story.media); }
+      if (active) setBundle(result);
     }).catch(error => { if (active) setError(message(error)); });
     return () => { active = false; };
   }, [endpoint]);
 
   const draft = bundle?.receipt;
   const locked = Boolean(draft && draft.state !== 'rejected');
-  const dirty = Boolean(bundle && (bundle.story.caption !== caption || JSON.stringify(bundle.story.media) !== JSON.stringify(media)));
+  const caption = captionEdit?.value ?? bundle?.story.caption ?? '';
+  const media = mediaEdit?.value ?? bundle?.story.media ?? initMedia;
+  const dirty = Boolean(captionEdit || mediaEdit);
+  const preparation = bundle?.story.creative.preparation;
+  const preparing = preparationActive(preparation);
+  const changedElsewhere = Boolean(bundle && ((captionEdit && captionEdit.base !== bundle.story.caption)
+    || (mediaEdit && !sameMedia(mediaEdit.base, bundle.story.media))));
+  useEffect(() => {
+    if (!preparing) return;
+    let valid = true;
+    let timeout: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const result = await api<Workspace>(endpoint);
+        if (!valid) return;
+        receive(result);
+        if (preparationActive(result.story.creative.preparation)) timeout = setTimeout(poll, 800);
+      } catch (error) {
+        if (!valid) return;
+        setError(message(error));
+        timeout = setTimeout(poll, 2500);
+      }
+    };
+    timeout = setTimeout(poll, 550);
+    return () => { valid = false; clearTimeout(timeout); };
+  }, [endpoint, preparing, preparation?.id]);
   const assets = bundle?.assets || [];
   const ready = assets.filter(asset => asset.eligibility.status === 'ready');
   const research = assets.filter(asset => asset.eligibility.status !== 'ready');
@@ -67,12 +92,26 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const displayed = chosen[activeIndex];
   const badIndex = chosen.findIndex(asset => asset.eligibility.status !== 'ready');
   const blocker = chosen[badIndex];
-  const replacement = bestPhotos(assets).find(asset => !chosen.some(item => item.id === asset.id))
-    || ready.find(asset => !chosen.some(item => item.id === asset.id));
-  const finalCaption = prepareCaption(caption, chosen.filter(asset => asset.eligibility.status === 'ready').map(asset => asset.eligibility.credit));
+  const sequence = suggestedSequence(assets, media.frame);
+  const replacement = sequence.slides.flatMap(slide => ready.find(asset => asset.id === slide.id) || [])
+    .concat(ready).find(asset => !chosen.some(item => item.id === asset.id));
+  const finalCaption = bundle?.approvedCaption ?? prepareCaption(caption,
+    chosen.filter(asset => asset.eligibility.status === 'ready').map(asset => asset.eligibility.credit), bundle?.story.preset.language);
   const captionLength = [...finalCaption].length;
   const oper = (name: string) => busy.includes(name);
 
+  function setCaption(value: string) {
+    if (!bundle) return;
+    setCaptionEdit(edit => value === bundle.story.caption ? null : { base: edit?.base ?? bundle.story.caption, value });
+  }
+  function setMedia(next: Media | ((media: Media) => Media)) {
+    if (!bundle) return;
+    setMediaEdit(edit => {
+      const current = edit?.value ?? bundle.story.media;
+      const value = typeof next === 'function' ? next(current) : next;
+      return sameMedia(value, bundle.story.media) ? null : { base: edit?.base ?? bundle.story.media, value };
+    });
+  }
   async function action(name: string, run: () => Promise<void>) {
     setError(''); setNotice('');
     setBusy(current => [...current, name]);
@@ -81,15 +120,30 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     finally { setBusy(current => current.filter(item => item !== name)); }
   }
   function receive(result: Workspace) {
-    setBundle(current => current && current.story.revision > result.story.revision
-      ? { ...result, story: current.story } : result);
+    setBundle(current => current && current.story.revision > result.story.revision ? current : result);
     onUpdate(result.story);
   }
   async function save() {
-    if (!bundle) return;
+    if (!bundle || changedElsewhere) return;
     await action('save', async () => {
-      const result = await api<Workspace>(endpoint, { method: 'PATCH', body: { revision: bundle.story.revision, caption, media } });
+      const result = await api<Workspace>(endpoint, { method: 'PATCH', body: {
+        revision: bundle.story.revision, ...(captionEdit ? { caption } : {}), ...(mediaEdit ? { media } : {}),
+      } });
+      setCaptionEdit(current => current === captionEdit ? null : current && { ...current, base: result.story.caption });
+      setMediaEdit(current => current === mediaEdit ? null : current && { ...current, base: result.story.media });
       receive(result); setNotice('Caption and carousel saved.');
+    });
+  }
+  async function prepare() {
+    if (!bundle || dirty) return;
+    await action('prepare', async () => {
+      receive(await api<Workspace>(endpoint + '/prepare', { method: 'POST', body: { revision: bundle.story.revision } }));
+    });
+  }
+  async function editMusic(edit: MusicEdit) {
+    if (!bundle) return;
+    await action('music', async () => {
+      receive(await api<Workspace>(endpoint + '/music', { method: 'PUT', body: { ...edit, revision: bundle.story.revision } }));
     });
   }
   async function findPhotos(like?: string) {
@@ -101,24 +155,30 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
       setRefining(false);
     });
   }
-  async function suggest(refine: boolean) {
+  async function suggest(refine: boolean, mode: CaptionOptions['mode'] = 'draft') {
     const field = textArea.current;
     const range = field && field.selectionEnd > field.selectionStart ? [field.selectionStart, field.selectionEnd] as [number, number] : undefined;
     if (refine && !range) { setError('Highlight the passage you want to refine in the caption.'); field?.focus(); return; }
     const selection = range && refine ? caption.slice(...range) : undefined;
+    const opening = mode === 'hook' && caption ? [0, caption.indexOf('\n\n') >= 0 ? caption.indexOf('\n\n') : caption.length] as [number, number] : undefined;
     await action('caption', async () => {
-      const result = await api<{ text: string; method: string }>(endpoint + '/caption', { method: 'POST', body: selection ? { selection } : {} });
-      setSuggestion({ ...result, range: refine ? range : undefined, selection, base: caption });
+      const result = await api<{ text: string; method: string }>(endpoint + '/caption', { method: 'POST', body: {
+        length, mode, current: caption, ...(mediaEdit ? { selectionMedia: media } : {}),
+        ...(selection ? { selection } : {}), ...(copyDirection ? { direction: copyDirection } : {}),
+      } });
+      setSuggestion({ ...result, range: refine ? range : opening, mode, base: caption });
     });
   }
   function applySuggestion() {
     if (!suggestion) return;
     const { range, base, text } = suggestion;
-    if (range && caption !== base) {
-      setError('The caption changed after the refinement request. Highlight the passage again.');
+    if (caption !== base) {
+      setError('The caption changed after this proposal. Request a new version to keep your edits.');
       return;
     }
-    setCaption(range ? caption.slice(0, range[0]) + text + caption.slice(range[1]) : text);
+    const revised = range ? caption.slice(0, range[0]) + text + caption.slice(range[1]) : text;
+    if (revised.length > 2200) { setError('This proposal would put the caption over 2,200 characters. Shorten it before applying.'); return; }
+    setCaption(revised);
     setSuggestion(null);
   }
   function addPhoto(asset: Asset) {
@@ -165,21 +225,41 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     {error ? <p className="error" role="alert">{error}</p> : <p role="status">Opening story…</p>}
   </main>;
   const { story } = bundle;
-  const preset = data.presets.find(item => item.id === story.presetId)?.name;
+  const preset = story.preset;
   const configured = data.providers.draft && Boolean(brand.draftTarget);
-  const canApprove = !locked && !dirty && !busy.length && configured && caption.trim() && chosen.length && !blocker && captionLength <= 2200;
+  const canApprove = !locked && !dirty && !busy.length && !preparationBlocksHandoff(preparation) && configured && caption.trim() && chosen.length && !blocker && captionLength <= 2200;
+  const photoBusy = oper('photos') || preparation?.steps.photos.status === 'running';
+  const copyBusy = oper('caption') || preparation?.steps.caption.status === 'running';
+  const musicBusy = oper('music') || preparation?.steps.music.status === 'running';
   return <main className="page studio-page" id="main-content">
     <div className="studio-top">
       <button className="button quiet back" onClick={onBack}><ArrowLeft size={15} /> Discover</button>
       <div className="save-controls"><span role="status" className={dirty ? 'unsaved' : 'saved'}>{dirty ? 'Unsaved changes' : <><Check size={14} /> All changes saved</>}</span>
-        <button className="button" disabled={locked || !dirty || Boolean(busy.length)} onClick={save}>{oper('save') ? 'Saving…' : 'Save changes'}</button>
+        <button className="button" disabled={locked || !dirty || changedElsewhere || oper('save')} onClick={save}>{oper('save') ? 'Saving…' : 'Save changes'}</button>
       </div>
     </div>
     <header className="studio-heading">
-      <p className="eyebrow">{[preset, story.idea.date, story.idea.place].filter(Boolean).join(' / ')}</p>
-      <h1>{story.idea.title}</h1>
-      <p className="story-angle">{story.idea.angle}</p>
+      <div className="studio-title-row"><div>
+        <p className="eyebrow">{[preset.name, contentLanguages[preset.language], story.idea.date, story.idea.place].join(' / ')}</p>
+        <h1>{story.idea.title}</h1>
+        <p className="story-angle">{story.idea.angle}</p>
+      </div>{!locked && <button className="button primary prepare-button" disabled={dirty || preparing || oper('prepare')} onClick={prepare}>
+        {preparing ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
+        {preparing ? 'Preparing post…' : preparation && Object.values(preparation.steps).some(step => step.status === 'failed') ? 'Retry missing steps' : 'Prepare post'}</button>}</div>
     </header>
+    {preparation && <section className="production-status" aria-label="Preparation progress" aria-live="polite">
+      {(Object.keys(stepLabels) as StepName[]).map(name => {
+        const step = preparation.steps[name];
+        return <div key={name} className={step.status}><span>{step.status === 'ready' || step.status === 'kept' ? <Check size={14} />
+          : step.status === 'failed' ? <CircleAlert size={14} /> : step.status === 'running' ? <LoaderCircle size={14} className="spin" /> : null}
+          <strong>{stepLabels[name]}</strong></span><p>{step.message}</p></div>;
+      })}
+    </section>}
+    {changedElsewhere && <div className="inline-note" role="status">A saved version changed while you were editing. Your edits are still open.
+      <button className="button quiet" onClick={() => {
+        if (captionEdit) setCaptionEdit({ ...captionEdit, base: story.caption });
+        if (mediaEdit) setMediaEdit({ ...mediaEdit, base: story.media });
+      }}>Keep my edits</button></div>}
     {error && <div className="error" role="alert">{error}</div>}
     {notice && <div className="inline-note" role="status">{notice}</div>}
     <div className="studio-grid">
@@ -215,7 +295,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
               </div>}
             </div>)}</div>
           </> : <div className="empty stage-empty"><Image size={35} /><h3>Build the carousel</h3><p>Find original photographs or add a documented source.</p>
-            <button className="button primary" disabled={oper('photos') || locked} onClick={() => findPhotos()}>{oper('photos') ? <LoaderCircle size={16} className="spin" /> : <Camera size={16} />}{oper('photos') ? 'Checking original sources…' : 'Find photos'}</button>
+            <button className="button primary" disabled={photoBusy || locked} onClick={() => findPhotos()}>{photoBusy ? <LoaderCircle size={16} className="spin" /> : <Camera size={16} />}{photoBusy ? 'Checking original sources…' : 'Find photos'}</button>
           </div>}
         </section>
 
@@ -231,7 +311,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
               <button aria-pressed={tab === 'ready'} onClick={() => setTab('ready')}>Ready to use <span>{ready.length}</span></button>
               <button aria-pressed={tab === 'research'} onClick={() => setTab('research')}>Research <span>{research.length}</span></button>
             </div>
-            <button className="button quiet" aria-expanded={refining} disabled={locked || oper('photos')} onClick={() => setRefining(!refining)}><RefreshCw size={14} /> Find better photos</button>
+            <button className="button quiet" aria-expanded={refining} disabled={locked || photoBusy} onClick={() => setRefining(!refining)}><RefreshCw size={14} /> Find better photos</button>
           </div>
           {refining && <form className="refine-form" onSubmit={event => { event.preventDefault(); void findPhotos(); }}>
             <label htmlFor="photo-direction">Photo direction</label>
@@ -243,12 +323,12 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
             {feedback.unavailable.length > 0 && <p>Unavailable during this run: {feedback.unavailable.join(', ')}.</p>}
             <ul>{feedback.queries.map(query => <li key={query}>{query}</li>)}</ul>
           </details>}
-          {ready.length > 0 && tab === 'ready' && !chosen.length && !locked && <button className="button quiet use-best" onClick={() => setMedia({ ...media, slides: bestPhotos(assets).map(asset => ({ id: asset.id, x: 50, y: 50 })) })}><Plus size={16} /> Use suggested sequence</button>}
+          {sequence.slides.length > 0 && tab === 'ready' && !chosen.length && !locked && <button className="button quiet use-best" onClick={() => setMedia(sequence)}><Plus size={16} /> Use suggested sequence</button>}
           {(tab === 'ready' ? ready : research).length === 0 && !oper('photos')
             ? <p className="research-note">{feedback ? 'No verified photos in this view. Try a different photo direction, original source or story angle.' : 'Verified photographs and reuse evidence will appear here.'}</p>
             : <div className="photo-grid">{(tab === 'ready' ? ready : research).map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint}
               locked={locked} selected={chosen.some(item => item.id === asset.id)} full={chosen.length >= 10}
-              like={() => findPhotos(asset.id)} use={() => addPhoto(asset)} searching={oper('photos')}
+              like={() => findPhotos(asset.id)} use={() => addPhoto(asset)} searching={photoBusy}
               onPermission={request => action('permission', async () => {
                 receive(await api<Workspace>(endpoint + '/assets/' + asset.id + '/permission', { method: 'POST', body: request }));
               })} />)}</div>}
@@ -257,25 +337,45 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
       <div className="edit-column">
         <section className="panel caption-panel" aria-labelledby="caption-heading">
           <div className="panel-heading"><div><h2 id="caption-heading">Caption</h2></div>
-            <button className="button quiet" onClick={() => suggest(false)} disabled={locked || oper('caption')}><Sparkles size={15} /> {oper('caption') ? 'Writing…' : 'Generate caption'}</button>
+            <button className="button quiet" onClick={() => suggest(false)} disabled={locked || copyBusy}><Sparkles size={15} /> {copyBusy ? 'Writing…' : 'Generate caption'}</button>
           </div>
           <label className="sr-only" htmlFor="caption">Instagram caption</label>
           <textarea ref={textArea} id="caption" maxLength={2200} value={caption} onChange={event => setCaption(event.target.value)} readOnly={locked}
             placeholder="Start with the detail that makes this story worth sharing…" rows={8} />
           <div className="caption-tools">
             <span className={'eyebrow ' + (captionLength > 2200 ? 'over-limit' : '')}>{captionLength} / 2,200</span>
-            <button className="button quiet" disabled={locked || oper('caption') || !data.providers.caption || !caption} onClick={() => suggest(true)}><Sparkles size={13} /> Refine selection</button>
+            <button className="button quiet" disabled={locked || copyBusy || !data.providers.caption || !caption} onClick={() => suggest(true)}><Sparkles size={13} /> Refine selection</button>
           </div>
+          {!locked && data.providers.caption && <details className="sources caption-settings"><summary>Writing controls</summary>
+            <div className="small-form">
+              <label>Caption length<select value={length} onChange={event => setLength(event.target.value as typeof length)}>
+                <option value="short">Short</option><option value="standard">Standard</option><option value="long">Long</option></select></label>
+              <label>Creative feedback<textarea value={copyDirection} onChange={event => setCopyDirection(event.target.value)} maxLength={500} rows={2}
+                placeholder="Make the opening quieter, or bring the second photograph into the story…" /></label>
+              <div className="button-row"><button className="button" disabled={copyBusy} onClick={() => suggest(false, 'rewrite')}>Propose rewrite</button>
+                <button className="button quiet" disabled={copyBusy} onClick={() => suggest(false, 'hook')}>Alternate opening</button></div>
+            </div>
+          </details>}
           {suggestion && <div className="suggestion"><span className="eyebrow">{suggestion.method}</span><p>{suggestion.text}</p>
-            <div className="button-row"><button className="button primary" onClick={applySuggestion}>{suggestion.range ? 'Apply refinement' : caption ? 'Replace caption' : 'Use caption'}</button>
+            <div className="button-row"><button className="button primary" onClick={applySuggestion}>{suggestion.mode === 'hook' ? 'Use opening' : suggestion.range ? 'Apply refinement' : caption ? 'Replace caption' : 'Use caption'}</button>
               <button className="button quiet" onClick={() => setSuggestion(null)}>Dismiss</button></div></div>}
         </section>
+        <MusicPanel choice={story.creative.music} tracks={story.creative.tracks} enabled={data.providers.music}
+          fixture={data.fixture} locked={locked} busy={musicBusy} save={editMusic}
+          suggest={musicDirection => action('music', async () => {
+            if (dirty) throw new Error('Save caption and carousel changes before suggesting music for them.');
+            receive(await api<Workspace>(endpoint + '/music/suggestions', { method: 'POST', body: { direction: musicDirection } }));
+          })}
+          verify={() => action('music', async () => {
+            receive(await api<Workspace>(endpoint + '/music/verify', { method: 'POST', body: { revision: story.revision } }));
+          })} />
         <section className="panel handoff" aria-labelledby="draft-heading">
           <div className="panel-heading"><div><Send size={17} /><h2 id="draft-heading">Buffer draft</h2></div>
             <span className="pill">{data.fixture ? 'Fixture' : 'Unscheduled'}</span></div>
           <div className="handoff-body">
             <div className="draft-target"><span>Instagram</span><strong>{brand.draftTarget ? '@' + brand.draftTarget.replace(/^@/, '') : 'Channel unbound'}</strong></div>
             {caption.trim() && <details className="final-copy"><summary>Final caption and credits</summary><p>{finalCaption}</p></details>}
+            <MusicFinishing choice={story.creative.music} />
             {blocker && !locked && <div className="draft-block"><CircleAlert size={16} /><div>
               <strong>{blocker.title}</strong><p>{blocker.eligibility.reason}</p>
               <button className="button quiet" onClick={photoReplacement}>{replacement ? 'Replace with a ready photo' : 'Find a replacement'} <ArrowRight size={14} /></button></div></div>}

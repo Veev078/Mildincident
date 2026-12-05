@@ -1,0 +1,176 @@
+import { randomUUID } from 'node:crypto';
+import { preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
+import { suggestedSequence } from '../shared/production.ts';
+import { now, publicAsset, Store } from './db.ts';
+import { AppError } from './errors.ts';
+import { nearDuplicate } from './images.ts';
+import type { EditorialProvider } from './providers/types.ts';
+import { imageRights } from './rights.ts';
+
+export const rightsOrder = { ready: 0, attention: 1, research: 2 };
+const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
+
+export class StudioProduction {
+  readonly store: Store;
+  readonly editorial: EditorialProvider;
+  private readonly pending = new Set<string>();
+  private readonly preparing = new Set<string>();
+
+  constructor(store: Store, editorial: EditorialProvider) {
+    this.store = store;
+    this.editorial = editorial;
+  }
+
+  async once<T>(key: string, run: () => Promise<T>) {
+    if (this.pending.has(key)) throw new AppError(409, 'in_progress', 'This operation is already running. Wait for its result.');
+    this.pending.add(key);
+    try { return await run(); } finally { this.pending.delete(key); }
+  }
+
+  private current(story: Story) { return this.store.get(story.brandId, story.id); }
+  private selected(story: Story) {
+    const assets = new Map(this.store.assetList(story.id).map(asset => [asset.id, asset]));
+    return story.media.slides.flatMap(slide => assets.get(slide.id) || []);
+  }
+
+  async photos(story: Story, direction: string, example?: PhotoEvidence) {
+    this.store.assertWritable(story);
+    return this.once(story.id + '/photos', async () => {
+      const result = await this.editorial.photos(story, direction, example);
+      this.store.transaction(() => {
+        const current = this.current(story);
+        this.store.assertWritable(current);
+        const existing = this.store.assets(story.id);
+        const eligibleOrder = result.assets.sort((a, b) =>
+          rightsOrder[imageRights(a.evidence, Boolean(a.bytes)).status] - rightsOrder[imageRights(b.evidence, Boolean(b.bytes)).status]
+          || b.evidence.visualScore - a.evidence.visualScore);
+        for (const photo of eligibleOrder) {
+          const prior = existing.find(asset => asset.imageUrl === photo.evidence.imageUrl);
+          if (prior && prior.checksum === photo.checksum) {
+            const grant = prior.rights.kind === 'permission' && !photo.evidence.rights.flags.length ? prior.rights : photo.evidence.rights;
+            this.store.updateEvidence(current, prior.id, { ...photo.evidence, rights: grant });
+            result.feedback.duplicates++;
+            continue;
+          }
+          if (prior && photo.checksum && prior.checksum) {
+            const { id: _id, hasImage: _image, eligibility: _rights, width: _width, height: _height, ...evidence } = publicAsset(prior);
+            this.store.updateEvidence(current, prior.id, {
+              ...evidence,
+              rights: { ...evidence.rights, flags: ['The original file changed after this version was verified. Replace this image.'] },
+            });
+          }
+          if (prior || (photo.bytes && existing.some(asset =>
+            asset.checksum === photo.checksum || nearDuplicate(asset.perceptualHash, photo.perceptualHash)))) {
+            result.feedback.duplicates++;
+            continue;
+          }
+          if (existing.length >= 48) break;
+          const saved = this.store.addAsset(story.id, photo);
+          if (saved) existing.push(saved);
+        }
+      });
+      return result.feedback;
+    });
+  }
+
+  caption(story: Story, options: CaptionOptions, media: Media = story.media) {
+    const photos = this.selected({ ...story, media });
+    if (photos.length !== media.slides.length || photos.some(photo => !photo.hasImage)) {
+      throw new AppError(400, 'caption_photos', 'Choose photographs from this story before requesting a caption.');
+    }
+    return this.once(story.id + '/caption', () => this.editorial.write(story, story.preset, { ...options, photos }));
+  }
+
+  async soundtrack(story: Story, direction: string) {
+    this.store.assertWritable(story);
+    return this.once(story.id + '/music', async () => {
+      const tracks = await this.editorial.soundtrack(story, this.selected(story), direction);
+      const current = this.current(story);
+      if (!sameSelection(story, current) || current.caption !== story.caption) throw new AppError(409, 'music_input_changed', 'The carousel or caption changed. Refresh music for the latest version.');
+      return this.store.updateCreative(story.brandId, story.id, creative => ({ ...creative, tracks }));
+    });
+  }
+
+  recover(story: Story) {
+    const preparation = story.creative.preparation;
+    if (!preparation || this.preparing.has(story.id) || !preparationActive(preparation)) return story;
+    return this.store.updateCreative(story.brandId, story.id, creative => {
+      const steps = { ...preparation.steps };
+      for (const name of Object.keys(steps) as StepName[]) {
+        if (steps[name].status === 'running' || steps[name].status === 'pending') {
+          steps[name] = { status: 'failed', message: 'Preparation was interrupted. Retry this step when ready.' };
+        }
+      }
+      return { ...creative, preparation: { ...preparation, steps, updatedAt: now() } };
+    });
+  }
+
+  begin(story: Story, revision: number) {
+    if (this.preparing.has(story.id)) return this.current(story);
+    this.store.assertWritable(story, revision);
+    const pending: StepState = { status: 'pending', message: 'Waiting' };
+    const preparation: Preparation = {
+      id: randomUUID(), steps: { photos: pending, caption: pending, music: pending }, updatedAt: now(),
+    };
+    this.preparing.add(story.id);
+    try {
+      const updated = this.store.updateCreative(story.brandId, story.id, creative => ({ ...creative, preparation }));
+      void this.produce(story, preparation.id).catch(error => {
+        if (!(error instanceof AppError && error.code === 'handoff_locked')) console.error(JSON.stringify({ event: 'studio_preparation_interrupted' }));
+      }).finally(() => { this.preparing.delete(story.id); });
+      return updated;
+    } catch (error) {
+      this.preparing.delete(story.id);
+      throw error;
+    }
+  }
+
+  private async produce(story: Story, runId: string) {
+    const record = (name: StepName, step: StepState) => this.store.updateCreative(story.brandId, story.id, creative => {
+      const job = creative.preparation;
+      if (!job || job.id !== runId || (name === 'music' && job.steps.music.status === 'kept')) return creative;
+      return { ...creative, preparation: { ...job, steps: { ...job.steps, [name]: step }, updatedAt: now() } };
+    });
+    const step = async (name: StepName, work: (current: Story) => Promise<StepState>) => {
+      record(name, { status: 'running', message: 'Working' });
+      let outcome: StepState;
+      try {
+        outcome = await work(this.current(story));
+      } catch (error) {
+        outcome = { status: 'failed', message: error instanceof AppError ? error.message : 'This step could not finish. Try again.' };
+      }
+      record(name, outcome);
+    };
+    await step('photos', async current => {
+      if (current.media.slides.length) return { status: 'kept', message: 'Kept your selected photographs.' };
+      let media = suggestedSequence(this.store.assetList(story.id), current.media.frame);
+      if (!media.slides.length) await this.photos(current, '');
+      const latest = this.current(story);
+      if (!sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel edits.' };
+      media = suggestedSequence(this.store.assetList(story.id), latest.media.frame);
+      if (!media.slides.length) return { status: 'failed', message: 'No exact, reusable photos found. Try another direction or add an original source.' };
+      this.store.edit(story.brandId, story.id, latest.revision, { media });
+      return { status: 'ready', message: media.slides.length + (media.slides.length === 1 ? ' photo selected.' : ' photos curated.') };
+    });
+    await step('caption', async current => {
+      if (current.caption.trim()) return { status: 'kept', message: 'Kept your saved caption.' };
+      const result = await this.caption(current, { mode: 'draft', length: 'standard' });
+      const latest = this.current(story);
+      if (latest.caption !== current.caption) return { status: 'kept', message: 'Kept your caption edits.' };
+      if (!sameSelection(current, latest)) return { status: 'failed', message: 'The carousel changed. Generate a caption for the current sequence.' };
+      this.store.edit(story.brandId, story.id, latest.revision, { caption: result.text });
+      return { status: 'ready', message: result.method + ' saved.' };
+    });
+    await step('music', async current => {
+      if (current.creative.music.kind !== 'open') return { status: 'kept', message: 'Kept your music choice.' };
+      const refreshed = current.creative.tracks.length ? current : await this.soundtrack(current, '');
+      const track = refreshed.creative.tracks[0];
+      const latest = this.current(story);
+      if (latest.creative.preparation?.steps.music.status !== 'running') return { status: 'kept', message: 'Kept your existing music choice.' };
+      if (latest.creative.music.kind !== 'open') return { status: 'kept', message: 'Kept your music choice.' };
+      if (!track) return { status: 'failed', message: 'No verified recordings found. Enter a track or continue without music.' };
+      this.store.edit(story.brandId, story.id, latest.revision, { music: { kind: 'track', track, note: '' } });
+      return { status: 'ready', message: 'Track saved for finishing in Instagram.' };
+    });
+  }
+}

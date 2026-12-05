@@ -1,36 +1,64 @@
-import React, { useState, type FormEvent } from 'react';
-import { ArrowDownRight, ArrowRight, BookOpen, Compass, ExternalLink, Sparkles, X, Image, LoaderCircle } from 'lucide-react';
-import type { Bootstrap, Story, Workspace } from '../shared/domain.ts';
+import React, { useEffect, useState, type FormEvent } from 'react';
+import { ArrowDownRight, ArrowRight, BookOpen, Bookmark, Compass, Copy, ExternalLink, Sparkles, X, Image, LoaderCircle, Plus, SlidersHorizontal } from 'lucide-react';
+import { contentLanguages, type Bootstrap, type Preset, type Story, type Workspace } from '../shared/domain.ts';
 import { api, brandPath, message } from './api.ts';
+import { PresetEditor } from './presets.tsx';
 
 export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
   data: Bootstrap; brand: string; stories: Story[];
   onIdeas: (stories: Story[]) => void; onUpdate: (story: Story) => void; onOpen: (id: string) => void;
 }) {
   const [presetId, setPreset] = useState(data.presets[0].id);
+  const [presets, setPresets] = useState(data.presets);
+  const [editor, setEditor] = useState<'new' | Preset | null>(null);
+  const [language, setLanguage] = useState<Preset['language'] | ''>('');
+  const [savedOnly, setSavedOnly] = useState(false);
   const [direction, setDirection] = useState('');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [decision, setDecision] = useState('');
-  const preset = data.presets.find(item => item.id === presetId)!;
-  const ideas = stories.filter(story => story.presetId === presetId && story.status === 'candidate');
+  const preset = presets.find(item => item.id === presetId) || presets[0];
+  const candidates = stories.filter(story => story.presetId === preset.id && story.status === 'candidate');
+  const ideas = candidates.filter(story => !savedOnly || story.creative.savedForLater);
   const query = brandPath(brand);
+  const presetsEndpoint = query + '/presets';
   const activeStories = stories.filter(story => story.status === 'approved').slice(0, 4);
+  useEffect(() => {
+    let active = true;
+    api<Preset[]>(presetsEndpoint).then(values => { if (active) setPresets(values); })
+      .catch(error => { if (active) setError(message(error)); });
+    return () => { active = false; };
+  }, [presetsEndpoint]);
+
+  function pick(preset: Preset) { setPreset(preset.id); setLanguage(''); setError(''); setNotice(''); }
+  function savedPreset(saved: Preset) {
+    setPresets(items => items.some(item => item.id === saved.id)
+      ? items.map(item => item.id === saved.id ? saved : item) : [...items, saved]);
+    pick(saved); setEditor(null); setNotice('Editorial preset saved.');
+  }
+  async function duplicate() {
+    setWorking(true);
+    try { savedPreset(await api<Preset>(presetsEndpoint + '/' + preset.id + '/duplicate', { method: 'POST', body: {} })); }
+    catch (error) { setError(message(error)); } finally { setWorking(false); }
+  }
 
   async function discover(event: FormEvent) {
     event.preventDefault();
     setWorking(true); setError(''); setNotice('');
     try {
-      const results = await api<Story[]>(query + '/discover', { method: 'POST', body: { presetId, direction } });
+      const results = await api<Story[]>(query + '/discover', { method: 'POST', body: { presetId: preset.id, direction, language: language || preset.language } });
       onIdeas(results);
+      if (results.length) setSavedOnly(false);
       setNotice(results.length ? results.length + (results.length === 1 ? ' idea added.' : ' ideas added.') : 'No new ideas for this brief. Try a more specific direction.');
     } catch (error) { setError(message(error)); } finally { setWorking(false); }
   }
-  async function decide(story: Story, next: 'approved' | 'declined') {
+  async function decide(story: Story, next: 'approved' | 'declined', reason?: string) {
     setDecision(story.id); setError('');
     try {
-      const response = await api<Workspace>(query + '/stories/' + story.id + '/decision', { method: 'POST', body: { revision: story.revision, decision: next } });
+      const response = await api<Workspace>(query + '/stories/' + story.id + '/decision', {
+        method: 'POST', body: { revision: story.revision, decision: next, ...(reason ? { reason } : {}) },
+      });
       onUpdate(response.story);
       if (next === 'approved') onOpen(story.id);
     } catch (error) { setError(message(error)); } finally { setDecision(''); }
@@ -42,7 +70,7 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
     if (!fields.photoSource) delete fields.photoSource;
     setWorking(true); setError(''); setNotice('');
     try {
-      const story = await api<Story>(query + '/sourced-story', { method: 'POST', body: { ...fields, presetId, direction } });
+      const story = await api<Story>(query + '/sourced-story', { method: 'POST', body: { ...fields, presetId: preset.id, direction, language: language || preset.language } });
       onIdeas([story]);
       setNotice('Your sourced story is ready to select.');
       form.reset();
@@ -58,15 +86,28 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
       <form className="brief" onSubmit={discover}>
         <div className="brief-heading"><h2>Research brief</h2><ArrowDownRight size={23} aria-hidden="true" /></div>
         <fieldset disabled={working}><legend>Editorial preset</legend><div className="presets">
-          {data.presets.map(item => <button key={item.id} type="button" className={'preset ' + (presetId === item.id ? 'selected' : '')}
-            aria-pressed={presetId === item.id} onClick={() => { setPreset(item.id); setError(''); setNotice(''); }}>{item.name}</button>)}
+          {presets.map(item => <button key={item.id} type="button" className={'preset ' + (preset.id === item.id ? 'selected' : '')}
+            aria-pressed={preset.id === item.id} onClick={() => pick(item)}>{item.name}</button>)}
         </div></fieldset>
+        <div className="preset-actions button-row">
+          <button className="button quiet" type="button" disabled={working} onClick={() => setEditor(preset)}><SlidersHorizontal size={14} /> Edit preset</button>
+          <button className="button quiet" type="button" disabled={working} onClick={duplicate}><Copy size={14} /> Duplicate</button>
+          <button className="button quiet" type="button" disabled={working} onClick={() => setEditor('new')}><Plus size={14} /> New preset</button>
+        </div>
+        <div className="brief-language"><label>Writing language
+          <select aria-label="Writing language" value={language || preset.language} disabled={working} onChange={event => setLanguage(event.target.value as Preset['language'])}>
+            {Object.entries(contentLanguages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          </select></label>
+          <p className="note">Research in {preset.researchLanguages.map(code => contentLanguages[code]).join(', ') || 'languages appropriate to the subject'}</p>
+        </div>
         <label htmlFor="direction">Custom direction <span>optional</span></label>
         <textarea id="direction" placeholder="A place, an era, a scene…" value={direction} maxLength={500} onChange={event => setDirection(event.target.value)} rows={2} />
         <button className="button primary" disabled={working}>{working ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
           {working ? 'Researching stories' : ideas.length ? 'Generate more ideas' : 'Find stories'} <ArrowRight size={17} className="trailing" /></button>
       </form>
     </section>
+    {editor && <PresetEditor key={editor === 'new' ? 'new' : editor.id} endpoint={presetsEndpoint} preset={editor === 'new' ? undefined : editor}
+      close={() => setEditor(null)} saved={savedPreset} />}
     {error && <div className="error" role="alert">{error}</div>}
     {!data.providers.research && !error && <div className="inline-note" role="status">AI discovery needs an OpenAI connection. You can start with an original source below.</div>}
     {notice && <div className="inline-note" role="status">{notice}</div>}
@@ -89,9 +130,10 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
       </form>
     </details>
     <section className="discover-results" aria-labelledby="ideas-heading">
-      <div className="section-line"><div><h2 id="ideas-heading">Story ideas</h2><span>{preset.name}</span></div>{ideas.length > 0 && <span className="eyebrow">{ideas.length} {ideas.length === 1 ? 'idea' : 'ideas'}</span>}</div>
+      <div className="section-line"><div><h2 id="ideas-heading">Story ideas</h2><span>{preset.name}</span></div>
+        {candidates.some(story => story.creative.savedForLater) && <button className="button quiet" aria-pressed={savedOnly} onClick={() => setSavedOnly(!savedOnly)}><Bookmark size={14} /> {savedOnly ? 'Show all ideas' : 'Saved for later'}</button>}</div>
       {ideas.length === 0 ? <div className="empty discover-empty"><BookOpen size={23} /><div><h3>{working ? 'Checking sources and original photo leads' : 'Your brief is ready'}</h3><p>{working ? 'Ideas appear as soon as this research run finishes.' : 'Find stories to start a new editorial selection.'}</p></div></div>
-        : <div className="idea-grid">{ideas.map(story => <IdeaCard key={story.id} story={story} brandPath={query} onEdit={onUpdate} busy={decision === story.id} decide={next => decide(story, next)} />)}</div>}
+        : <div className="idea-grid">{ideas.map(story => <IdeaCard key={story.id} story={story} brandPath={query} onEdit={onUpdate} busy={decision === story.id} decide={(next, reason) => decide(story, next, reason)} />)}</div>}
     </section>
     {activeStories.length > 0 && <section className="discover-results"><div className="section-line"><div><h2>In Studio</h2></div></div>
       <div className="studio-links">{activeStories.map(story => <button key={story.id} className="button" onClick={() => onOpen(story.id)}>{story.idea.title} <ArrowRight size={15} /></button>)}</div>
@@ -100,13 +142,23 @@ export function Discover({ data, brand, stories, onIdeas, onUpdate, onOpen }: {
 }
 
 function IdeaCard({ story, brandPath, busy, decide, onEdit }: {
-  story: Story; brandPath: string; busy: boolean; decide: (next: 'approved' | 'declined') => void; onEdit: (story: Story) => void;
+  story: Story; brandPath: string; busy: boolean; decide: (next: 'approved' | 'declined', reason?: string) => void; onEdit: (story: Story) => void;
 }) {
   const [edit, setEdit] = useState(false);
   const [title, setTitle] = useState(story.idea.title);
   const [angle, setAngle] = useState(story.idea.angle);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [skip, setSkip] = useState(false);
+  const [reason, setReason] = useState('');
+  async function toggleSaved() {
+    setSaving(true); setError('');
+    try {
+      const result = await api<Workspace>(brandPath + '/stories/' + story.id, { method: 'PATCH',
+        body: { revision: story.revision, savedForLater: !story.creative.savedForLater } });
+      onEdit(result.story);
+    } catch (error) { setError(message(error)); } finally { setSaving(false); }
+  }
   async function save(event: FormEvent) {
     event.preventDefault(); setSaving(true); setError('');
     try {
@@ -121,17 +173,27 @@ function IdeaCard({ story, brandPath, busy, decide, onEdit }: {
       <label>Angle<textarea value={angle} onChange={event => setAngle(event.target.value)} maxLength={1100} rows={4} required /></label>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="button-row"><button className="button primary" disabled={saving}>Save idea</button><button className="button" type="button" onClick={() => setEdit(false)}>Cancel</button></div>
-    </form> : <><h3>{story.idea.title}</h3><p>{story.idea.angle}</p></>}
+    </form> : <><h3>{story.idea.title}</h3>{story.idea.detail && <p className="idea-detail">{story.idea.detail}</p>}<p>{story.idea.angle}</p>
+        {story.idea.why && <p>{story.idea.why}</p>}</>}
     <div className="visual-lead"><Image size={16} /><div><strong>{story.idea.visuals.strength === 'strong' ? 'Strong photo leads' : story.idea.visuals.strength === 'promising' ? 'Promising photo leads' : 'Limited photo leads'}</strong>
       <p>{story.idea.visuals.note}</p></div></div>
     <details className="sources"><summary>Research sources <span>{story.idea.sources.length}</span></summary>
       {story.idea.sources.map(source => <p key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.title} <ExternalLink size={12} /></a><span>{source.evidence}</span></p>)}
       {story.idea.visuals.leads.map(lead => <p key={lead.url}><a href={lead.url} target="_blank" rel="noreferrer">Original photo lead <ExternalLink size={12} /></a><span>{lead.note}</span></p>)}
     </details>
+    {story.creative.savedForLater && <span className="pill"><Bookmark size={12} /> Saved for later</span>}
+    {error && !edit && <p className="error" role="alert">{error}</p>}
+    {skip && <form className="small-form" onSubmit={event => { event.preventDefault(); decide('declined', reason); }}>
+      <label>Reason to skip <span className="note">optional</span><input value={reason} onChange={event => setReason(event.target.value)} maxLength={500} /></label>
+      <div className="button-row"><button className="button" disabled={busy}>Skip idea</button>
+        <button type="button" className="button quiet" onClick={() => setSkip(false)}>Cancel</button></div>
+    </form>}
     <div className="card-actions">
       <button className="button primary" disabled={busy || edit} onClick={() => decide('approved')}>Open in Studio <ArrowRight size={15} /></button>
       <button className="button quiet" disabled={busy || edit} onClick={() => setEdit(true)}>Edit</button>
-      <button className="button icon quiet" disabled={busy || edit} aria-label={'Decline ' + story.idea.title} title="Decline idea" onClick={() => decide('declined')}><X size={17} /></button>
+      <button className="button icon quiet" disabled={busy || edit || saving} aria-label={story.creative.savedForLater ? 'Remove saved idea' : 'Save for later'}
+        title={story.creative.savedForLater ? 'Remove saved idea' : 'Save for later'} onClick={toggleSaved}><Bookmark size={16} fill={story.creative.savedForLater ? 'currentColor' : 'none'} /></button>
+      <button className="button icon quiet" disabled={busy || edit} aria-label={'Skip ' + story.idea.title} title="Skip idea" onClick={() => setSkip(!skip)}><X size={17} /></button>
     </div>
   </article>;
 }

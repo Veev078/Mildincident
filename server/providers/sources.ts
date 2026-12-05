@@ -1,6 +1,6 @@
 import { load } from 'cheerio';
 import { z } from 'zod';
-import type { Idea, PhotoEvidence, RightsEvidence } from '../../shared/domain.ts';
+import type { Idea, PhotoEvidence, Preset, RightsEvidence } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
 import { publicUrl, PublicHttp } from './http.ts';
 import { originalHost } from './openai.ts';
@@ -76,16 +76,21 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   return { relevance: 'exact', matchNote: 'The original image record identifies the specific subject' + (idea.kind === 'event' ? ', date and location.' : '.') } as const;
 }
 
-export function photoQueries(idea: Idea, direction: string, example?: PhotoEvidence) {
+export function photoQueries(idea: Idea, direction: string, example?: PhotoEvidence, preset?: Preset) {
   const name = idea.subject.replace(/"/g, '');
   const year = idea.date.match(/\b\d{4}\b/)?.[0] || '';
   const exact = ['"' + name + '"', year, idea.place, ...idea.context.slice(0, 2)].filter(Boolean).join(' ');
   const specialist = { event: 'photographer archive original contact sheet', artwork: 'exhibition installation views gallery archive', collection: 'lookbook runway archive photographer', person: 'photographer original portrait archive', place: 'architect archive original photographs', object: 'catalogue collection original photograph' };
-  const localTerms = /\bbrazil\b|brasil|recife|são paulo/i.test(idea.place + ' ' + idea.context.join(' '))
-    ? 'acervo fotográfico' : 'original photographic archive';
-  const local = idea.aliases.slice(0, 2).map(alias => ['"' + alias.replace(/"/g, '') + '"', year, idea.place, localTerms].filter(Boolean).join(' '));
-  return [...new Set([exact, exact + ' ' + specialist[idea.kind], ...local, direction ? exact + ' ' + direction : '',
-    example ? exact + ' ' + example.viewpoint + ' ' + new URL(example.source).hostname : ''].filter(Boolean))].slice(0, 6);
+  const localized = { 'pt-BR': 'acervo fotográfico fotografia de época', en: 'original photographic archive', es: 'archivo fotográfico colección original', fr: 'archives photographiques fonds original' };
+  const languages = preset?.researchLanguages.length ? preset.researchLanguages
+    : /\bbrazil\b|brasil|recife|são paulo/i.test(idea.place + ' ' + idea.context.join(' ')) ? ['pt-BR'] as const : ['en'] as const;
+  const local = languages.slice(0, 3).map((language, index) => {
+    const alias = idea.aliases[index] || idea.aliases[0] || name;
+    return ['"' + alias.replace(/"/g, '') + '"', year, idea.place, localized[language]].filter(Boolean).join(' ');
+  });
+  return [...new Set([exact, ...local, direction ? exact + ' ' + direction : '',
+    example ? exact + ' ' + example.viewpoint + ' ' + new URL(example.source).hostname : '',
+    exact + ' ' + specialist[idea.kind]].filter(Boolean))].slice(0, 7);
 }
 
 function evidence(source: string, fields: Pick<PhotoEvidence, 'imageUrl' | 'title' | 'description' | 'creator' | 'date'>, rights?: RightsEvidence): PhotoEvidence {
@@ -148,6 +153,28 @@ const libraryOfCongress: SourceAdapter = {
 };
 const limitedString = (value: unknown) => limited(value);
 
+const metMuseum: SourceAdapter = {
+  matches: url => ['www.metmuseum.org', 'metmuseum.org', 'collectionapi.metmuseum.org'].includes(url.hostname)
+    && /\/(?:art\/collection\/search|objects)\/\d+(?:\/|$)/.test(url.pathname),
+  async get(url, http) {
+    const id = url.pathname.match(/\/(\d+)\/?$/)?.[1];
+    const api = new URL('https://collectionapi.metmuseum.org/public/collection/v1/objects/' + id);
+    const item = object(await http.json(api));
+    const imageUrl = clean(item.primaryImage, api.href);
+    if (String(item.objectID) !== id || !imageUrl) return null;
+    const canonical = 'https://www.metmuseum.org/art/collection/search/' + id;
+    const license = item.isPublicDomain === true ? 'https://creativecommons.org/publicdomain/zero/1.0/' : '';
+    const creditedArtists = array(item.constituents).map(object).filter(entry => /artist|photographer/i.test(string(entry.role)))
+      .map(entry => limited(entry.name, 100)).filter(Boolean).join(' and ');
+    return evidence(canonical, {
+      imageUrl, title: limited(item.title, 230), creator: creditedArtists.slice(0, 180) || limited(item.artistDisplayName, 180),
+      date: limited(item.objectDate, 100),
+      description: [item.title, item.objectDate, item.artistDisplayName, item.city, item.culture, item.medium, item.creditLine]
+        .map(limitedString).filter(Boolean).join(' · ').slice(0, 1500),
+    }, itemRights(api.href, license, license ? 'The Met Open Access object record marks this specific primary image public domain.' : ''));
+  },
+};
+
 function imageObjects(node: unknown, remaining = 5): Json[] {
   if (remaining < 0) return [];
   if (Array.isArray(node)) return node.slice(0, 30).flatMap(value => imageObjects(value, remaining - 1));
@@ -200,7 +227,7 @@ export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
     });
 }
 
-const archiveAdapters = [artInstitute, libraryOfCongress];
+const archiveAdapters = [artInstitute, libraryOfCongress, metMuseum];
 const Openverse = z.object({ results: z.array(z.object({ foreign_landing_url: z.string().nullish() })).max(50) });
 
 export class OriginalSources {
@@ -215,6 +242,24 @@ export class OriginalSources {
         const normalizedUrl = clean(result.foreign_landing_url, url.href);
         return normalizedUrl && originalHost(normalizedUrl, subject) ? [normalizedUrl] : [];
       }));
+  }
+
+  async searchArchive(idea: Idea) {
+    if (idea.kind === 'artwork' || idea.kind === 'object') {
+      const url = new URL('https://api.artic.edu/api/v1/artworks/search');
+      url.search = new URLSearchParams({ q: idea.subject, fields: 'id,title', limit: '5' }).toString();
+      return measured('art-institute', 'original_records', async () => array(object(await this.http.json(url)).data)
+        .flatMap(record => {
+          const item = object(record);
+          const title = normalized(string(item.title));
+          return typeof item.id === 'number' && [idea.subject, ...idea.aliases].some(name => contains(title, normalized(name)))
+            ? ['https://www.artic.edu/artworks/' + item.id] : [];
+        }));
+    }
+    const url = new URL('https://www.loc.gov/photos/');
+    url.search = new URLSearchParams({ q: '"' + idea.subject + '" ' + (idea.date.match(/\d{4}/)?.[0] || ''), fo: 'json', c: '5' }).toString();
+    return measured('library-of-congress', 'original_records', async () => array(object(await this.http.json(url)).results)
+      .map(record => clean(object(record).id, url.href)).filter(link => /^https:\/\/www\.loc\.gov\/item\//.test(link)));
   }
 
   async originals(url: string, subject: string): Promise<PhotoEvidence[]> {

@@ -1,13 +1,14 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import {
-  captionSchema, directionSchema, focusSchema, frameSchema, httpsUrl, ideaSchema, identifier, mediaSchema, permissionSchema,
-  text, type Bootstrap, type PhotoEvidence, type Workspace,
+  captionSchema, directionSchema, focusSchema, frameSchema, httpsUrl, ideaSchema, identifier, languageSchema, mediaSchema,
+  permissionSchema, presetInput, text, type Bootstrap, type MusicChoice, type Workspace,
 } from '../shared/domain.ts';
 import { authentication } from './auth.ts';
 import { presets, type Configuration } from './config.ts';
-import { publicAsset, publicReceipt, Store, type AssetWrite } from './db.ts';
+import { publicAsset, publicReceipt, Store } from './db.ts';
 import { AppError } from './errors.ts';
 import { editorialResolution, nearDuplicate, renderSlide } from './images.ts';
 import { BufferDrafts, type DraftProvider } from './providers/buffer.ts';
@@ -15,12 +16,13 @@ import { LiveEditorial } from './providers/editorial.ts';
 import { FixtureDrafts, FixtureEditorial } from './providers/fixtures.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
 import { Publication } from './publication.ts';
-import { imageRights } from './rights.ts';
+import { rightsOrder, StudioProduction } from './production.ts';
 import type { EditorialProvider } from './providers/types.ts';
 
 const revision = z.number().int().positive();
-const decision = z.object({ revision, decision: z.enum(['approved', 'declined']) }).strict();
-const patchStory = z.object({ revision, caption: captionSchema.optional(), media: mediaSchema.optional(), title: text(170).optional(), angle: text(1100).optional() }).strict()
+const note = z.string().trim().max(500);
+const decision = z.object({ revision, decision: z.enum(['approved', 'declined']), reason: note.optional() }).strict();
+const patchStory = z.object({ revision, caption: captionSchema.optional(), media: mediaSchema.optional(), title: text(170).optional(), angle: text(1100).optional(), savedForLater: z.boolean().optional() }).strict()
   .refine(value => Object.keys(value).length > 1, 'Enter an edit to save.');
 const photoInput = z.object({
   source: httpsUrl, imageUrl: httpsUrl.optional(), title: text(230), creator: z.string().trim().max(180),
@@ -31,12 +33,6 @@ const cropQuery = z.object({
   x: z.coerce.number().pipe(focusSchema.shape.x).default(50), y: z.coerce.number().pipe(focusSchema.shape.y).default(50),
 }).strict();
 const rawUpload = express.raw({ type: 'multipart/form-data', limit: PHOTO_BYTES_MAX + 48 * 1024 });
-const rightsOrder = { ready: 0, attention: 1, research: 2 };
-
-function sortAssets(a: AssetWrite, b: AssetWrite) {
-  return rightsOrder[imageRights(a.evidence, Boolean(a.bytes)).status] - rightsOrder[imageRights(b.evidence, Boolean(b.bytes)).status]
-    || b.evidence.visualScore - a.evidence.visualScore;
-}
 
 export function createApp(config: Configuration, overrides: { editorial?: EditorialProvider; drafts?: DraftProvider } = {}) {
   const app = express();
@@ -47,7 +43,7 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
   const draftProvider = config.fixture ? overrides.drafts || new FixtureDrafts() : new BufferDrafts(config.bufferToken);
   const publication = new Publication(store, config, draftProvider);
   const registered = new Set(config.brands.map(brand => brand.id));
-  const pending = new Set<string>();
+  const production = new StudioProduction(store, editorial);
 
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -56,6 +52,10 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
       'Content-Security-Policy': "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     });
     next();
+  });
+  app.get('/healthz', (_req, res) => {
+    store.db.prepare('SELECT 1').get();
+    res.type('text').send('ok');
   });
   app.use('/api', (req, _res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('x-mi-action') !== '1') {
@@ -74,7 +74,8 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
     const bootstrap: Bootstrap = {
       fixture: config.fixture, presets,
       brands: config.brands.map(brand => ({ ...brand, draftTarget: config.targets.get(brand.id)?.handle ?? null })),
-      providers: { research: editorial.research, vision: editorial.vision, caption: editorial.caption, draft: config.allowBuffer && (config.fixture || Boolean(config.bufferToken)) },
+      providers: { research: editorial.research, vision: editorial.vision, caption: editorial.caption, music: editorial.music,
+        draft: config.allowBuffer && (config.fixture || Boolean(config.bufferToken)) },
     };
     res.json(bootstrap);
   });
@@ -88,49 +89,54 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
   };
   const getStory = (req: Request) => store.get(getBrand(req), identifier.parse(req.params.id));
   const workspace = (req: Request): Workspace => {
-    const story = getStory(req);
+    const story = production.recover(getStory(req));
+    const attempt = store.attempt(story.id);
     return {
       story,
-      assets: store.assets(story.id).map(publicAsset).sort((a, b) => rightsOrder[a.eligibility.status] - rightsOrder[b.eligibility.status] || b.visualScore - a.visualScore),
-      receipt: publicReceipt(store.attempt(story.id)),
+      assets: store.assetList(story.id).sort((a, b) => rightsOrder[a.eligibility.status] - rightsOrder[b.eligibility.status] || b.visualScore - a.visualScore),
+      receipt: publicReceipt(attempt),
+      approvedCaption: attempt && attempt.state !== 'rejected' ? attempt.snapshot.text : null,
     };
-  };
-  const getPreset = (id: string) => {
-    const preset = presets.find(entry => entry.id === id);
-    if (!preset) throw new AppError(400, 'invalid_preset', 'Choose an available editorial preset.');
-    return preset;
   };
   const studioStory = (req: Request) => {
     const story = getStory(req);
     if (story.status !== 'approved') throw new AppError(409, 'needs_selection', 'Select this story for Studio first.');
     return story;
   };
-  async function oneAtATime<T>(key: string, run: () => Promise<T>) {
-    if (pending.has(key)) throw new AppError(409, 'in_progress', 'This operation is already running. Wait for its result.');
-    pending.add(key);
-    try { return await run(); } finally { pending.delete(key); }
-  }
-
+  const presetsRoute = brandRoute + '/presets';
+  app.get(presetsRoute, (req, res) => { res.json(store.presets(getBrand(req))); });
+  app.post(presetsRoute, (req, res) => { res.status(201).json(store.savePreset(getBrand(req), presetInput.parse(req.body))); });
+  app.put(presetsRoute + '/:preset', (req, res) => {
+    const { profile, revision: expected } = z.object({ revision, profile: presetInput }).strict().parse(req.body);
+    res.json(store.savePreset(getBrand(req), profile, { id: identifier.parse(req.params.preset), revision: expected }));
+  });
+  app.post(presetsRoute + '/:preset/duplicate', (req, res) => {
+    const brand = getBrand(req);
+    const { name } = z.object({ name: text(70).optional() }).strict().parse(req.body);
+    const { id: _id, revision: _revision, ...profile } = store.preset(brand, identifier.parse(req.params.preset));
+    res.status(201).json(store.savePreset(brand, { ...profile, name: name || profile.name.slice(0, 62) + ' copy' }));
+  });
   app.get(brandRoute + '/stories', (req, res) => { res.json(store.list(getBrand(req))); });
   app.post(brandRoute + '/discover', async (req, res) => {
     const brand = getBrand(req);
-    const body = z.object({ presetId: identifier, direction: directionSchema }).strict().parse(req.body);
-    const preset = getPreset(body.presetId);
-    await oneAtATime(brand + '/discovery', async () => {
-      const previous = store.list(brand).filter(story => story.presetId === preset.id).map(story => story.idea.subject);
+    const body = z.object({ presetId: identifier, direction: directionSchema, language: languageSchema.optional() }).strict().parse(req.body);
+    const saved = store.preset(brand, body.presetId);
+    const preset = { ...saved, language: body.language || saved.language };
+    await production.once(brand + '/discovery', async () => {
+      const previous = store.list(brand).map(story => story.idea.subject);
       const ideas = await editorial.discover({ preset, direction: body.direction, previous });
-      res.status(201).json(store.addIdeas(brand, preset.id, body.direction, ideas));
+      res.status(201).json(store.addIdeas(brand, preset, body.direction, ideas));
     });
   });
   app.post(brandRoute + '/sourced-story', (req, res) => {
     const brand = getBrand(req);
     const body = z.object({
-      presetId: identifier, direction: directionSchema, title: text(170), subject: text(180),
+      presetId: identifier, direction: directionSchema, language: languageSchema.optional(), title: text(170), subject: text(180),
       kind: ideaSchema.shape.kind, date: text(100), place: text(140), angle: text(1100),
       sourceTitle: text(220), source: httpsUrl, evidence: text(1600), photoSource: httpsUrl.optional(),
     }).strict().parse(req.body);
-    getPreset(body.presetId);
-    const [story] = store.addIdeas(brand, body.presetId, body.direction, [{
+    const saved = store.preset(brand, body.presetId);
+    const [story] = store.addIdeas(brand, { ...saved, language: body.language || saved.language }, body.direction, [{
       title: body.title, subject: body.subject, date: body.date, place: body.place, kind: body.kind, angle: body.angle,
       aliases: [], context: [],
       sources: [{ title: body.sourceTitle, url: body.source, evidence: body.evidence }],
@@ -153,52 +159,82 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
   app.post(storyRoute + '/decision', (req, res) => {
     const story = getStory(req);
     const change = decision.parse(req.body);
-    store.edit(story.brandId, story.id, change.revision, { decision: change.decision });
+    store.edit(story.brandId, story.id, change.revision, { decision: change.decision, skipReason: change.decision === 'declined' ? change.reason : undefined });
     res.json(workspace(req));
   });
   app.post(storyRoute + '/caption', async (req, res) => {
     const story = studioStory(req);
-    const options = z.object({ selection: text(1200).optional(), direction: directionSchema.optional() }).strict().parse(req.body);
-    const result = await oneAtATime(story.id + '/caption', () => editorial.write(story, getPreset(story.presetId), options));
+    const { selectionMedia, ...options } = z.object({ selection: text(1200).optional(), direction: directionSchema.optional(), current: captionSchema.optional(),
+      length: z.enum(['short', 'standard', 'long']).optional(), mode: z.enum(['draft', 'rewrite', 'hook']).optional(),
+      selectionMedia: mediaSchema.optional() }).strict().parse(req.body);
+    const result = await production.caption(story, options, selectionMedia);
     res.json(result);
   });
   app.post(storyRoute + '/photos', async (req, res) => {
     const story = studioStory(req);
-    store.assertWritable(story);
     const { direction, like } = z.object({ direction: directionSchema, like: identifier.optional() }).strict().parse(req.body);
-    const example: PhotoEvidence | undefined = like ? publicAsset(store.asset(story.id, like)) : undefined;
-    await oneAtATime(story.id + '/photos', async () => {
-      const result = await editorial.photos(story, direction, example);
-      store.transaction(() => {
-        store.assertWritable(getStory(req));
-        const existing = store.assets(story.id);
-        for (const photo of result.assets.sort(sortAssets)) {
-          const sameRecord = existing.find(asset => asset.imageUrl === photo.evidence.imageUrl);
-          if (sameRecord && sameRecord.checksum === photo.checksum) {
-            const grant = sameRecord.rights.kind === 'permission' && !photo.evidence.rights.flags.length ? sameRecord.rights : photo.evidence.rights;
-            store.updateEvidence(story, sameRecord.id, { ...photo.evidence, rights: grant });
-            result.feedback.duplicates++;
-            continue;
-          }
-          if (sameRecord && photo.checksum && sameRecord.checksum) {
-            const { id: _id, hasImage: _image, eligibility: _rights, width: _width, height: _height, ...evidence } = publicAsset(sameRecord);
-            store.updateEvidence(story, sameRecord.id, {
-              ...evidence,
-              rights: { ...evidence.rights, flags: ['The original file changed after this version was verified. Replace this image.'] },
-            });
-          }
-          if (sameRecord || (photo.bytes && existing.some(asset =>
-            asset.checksum === photo.checksum || nearDuplicate(asset.perceptualHash, photo.perceptualHash)))) {
-            result.feedback.duplicates++;
-            continue;
-          }
-          if (existing.length >= 48) break;
-          const saved = store.addAsset(story.id, photo);
-          if (saved) existing.push(saved);
-        }
-      });
-      res.json({ ...workspace(req), feedback: result.feedback });
-    });
+    const example = like ? publicAsset(store.asset(story.id, like)) : undefined;
+    const feedback = await production.photos(story, direction, example);
+    res.json({ ...workspace(req), feedback });
+  });
+
+  app.post(storyRoute + '/prepare', (req, res) => {
+    const story = studioStory(req);
+    const body = z.object({ revision }).strict().parse(req.body);
+    production.begin(story, body.revision);
+    res.status(202).json(workspace(req));
+  });
+
+  app.post(storyRoute + '/music/suggestions', async (req, res) => {
+    const story = studioStory(req);
+    const { direction } = z.object({ direction: directionSchema }).strict().parse(req.body);
+    await production.soundtrack(story, direction);
+    res.json(workspace(req));
+  });
+
+  app.put(storyRoute + '/music', (req, res) => {
+    const story = studioStory(req);
+    const input = z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('open'), revision }).strict(),
+      z.object({ kind: z.literal('none'), revision }).strict(),
+      z.object({ kind: z.literal('note'), revision, note }).strict(),
+      z.object({ kind: z.literal('suggestion'), revision, id: identifier, note }).strict(),
+      z.object({ kind: z.literal('manual'), revision, artist: text(140), title: text(170), url: httpsUrl.optional(), note }).strict(),
+    ]).parse(req.body);
+    let music: MusicChoice;
+    if (input.kind === 'open' || input.kind === 'none') {
+      music = { kind: input.kind };
+    } else if (input.kind === 'note') {
+      if (story.creative.music.kind !== 'track') throw new AppError(400, 'music_note', 'Choose a track before saving its note.');
+      music = { ...story.creative.music, note: input.note };
+    } else if (input.kind === 'suggestion') {
+      const track = story.creative.tracks.find(item => item.id === input.id)
+        || (story.creative.music.kind === 'track' && story.creative.music.track.id === input.id ? story.creative.music.track : undefined);
+      if (!track) throw new AppError(404, 'track_missing', 'That suggestion changed. Choose from the current shortlist.');
+      music = { kind: 'track', track, note: input.note };
+    } else {
+      music = { kind: 'track', note: input.note, track: {
+        id: randomUUID(), artist: input.artist, title: input.title, url: input.url || null, source: 'editor',
+        year: '', mood: '', rationale: '',
+      } };
+    }
+    store.edit(story.brandId, story.id, input.revision, { music });
+    res.json(workspace(req));
+  });
+
+  app.post(storyRoute + '/music/verify', async (req, res) => {
+    const story = studioStory(req);
+    const { revision: expected } = z.object({ revision }).strict().parse(req.body);
+    store.assertWritable(story, expected);
+    if (config.fixture) throw new AppError(422, 'fixture_music', 'Live catalogue verification is available in the editorial workspace.');
+    const saved = story.creative.music;
+    if (saved.kind !== 'track' || saved.track.source !== 'editor') throw new AppError(400, 'verify_track', 'Add a track to verify it.');
+    const verified = await production.once(story.id + '/music-check', () => live.catalogue.find(saved.track).catch(() => {
+      throw new AppError(502, 'music_catalogue', 'MusicBrainz could not verify this recording. You can keep the editor entry.');
+    }));
+    if (!verified) throw new AppError(422, 'music_no_match', 'No exact match. Check the artist credit or recording title.');
+    store.edit(story.brandId, story.id, expected, { music: { kind: 'track', track: verified, note: saved.note } });
+    res.json(workspace(req));
   });
 
   app.post(storyRoute + '/manual-photo', rawUpload, async (req, res) => {
@@ -220,7 +256,7 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
       }
     }
     const input = photoInput.parse(meta);
-    const asset = await oneAtATime(story.id + '/manual', () => live.manual(story.idea, input, file));
+    const asset = await production.once(story.id + '/manual', () => live.manual(story.idea, input, file));
     if (!editorialResolution(asset.width, asset.height)) throw new AppError(422, 'image_resolution', 'Choose a photograph at least 600 pixels on its shorter edge.');
     store.transaction(() => {
       store.assertWritable(getStory(req));

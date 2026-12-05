@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: mildincident-v2-editorial-staging
+    runtime: node
+    branch: v2/clean-room
+    plan: 0.5c-512mb
+    numInstances: 1
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: mildincident-v2-storage
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "24.19.0"
+      - key: HOST
+        value: 0.0.0.0
+      - key: MI_RENDER_STAGING
+        value: "1"
+      - key: MI_DB_PATH
+        value: /var/data/mildincident-v2.sqlite
+      - key: MI_SECURE_COOKIES
+        value: "1"
+      - key: MI_ENABLE_BUFFER_DRAFTS
+        value: "0"
+      - key: MI_STUDIO_PASSWORD
+        sync: false
+      - key: MI_SESSION_KEY
+        generateValue: true
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: BUFFER_ACCESS_TOKEN
+        sync: false
+      - key: MI_BRANDS_JSON
+        sync: false

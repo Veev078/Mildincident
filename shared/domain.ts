@@ -11,6 +11,8 @@ export const leadSchema = z.object({ url: httpsUrl, note: text(300) });
 export const ideaSchema = z.object({
   title: text(170),
   angle: text(1100),
+  detail: text(360).optional(),
+  why: text(360).optional(),
   subject: text(180),
   kind: z.enum(['event', 'artwork', 'person', 'collection', 'place', 'object']),
   date: text(100),
@@ -46,9 +48,43 @@ export type StoryStatus = 'candidate' | 'approved' | 'declined';
 export type Relevance = 'exact' | 'contextual' | 'uncertain' | 'rejected';
 export type RightsStatus = 'ready' | 'research' | 'attention';
 
-export type Preset = {
-  id: string; name: string; topics: string[]; tone: string; visual: string; language: string;
+export const contentLanguages = { en: 'English', 'pt-BR': 'Português (Brasil)', es: 'Español', fr: 'Français' } as const;
+export const languageSchema = z.enum(['en', 'pt-BR', 'es', 'fr']);
+export const presetInput = z.object({
+  name: text(70), niche: text(220), audience: text(220),
+  topics: z.array(text(100)).min(1).max(12), exclusions: z.array(text(140)).max(12),
+  geography: z.string().trim().max(140), era: z.string().trim().max(140),
+  tone: text(300), storytelling: text(360), visual: text(420),
+  music: text(280), musicEra: z.string().trim().max(140),
+  language: languageSchema, researchLanguages: z.array(languageSchema).max(4).refine(items => new Set(items).size === items.length),
+}).strict();
+export type PresetInput = z.infer<typeof presetInput>;
+export type Preset = PresetInput & { id: string; revision: number };
+export type CaptionOptions = {
+  selection?: string; direction?: string; length?: 'short' | 'standard' | 'long'; mode?: 'draft' | 'rewrite' | 'hook';
+  current?: string; photos?: Asset[];
 };
+export type MusicTrack = {
+  id: string; artist: string; title: string; year: string; mood: string; rationale: string;
+  url: string | null; source: 'musicbrainz' | 'editor' | 'fixture';
+};
+export type MusicChoice = { kind: 'open' | 'none' } | { kind: 'track'; track: MusicTrack; note: string };
+export type StepName = 'photos' | 'caption' | 'music';
+export type StepState = { status: 'pending' | 'running' | 'ready' | 'kept' | 'failed'; message: string };
+export type Preparation = { id: string; steps: Record<StepName, StepState>; updatedAt: string };
+export const preparationActive = (preparation?: Preparation | null) => Boolean(
+  preparation && Object.values(preparation.steps).some(step => step.status === 'pending' || step.status === 'running'),
+);
+export const preparationBlocksHandoff = (preparation?: Preparation | null) => Boolean(
+  preparation && ([preparation.steps.photos, preparation.steps.caption]).some(step => step.status === 'pending' || step.status === 'running'),
+);
+export type Creative = {
+  tracks: MusicTrack[]; music: MusicChoice; preparation: Preparation | null;
+  savedForLater: boolean; skipReason: string;
+};
+export const emptyCreative = (): Creative => ({
+  tracks: [], music: { kind: 'open' }, preparation: null, savedForLater: false, skipReason: '',
+});
 export type Brand = { id: string; name: string };
 export type RightsEvidence = {
   kind: 'item-record' | 'image-object' | 'permission' | 'lead';
@@ -91,11 +127,13 @@ export type Story = {
   id: string;
   brandId: string;
   presetId: string;
+  preset: Preset;
   direction: string;
   status: StoryStatus;
   idea: Idea;
   caption: string;
   media: Media;
+  creative: Creative;
   revision: number;
   createdAt: string;
   updatedAt: string;
@@ -113,12 +151,13 @@ export type Workspace = {
   story: Story;
   assets: Asset[];
   receipt: Receipt | null;
+  approvedCaption: string | null;
 };
 export type Bootstrap = {
   fixture: boolean;
   brands: Array<Brand & { draftTarget: string | null }>;
   presets: Preset[];
-  providers: { research: boolean; vision: boolean; caption: boolean; draft: boolean };
+  providers: { research: boolean; vision: boolean; caption: boolean; draft: boolean; music: boolean };
 };
 export type ResearchFeedback = {
   queries: string[];

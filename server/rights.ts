@@ -1,4 +1,12 @@
-import type { PhotoEvidence, Rights } from '../shared/domain.ts';
+import type { PhotoEvidence, Preset, Rights } from '../shared/domain.ts';
+
+const cropCredit = 'Cropped and resized';
+const creditText = {
+  en: { heading: 'Image credits', crop: cropCredit },
+  'pt-BR': { heading: 'Créditos das imagens', crop: 'Imagem recortada e redimensionada' },
+  es: { heading: 'Créditos de las imágenes', crop: 'Imagen recortada y redimensionada' },
+  fr: { heading: 'Crédits des images', crop: 'Image recadrée et redimensionnée' },
+};
 
 export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
   const { rights } = photo;
@@ -33,12 +41,15 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
   }
   const license = isPermission ? rights.license : cc?.[4] ? 'CC BY ' + cc[5] : cc?.[2] === 'zero' ? 'CC0 1.0' : 'Public domain';
   const credit = attributionRequired
-    ? [photo.title, photo.creator, license, photo.source, isPermission ? rights.url : rights.license, 'Cropped and resized'].join(' · ')
+    ? [photo.title, photo.creator, license, photo.source, isPermission ? rights.url : rights.license, cropCredit].join(' · ')
     : [photo.creator || photo.sourceName, photo.sourceName === photo.creator ? '' : photo.sourceName, license].filter(Boolean).join(' · ');
   return result('ready', 'Ready to use', license + ' documented for this image.', credit, true);
 }
 
-export function prepareCaption(caption: string, credits: string[]) {
+export function prepareCaption(caption: string, credits: string[], language: Preset['language'] = 'en') {
   const unique = [...new Set(credits.filter(Boolean))];
-  return unique.length ? caption.trimEnd() + '\n\nImage credits\n' + unique.join('\n') : caption.trimEnd();
+  const labels = creditText[language];
+  const lines = unique.map(credit => credit.endsWith(' · ' + cropCredit)
+    ? credit.slice(0, -cropCredit.length) + labels.crop : credit);
+  return lines.length ? caption.trimEnd() + '\n\n' + labels.heading + '\n' + lines.join('\n') : caption.trimEnd();
 }

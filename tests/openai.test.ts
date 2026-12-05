@@ -54,3 +54,49 @@ test('grounded discovery retains only returned research URLs and original photo 
   assert.equal(match.verdict, 'consistent');
   assert.equal(calls, 2);
 });
+
+test('caption and music requests use the saved Brazilian voice, live selection order and the current edit', async t => {
+  const preset = { ...presets.find(item => item.id === 'brazil')!, language: 'pt-BR' as const };
+  const [idea] = await new FixtureEditorial().discover({ preset, direction: 'Cinema de rua', previous: [] });
+  const { emptyCreative } = await import('../shared/domain.ts');
+  const { imageRights } = await import('../server/rights.ts');
+  const photos = [1, 0].map(index => {
+    const photo = fixturePhoto(idea, index);
+    return { ...photo, id: 'photo-' + index, hasImage: true, width: 1240, height: 1260, eligibility: imageRights(photo, true) };
+  });
+  const story = {
+    id: 'story-test', brandId: 'mildincident', presetId: 'brazil', preset, direction: 'Cinema de rua',
+    status: 'approved' as const, idea, caption: 'Uma noite no Recife.', creative: emptyCreative(), revision: 2,
+    createdAt: '2026-11-30', updatedAt: '2026-11-30',
+    media: { frame: 'portrait' as const, slides: photos.map(photo => ({ id: photo.id, x: 50, y: 50 })) },
+  };
+  const observed: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    const request = JSON.parse(body.input);
+    const action = body.text.format.name;
+    assert.equal(request.outputLanguage, 'Português (Brasil)');
+    assert.deepEqual(request.preset.researchLanguages, ['pt-BR']);
+    assert.equal(request.temporaryDirection, 'Cinema de rua');
+    assert.deepEqual(request.selectedPhotos.map((photo: { viewpoint: string }) => photo.viewpoint), ['detail', 'establishing view']);
+    if (action === 'caption') {
+      assert.equal(request.direction, 'Escreva com menos adjetivos.');
+      assert.equal(request.current, 'Um novo começo.');
+      assert.equal(request.mode, 'rewrite');
+      assert.equal(request.length, 'short');
+    } else {
+      assert.equal(request.caption, 'Uma noite no Recife.');
+      assert.equal(request.direction, 'Percussão baixa');
+    }
+    observed.push(action);
+    const result = action === 'caption' ? { caption: 'A rua ainda espera a sessão.' } : {
+      tracks: [{ title: 'A cidade', artist: 'Chico Science & Nação Zumbi', mood: 'Percussivo', rationale: 'Uma relação com a cena local.' }],
+    };
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
+  });
+  const model = new OpenAIEditorial('test-key', 'test-reasoning-model', 'test-vision-model');
+  assert.equal(await model.caption(story, preset, { photos, direction: 'Escreva com menos adjetivos.', current: 'Um novo começo.', mode: 'rewrite', length: 'short' }),
+    'A rua ainda espera a sessão.');
+  assert.equal((await model.musicLeads(story, photos, 'Percussão baixa'))[0].title, 'A cidade');
+  assert.deepEqual(observed, ['caption', 'soundtrack']);
+});

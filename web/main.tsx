@@ -56,7 +56,7 @@ function Archive({ stories, navigate, pick }: { stories: Story[]; navigate: (pat
       : <section className="archive-list" aria-label="Stories">
         {stories.map(story => <article key={story.id} className="archive-row">
           <div><span className="eyebrow">{story.idea.date} · {story.idea.place}</span><h2>{story.idea.title}</h2></div>
-          <span className={'pill ' + (story.status === 'approved' ? 'ready' : '')}>{story.status === 'approved' ? 'In Studio' : story.status === 'declined' ? 'Declined' : 'Idea'}</span>
+          <span className={'pill ' + (story.status === 'approved' ? 'ready' : '')}>{story.status === 'approved' ? 'In Studio' : story.status === 'declined' ? 'Skipped' : story.creative.savedForLater ? 'Saved for later' : 'Idea'}</span>
           {story.status === 'approved' ? <button className="button icon" aria-label={'Open ' + story.idea.title} onClick={() => pick(story.id)}><ArrowDownRight size={18} /></button> : <span />}
         </article>)}
       </section>}
@@ -93,7 +93,8 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
 
   const pick = (id: string) => navigate('/studio/' + id);
   function updateStory(story: Story) {
-    setStories(current => [story, ...current.filter(item => item.id !== story.id)]);
+    setStories(current => current.some(item => item.id === story.id && item.revision > story.revision)
+      ? current : [story, ...current.filter(item => item.id !== story.id)]);
   }
   function switchBrand(id: string) {
     localStorage.setItem('mi-brand', id);

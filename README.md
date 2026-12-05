@@ -1,8 +1,8 @@
 # MILDINCIDENT V2
 
-A private editorial workspace for source-backed culture stories and Instagram carousels. Discover leads, build the post in Studio, and approve one version for delivery as an unscheduled Buffer draft. Archive lists V2 stories. Insights shows an empty state until there are observations.
+A private editorial workspace for source-backed culture stories and Instagram carousels. Build a reusable editorial preset, choose a story, then curate photographs, write the caption and choose a track in Studio. Prepare post fills missing pieces and keeps saved choices. Approve the assembled post once to send an unscheduled Buffer draft.
 
-The clean-room implementation and fixture workflow are working. Live account/channel reads succeeded. See the remaining staging and provider blockers in the [verification report](docs/verification.md) and the [photo evaluation](docs/photo-evaluation.md).
+Sprint 2 includes independent research and writing languages, catalogue-verified music recommendations and a manual Instagram finishing step for carousel music. The connected fixture workflow passes. Live Buffer channel reads succeeded. [Sprint 2 verification](docs/sprint-2-results.md) · [Real post package](docs/real-post-sprint-2.md) · [Render staging](docs/render-staging.md)
 
 ## Run locally
 
@@ -22,12 +22,12 @@ Open http://127.0.0.1:3000/discover. The migration also runs at startup. Mount a
 | Variable | Purpose |
 | --- | --- |
 | MI_DB_PATH, MI_STUDIO_PASSWORD, MI_SESSION_KEY, MI_SECURE_COOKIES | V2 storage and single-editor access. Use a distinct database per workspace and a session key of at least 32 characters. |
-| OPENAI_API_KEY, MI_REASONING_MODEL, MI_VISION_MODEL | Responses API for discovery, sourced photo leads, inspection of original image bytes and caption refinement. The model IDs default to gpt-5.4-mini. Without a key, the editor can start from a cited source, edit directly and add original images. |
+| OPENAI_API_KEY, MI_REASONING_MODEL, MI_VISION_MODEL | Responses API for discovery, sourced photo leads, inspection of original image bytes, caption refinement and music curation. The model IDs default to gpt-5.4-mini. Without a key, start from a cited source, edit directly, add original images and enter a track. |
 | MI_SOURCE_HOSTS, MI_SOURCE_CONTACT | Public original page and CDN hosts required when outbound access uses a proxy, and an identifier sent with source requests. Allow these hosts in the runtime network policy as well. API hostnames from the installed source adapters are recognized in the app. |
 | MI_BRANDS_JSON, BUFFER_ACCESS_TOKEN, MI_ENABLE_BUFFER_DRAFTS | Server-side per-brand organization/channel ID and handle. Enable drafts explicitly after verifying API access. The token needs the permissions for channel and post reads, draft creation and asset uploads. |
 | MI_PROVIDER_LOG | Set to 1 for outcome codes and operation durations. Provider request bodies, credentials and editorial text are excluded from these logs. |
 
-The account binding belongs to the brand. Presets control research direction without selecting a publishing channel. The app checks the bound channel before each handoff. Buffer stores the exact JPEGs produced by the carousel renderer, so the app needs no separate public media host. The upload path uses uploads.buffer.com and the GraphQL path uses api.buffer.com. The first version uses one app and SQLite with no n8n workflow.
+The account binding belongs to the brand. Each story records its original preset and one-off direction. The app checks the bound channel before handoff and sends the exact JPEGs produced by the renderer. Buffer media uploads use uploads.buffer.com and GraphQL uses api.buffer.com. Music verification uses musicbrainz.org and retains the approved track in Studio.
 
 Photo research starts with exact subjects, local aliases and cited original sources. Openverse helps locate original item pages. The policy derives eligibility from item-level records and keeps three visible states. Eligible CC BY images receive creator, source, license and crop details in the final caption. Unknown evidence, named restrictions and other exceptions stay out of external drafts.
 
