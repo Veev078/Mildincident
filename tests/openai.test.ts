@@ -29,6 +29,24 @@ test('grounded discovery retains only returned research URLs and original photo 
     assert.equal(body.store, false);
     assert.equal(body.text.format.strict, true);
     assert.equal(body.text.format.schema.additionalProperties, false);
+    // Strict structured output requires every property to have a matching required key.
+    // In particular, schema metadata called "format" must not erase commission.format.
+    function assertStrictObjects(node: unknown) {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) { node.forEach(assertStrictObjects); return; }
+      const schema = node as Record<string, unknown>;
+      if (schema.type === 'object') {
+        assert.equal(schema.additionalProperties, false);
+        assert.deepEqual([...(schema.required as string[])].sort(), Object.keys(schema.properties as object).sort());
+      }
+      Object.values(schema).forEach(assertStrictObjects);
+    }
+    assertStrictObjects(body.text.format.schema);
+    if (body.text.format.name === 'discover') {
+      const commission = body.text.format.schema.properties.ideas.items.properties.commission;
+      assert.ok(commission.properties.format);
+      assert.ok(commission.required.includes('format'));
+    }
     calls++;
     if (body.text.format.name === 'discover') {
       assert.equal(body.model, 'test-reasoning-model');
