@@ -31,6 +31,40 @@ test('original responsive image markup retrieves a bounded file and binds its ow
   assert.ok(others.every(record => record.rights.kind === 'lead'));
 });
 
+test('Rijksmuseum obtains the object’s full image and uses only the item copyright field', async t => {
+  const museum = 'https://www.rijksmuseum.nl/en/collection/object/An-object--00000000000000000000000000000000';
+  const rights = 'https://creativecommons.org/publicdomain/mark/1.0/';
+  const id = (number: string) => 'https://id.rijksmuseum.nl/' + number;
+  const records = new Map<string, unknown>([
+    ['100', { id: id('100'), shows: [{ id: id('200'), type: 'VisualItem' }], produced_by: {
+      carried_out_by: [{ _label: 'The maker' }], timespan: { _label: '1905' },
+    } }],
+    ['200', { id: id('200'), digitally_shown_by: [{ id: id('300'), type: 'DigitalObject' }] }],
+    ['300', { id: id('300'), access_point: [{ id: 'https://iiif.micr.io/AbcDE/full/max/0/default.jpg' }] }],
+  ]);
+  const http = new PublicHttp([], 'fixture@example.org');
+  const sources = new OriginalSources(http);
+  let hasGrant = true;
+  t.mock.method(http, 'get', async () => ({ url: museum, contentType: 'text/html', bytes: Buffer.from(
+    '<main><h1>Hand-painted toy wagon</h1><p>A hand-painted toy wagon with removable wheels.</p>' +
+    '<h2>Acquisition and rights</h2>' + (hasGrant ? `<a href="${rights}">Public domain</a>` : '') +
+    '<h2>Persistent URL</h2><a href="' + id('100') + '">Item identifier</a></main>' +
+    `<footer><a href="${rights}">Website terms</a></footer>`,
+  ) }));
+  t.mock.method(http, 'json', async (url: URL) => {
+    assert.equal(url.hostname, 'data.rijksmuseum.nl');
+    assert.equal(url.searchParams.get('_profile'), 'la-framed');
+    return records.get(url.pathname.slice(1));
+  });
+  const [asset] = await sources.originals(museum, 'Hand-painted toy wagon');
+  assert.equal(asset.imageUrl, 'https://iiif.micr.io/AbcDE/full/!1600,1600/0/default.jpg');
+  assert.equal(asset.creator, 'The maker');
+  assert.equal(imageRights({ ...asset, relevance: 'exact', vision: true }, true).status, 'ready');
+  hasGrant = false;
+  const [withoutGrant] = await sources.originals(museum, 'Hand-painted toy wagon');
+  assert.equal(imageRights({ ...withoutGrant, relevance: 'exact', vision: true }, true).status, 'research');
+});
+
 test('a small authentic digital artifact preserves its source and preview eligibility without implying publication size or reuse', () => {
   const artifact = { ...idea, kind: 'object' as const, subject: 'Tela da Noite', title: 'An early mobile wallpaper passed between friends',
     aliases: ['Tela da Noite'], date: '2002', place: 'Brasil', context: [], visuals: { ...idea.visuals, note: 'A mobile wallpaper' } };

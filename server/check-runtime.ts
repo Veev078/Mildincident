@@ -257,6 +257,26 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
         }, result => result);
         const opened: Story[] = [];
         const galleries: Gallery[] = [];
+        let replay: Story | null = null;
+        if (!config.fixture) {
+          // Previously discovered by the live image-first commissioning route. Replay it to check the original-file fix.
+          const source = 'https://www.rijksmuseum.nl/en/collection/object/Design-for-a-Cake-Server--40714125105e6bf4e04b02c98071e380';
+          const story = await step('reopen_discovered_cake_server', async () => {
+            const idea = await call<Story>(brand + '/sourced-story', 'POST', {
+              ...checkedPresets[2], direction: '', title: 'A cake server drawn like a geometry problem',
+              subject: 'Design for a Cake Server', kind: 'artwork', date: '1913', place: 'Netherlands',
+              angle: 'Mathieu Lauweriks used a triangle, smaller circles and triangles to lay out a cake server in two life-size views.',
+              sourceTitle: 'Rijksmuseum item record', source, photoSource: source,
+              evidence: 'The museum describes how a triangle contained smaller circles and triangles that fixed the proportions of the object.',
+            });
+            return open(idea);
+          }, () => ({ opened: 1 }));
+          replay = story;
+          if (story) {
+            const gallery = await step('photos_discovered_cake_server_replay', () => search(story), summarizePhotos);
+            if (gallery) galleries.push(gallery);
+          }
+        }
         let openedCount = 0;
         let discoveredCount = 0;
         let batches = 0;
@@ -371,10 +391,10 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
             if (result.status === 'rejected') failures++;
           }
         }
-        if (!config.fixture && !galleries.some(gallery => gallery.story.id !== reproduction?.id && summarizePhotos(gallery).ready)) {
+        if (!config.fixture && !galleries.some(gallery => gallery.story.id !== reproduction?.id && gallery.story.id !== replay?.id && summarizePhotos(gallery).ready)) {
           const brief = checkedPresets[2];
           const ideas = await step('discover_from_open_collection', () => call<Story[]>(brand + '/discover', 'POST', {
-            ...brief, direction: 'Start from an open-access item record for a specific, surprising design solution that is visible in the original image. Find a concise cultural story around the design choice. Research public collection and creator records. Look for an explicit item-level reuse grant and cite the actual item.',
+            ...brief, direction: 'Start from an open-access item record for a specific, surprising design solution visible in the original image. Find a concise cultural story around the design choice. Look for an explicit item-level reuse grant and cite the actual item. Consider original creator collections, the Rijksmuseum, the Met or Art Institute of Chicago. Choose a different designer or type of object from previous stories.',
           }, photoTimeout), ideas => ({ ideas: ideas.map(({ idea }) => ({ title: idea.title, visual: idea.visuals.check,
             source: safeSource(idea.commission?.sketch?.hingeSources[0]), cover: safeSource(idea.visuals.coverSource) })) }));
           if (ideas?.length) {
@@ -388,8 +408,10 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
             }
           }
         }
-        const organic = galleries.filter(gallery => gallery.story.id !== reproduction?.id);
-        const candidate = organic.slice().sort((a, b) => summarizePhotos(b).ready - summarizePhotos(a).ready)[0]?.story ?? opened[0];
+        const organic = galleries.filter(gallery => gallery.story.id !== reproduction?.id && gallery.story.id !== replay?.id);
+        const priorDiscovery = galleries.find(gallery => gallery.story.id === replay?.id && summarizePhotos(gallery).ready);
+        const best = organic.slice().sort((a, b) => summarizePhotos(b).ready - summarizePhotos(a).ready)[0];
+        const candidate = (best && summarizePhotos(best).ready ? best : priorDiscovery || best)?.story ?? opened[0];
         let prepared: { previewBytes: number; captionEdited: boolean; draftReady: boolean } | null = null;
         if (candidate) {
           prepared = await step('prepare_post', async () => {
@@ -410,7 +432,7 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
               preparation: story.creative.preparation?.steps && Object.fromEntries(
                 Object.entries(story.creative.preparation.steps).map(([key, value]) => [key, value.status])),
               musicResult: story.creative.preparation?.steps.music.message,
-              headline: story.idea.title, caption: caption.slice(0, 520), captionBasis: story.creative.captionBasis,
+              headline: story.idea.title, caption: caption.slice(0, 520), captionBasis: story.creative.captionBasis, replay: story.id === replay?.id,
               captionEdited: Boolean(edit && reread?.story.caption === edit), previewBytes, selected: photos.length,
               track: story.creative.music.kind === 'track' ? story.creative.music.track.artist + ' — ' + story.creative.music.track.title : undefined,
               draftReady: Boolean(previewBytes && caption.trim() && Array.from(credits).length <= 2200 &&

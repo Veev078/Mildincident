@@ -368,6 +368,55 @@ const metMuseum: SourceAdapter = {
   },
 };
 
+const rijksItem = (url: URL) => url.hostname === 'www.rijksmuseum.nl' &&
+  /^\/(?:en|nl)\/(?:collection|collectie)\/object\/[^/]+--[a-f0-9]{32}\/?$/i.test(url.pathname);
+
+async function rijksOriginal($: ReturnType<typeof load>, source: string, http: PublicHttp): Promise<PhotoEvidence | null> {
+  const scope = $('main').first();
+  const title = limited(scope.find('h1').first().text() || $('h1').first().text(), 230);
+  const ids = [...new Set(scope.find('a[href^="https://id.rijksmuseum.nl/"]').toArray()
+    .map(node => $(node).attr('href')).filter(link => /^https:\/\/id\.rijksmuseum\.nl\/\d+$/.test(link || '')))];
+  if (!title || ids.length !== 1 || !ids[0]) return null;
+
+  let atRights = false;
+  const licenses = [...new Set(scope.find('h2, a[href]').toArray().flatMap(node => {
+    const element = $(node);
+    if (element.is('h2')) atRights = /^(acquisition and rights|verwerving en rechten|verwerving en auteursrecht)$/.test(normalized(element.text()));
+    if (!atRights || !element.is('a')) return [];
+    const license = clean(element.attr('href'), source);
+    return /^https:\/\/creativecommons\.org\//.test(license) ? [license] : [];
+  }))];
+  const linkedRecord = async (id: string) => {
+    const match = id.match(/^https:\/\/id\.rijksmuseum\.nl\/(\d+)$/);
+    if (!match) return {};
+    const data = object(await http.json(new URL('https://data.rijksmuseum.nl/' + match[1] + '?_profile=la-framed')));
+    return data.id === id ? data : {};
+  };
+  const objectRecord = await linkedRecord(ids[0]);
+  const views = array(objectRecord.shows).map(object).filter(item => item.type === 'VisualItem');
+  if (views.length !== 1) return null;
+  const visual = await linkedRecord(string(views[0].id));
+  const files = array(visual.digitally_shown_by).map(object).filter(item => item.type === 'DigitalObject');
+  if (files.length !== 1) return null;
+  const file = await linkedRecord(string(files[0].id));
+  const points = array(file.access_point).map(entry => string(object(entry).id));
+  const imageIds = [...new Set(points.flatMap(url => {
+    const match = url.match(/^https:\/\/iiif\.micr\.io\/([A-Za-z0-9]+)\/full\//);
+    return match ? [match[1]] : [];
+  }))];
+  if (imageIds.length !== 1) return null;
+
+  const production = object(objectRecord.produced_by);
+  const makers = array(production.carried_out_by).map(entry => string(object(entry)._label)).filter(Boolean).join(' and ');
+  const creator = limited(makers, 160) || 'Rijksmuseum';
+  const date = limited(object(production.timespan)._label, 100);
+  const license = licenses.length === 1 ? licenses[0] : '';
+  const flags = licenses.length > 1 ? ['The item lists conflicting licenses.'] : [];
+  return evidence(source, { imageUrl: 'https://iiif.micr.io/' + imageIds[0] + '/full/!1600,1600/0/default.jpg',
+    title, creator, date, description: factualExcerpt($.html(), title).slice(0, 1500) },
+  itemRights(source, license, license ? 'The item’s Copyright section documents reuse and the Linked Art record identifies its sole digital image.' : '', flags));
+}
+
 function imageObjects(node: unknown, remaining = 5): Json[] {
   if (remaining < 0) return [];
   if (Array.isArray(node)) return node.slice(0, 30).flatMap(value => imageObjects(value, remaining - 1));
@@ -670,6 +719,10 @@ export class OriginalSources {
       const flickr = flickrOriginal(html, source);
       if (flickr) return [flickr];
       const $ = load(html);
+      if (rijksItem(new URL(source))) {
+        const original = await rijksOriginal($, source, this.http).catch(() => null);
+        if (original) return [original];
+      }
       const item = parseBrasilianaItem(html, source, $);
       photos = [...(item ? [item] : []), ...parseOriginalPage(html, source, $)];
       manifestLinks = $('link[href], a[href], [data-iiif-manifest]').slice(0, 350).toArray().flatMap(node => {

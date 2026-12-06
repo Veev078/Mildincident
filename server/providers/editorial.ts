@@ -20,6 +20,7 @@ export const sourceAdapterHosts = [
   'collectionapi.metmuseum.org', 'images.metmuseum.org', 'brasilianafotografica.bn.gov.br',
   'flickr.com', 'www.flickr.com', 'live.staticflickr.com',
   'commons.wikimedia.org', 'upload.wikimedia.org',
+  'www.rijksmuseum.nl', 'data.rijksmuseum.nl', 'iiif.micr.io',
 ];
 const declinedPhoto = (evidence: PhotoEvidence): AssetWrite => ({
   evidence, width: 0, height: 0, bytes: null, checksum: null, perceptualHash: null,
