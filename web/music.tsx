@@ -6,6 +6,10 @@ import { trackSearch } from '../shared/production.ts';
 export type MusicEdit = { kind: 'open' | 'none' } | { kind: 'suggestion'; id: string; note: string }
   | { kind: 'manual'; artist: string; title: string; url?: string; note: string } | { kind: 'note'; note: string };
 
+function catalogueYear(track: MusicTrack) {
+  return track.year && (track.source === 'apple' ? 'Catalogue edition ' + track.year : track.year);
+}
+
 export function MusicPanel({ choice, tracks, enabled, fixture, locked, busy, suggest, save, verify }: {
   choice: MusicChoice; tracks: MusicTrack[]; enabled: boolean; fixture: boolean; locked: boolean; busy: boolean;
   suggest: (direction: string) => Promise<void>; save: (edit: MusicEdit) => Promise<void>; verify: () => Promise<void>;
@@ -30,7 +34,7 @@ export function MusicPanel({ choice, tracks, enabled, fixture, locked, busy, sug
     <div className="music-body">
       {choice.kind === 'track' && <div className="track-selected">
         <span className="track-mark"><AudioLines size={20} /></span>
-        <div><strong>{choice.track.title}</strong><p>{choice.track.artist}{choice.track.year ? ' · ' + choice.track.year : ''}</p>
+        <div><strong>{choice.track.title}</strong><p>{[choice.track.artist, catalogueYear(choice.track)].filter(Boolean).join(' · ')}</p>
           <span className="note">{choice.track.source === 'musicbrainz' ? 'MusicBrainz verified' : choice.track.source === 'apple' ? 'Apple Music catalogue verified' : choice.track.source === 'fixture' ? 'Fixture recording' : 'Editor entry'}</span>
           {choice.note && !notes && <p>{choice.note}</p>}
         </div>
@@ -41,7 +45,7 @@ export function MusicPanel({ choice, tracks, enabled, fixture, locked, busy, sug
         ? 'Choose a track for the mood, place, and pace of this story.'
         : 'Automatic suggestions need provider access. Add a track or continue without music.'}</p>}
       {!!tracks.length && <ul className="tracks">{tracks.map(track => <li key={track.id}>
-        <div><strong>{track.title}</strong><p>{[track.artist, track.year, track.mood].filter(Boolean).join(' · ')}</p>
+        <div><strong>{track.title}</strong><p>{[track.artist, catalogueYear(track), track.mood].filter(Boolean).join(' · ')}</p>
           <p>{track.rationale}</p>
           {track.url && <a href={track.url} target="_blank" rel="noreferrer">{track.source === 'fixture' ? 'Fixture record' : 'Recording record'} <ExternalLink size={12} /></a>}
         </div>

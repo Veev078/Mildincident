@@ -11,9 +11,23 @@ export const tasteDirections = z.object({
 });
 export type TasteDirections = z.infer<typeof tasteDirections>;
 export const emptyDirections: TasteDirections = { commissioning: '', writing: '', photography: '', music: '' };
-export type TasteRevision = { revision: number; active: boolean; directions: TasteDirections; references: string[]; savedAt: string };
+export const reportFindings = z.object({
+  observations: z.string().trim().min(1).max(520),
+  experiment: z.string().trim().min(1).max(420),
+  limitations: z.string().trim().min(1).max(420),
+});
+export const reportSummary = reportFindings.extend({
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/), name: z.string().trim().min(1).max(140),
+  pages: z.number().int().positive().max(120),
+}).strict();
+export type ReportSummary = z.infer<typeof reportSummary>;
+export type TasteRevision = { revision: number; active: boolean; directions: TasteDirections; references: string[]; reports?: ReportSummary[]; savedAt: string };
 export type TasteSignals = {
   likes: number; passes: number; prefer: string[]; avoid: string[]; references: number;
   craft: string[]; mechanisms: string[];
 };
-export type TasteContext = { directions: Array<{ scope: z.infer<typeof tasteScope>; guidance: TasteDirections }>; observed: TasteSignals };
+export type TasteContext = {
+  directions: Array<{ scope: z.infer<typeof tasteScope>; guidance: TasteDirections }>;
+  observed: TasteSignals;
+  foundation?: { version: string } & TasteDirections;
+};

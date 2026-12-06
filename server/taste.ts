@@ -3,6 +3,7 @@ import { emptyDirections, type Reaction, type TasteContext, type TasteRevision, 
 import type { Story } from '../shared/domain.ts';
 import type { ReferenceEntry } from '../shared/intake.ts';
 import { AppError } from './errors.ts';
+import foundation from '../config/creative-principles.json' with { type: 'json' };
 
 type Observation = { type: string; value: string; note?: string };
 const mechanisms: Array<[RegExp, string]> = [
@@ -41,10 +42,10 @@ export class TasteStore {
       .map(row => JSON.parse(String(row.value)) as TasteRevision);
   }
 
-  save(brand: string, scope: string, revision: number, edit: Pick<TasteRevision, 'active' | 'directions' | 'references'>) {
+  save(brand: string, scope: string, revision: number, edit: Pick<TasteRevision, 'active' | 'directions' | 'references' | 'reports'>) {
     const current = this.profile(brand, scope);
     if (revision !== current.revision) throw new AppError(409, 'taste_conflict', 'The profile changed. Reload it before saving.');
-    const next: TasteRevision = { ...edit, revision: revision + 1, savedAt: new Date().toISOString() };
+    const next: TasteRevision = { reports: current.reports, ...edit, revision: revision + 1, savedAt: new Date().toISOString() };
     const key = this.profileKey(brand, scope);
     this.write(key + '/' + next.revision, next);
     this.write(key, next);
@@ -68,8 +69,8 @@ export class TasteStore {
     }
     if (cover) this.write(prefix + 'photo', { type: 'photo', value: 'cover viewpoint: ' + cover.slice(0, 64) } satisfies Observation);
     if (explicitMusic && after.creative.music.kind === 'track') {
-      const { mood, year } = after.creative.music.track;
-      const decade = /^\d{4}$/.test(year) ? year.slice(0, 3) + '0s' : '';
+      const { mood, year, source } = after.creative.music.track;
+      const decade = source !== 'apple' && /^\d{4}$/.test(year) ? year.slice(0, 3) + '0s' : '';
       if (mood || decade) this.write(prefix + 'music', { type: 'music', value: 'selected soundtrack: ' + [mood.slice(0, 64), decade].filter(Boolean).join(', ') } satisfies Observation);
     }
   }
@@ -116,7 +117,7 @@ export class TasteStore {
       const version = this.profile(brand, key);
       return version.active ? [{ scope, guidance: version.directions }] : [];
     });
-    return { directions, observed: this.signals(brand, presetId, refs) };
+    return { foundation, directions, observed: this.signals(brand, presetId, refs) };
   }
 
   notes(brand: string, presetId: string | null) {
