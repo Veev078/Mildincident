@@ -1,7 +1,26 @@
+import { readFileSync } from 'node:fs';
 import { AppError } from './errors.ts';
 
 const MiB = 1024 * 1024;
-const memoryLimit = 320 * MiB;
+const rssCeiling = 320 * MiB;
+const imageHeadroom = 180 * MiB;
+
+export function cgroupMemory(name: 'max' | 'current' | 'peak') {
+  try {
+    const value = readFileSync('/sys/fs/cgroup/memory.' + name, 'utf8').trim();
+    return /^\d+$/.test(value) ? Number(value) : null;
+  } catch {
+    return null;
+  }
+}
+
+const cgroupLimit = cgroupMemory('max');
+export function hasImageHeadroom(rss: number, limit: number | null, used: number | null) {
+  // On small containers the kernel accounts for the whole service. Reserve enough
+  // for a full decode and orientation plus the compressed inputs and other work.
+  if (limit !== null && limit <= 1024 * MiB && used !== null) return used + imageHeadroom < limit;
+  return rss < rssCeiling;
+}
 
 type Waiting = { start: () => void; timer: ReturnType<typeof setTimeout> };
 
@@ -33,7 +52,8 @@ export class ImageBudget {
     return new Promise<T>((resolve, reject) => {
       const start = () => {
         clearTimeout(entry.timer);
-        if (process.memoryUsage.rss() >= memoryLimit) {
+        const used = cgroupLimit !== null && cgroupLimit <= 1024 * MiB ? cgroupMemory('current') : null;
+        if (!hasImageHeadroom(process.memoryUsage.rss(), cgroupLimit, used)) {
           reject(this.busy());
           return;
         }

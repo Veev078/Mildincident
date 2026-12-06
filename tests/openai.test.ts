@@ -261,12 +261,14 @@ test('new caption drafts use only pipeline credits and keep author-edited copy i
   const story: Story = { id: 'fixture', brandId: 'fixture', presetId: preset.id, preset, direction: '', status: 'approved',
     idea, caption: '', media: { frame: 'portrait', slides: [] }, creative: emptyCreative(), revision: 1, createdAt: '', updatedAt: '' };
   const body = 'O tecido passou por duas mãos.\n\nCrédito da imagem: um nome sugerido.';
+  let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed', output: [
-    { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ caption: body }) }] },
+    { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ caption: ++calls === 1 ? 'duas m\u0000e3os' : body }) }] },
   ] }));
   const live = new OpenAIEditorial('test-key', 'model', 'vision');
   assert.equal(await live.caption(story, preset, { mode: 'draft' }), 'O tecido passou por duas mãos.');
   assert.equal(await live.caption(story, preset, { mode: 'rewrite', current: body }), body);
+  assert.equal(calls, 3);
 });
 
 

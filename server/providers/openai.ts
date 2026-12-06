@@ -33,7 +33,8 @@ const Vision = z.object({
 });
 const ReferenceNotes = z.object({ observation: text(700) });
 const IntakeSources = z.object({ urls: z.array(httpsUrl).max(4) });
-const Caption = z.object({ caption: text(2000) });
+const Caption = z.object({ caption: text(2000).refine(value => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value),
+  'Use printable caption text.') });
 const Music = z.object({ tracks: z.array(z.object({
   artist: text(140), title: text(170), mood: text(110), rationale: text(280),
 })).max(7) });

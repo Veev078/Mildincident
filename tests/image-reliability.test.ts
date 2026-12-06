@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import sharp from 'sharp';
-import { ImageBudget } from '../server/image-budget.ts';
+import { hasImageHeadroom, ImageBudget } from '../server/image-budget.ts';
 import { inspectImage, thumbnail } from '../server/images.ts';
 import { presets } from '../server/config.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { PublicHttp } from '../server/providers/http.ts';
 
 const idea = fixtureIdeas(presets[0], '', [])[0];
+
+test('container accounting admits a safely sized workload and still reserves room before the limit', () => {
+  const MiB = 1024 * 1024;
+  assert.equal(hasImageHeadroom(320.1 * MiB, 512 * MiB, 290.2 * MiB), true);
+  assert.equal(hasImageHeadroom(304 * MiB, 512 * MiB, 332 * MiB), false);
+  assert.equal(hasImageHeadroom(181 * MiB, 256 * MiB, 100 * MiB), false);
+  assert.equal(hasImageHeadroom(321 * MiB, 512 * MiB, null), false);
+});
 
 test('image admission bounds active and queued work and releases capacity after errors', async () => {
   const budget = new ImageBudget(2, 1, 1_000);

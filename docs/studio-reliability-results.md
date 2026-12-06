@@ -31,3 +31,9 @@ Commit `6bd6abb` generated four reviewed ideas across Brazil (Portuguese), Forgo
 Render reported no restart or out-of-memory event during the check. The highest cgroup use during the concurrent photo stage was 273.5 MiB. The release was exercised through authenticated API routes because the Cloud workspace's proxy rejected a direct request to the hosted URL.
 
 The Brazil and Forgotten Pop Culture discovery runs returned one idea each. Art & Design returned two. The initial run also exposed a `422 intake_evidence` in quick source intake. The follow-up selects a numbered evidence passage from the actual source, keeps eligible editorial alternatives available across a widening pass, and inspects format-appropriate digital image candidates within the existing image budget.
+
+## Second live run on December 6
+
+Commit `08d71b4` completed three live discovery batches, four generated-story opens, scoped reference activation and the quick source draft that had failed in the first run. Brazil returned three ideas across design, performance and sport, using three distinct source origins and two eras. Forgotten Pop Culture and Art & Design each returned one reviewed idea.
+
+All four photo searches completed. Mobile Mania improved from one decoded file and no vision checks to seven decoded files, seven vision checks and five exact results before deduplication. The source did not establish suitable reuse or thumbnail permission. The narrow test package used a provisional caption, and MusicBrainz verification failed. The known-rights control was deferred after Node RSS hit 320.1 MiB while the container used 290.2 MiB. The kernel container peak for the run was 305.0 MiB and the Node RSS peak was 334.9 MiB. The revised image guard uses kernel container usage on the 512 MiB service and reserves 180 MiB for the next image operation and other app work, with an RSS fallback where the kernel measurement is unavailable.

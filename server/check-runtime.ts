@@ -1,7 +1,6 @@
 import { AsyncResource } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, request, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -11,7 +10,7 @@ import { preparationActive, type ResearchFeedback, type Story, type Workspace } 
 import type { ReferenceDraft, ReferenceEntry, SourceDraft } from '../shared/intake.ts';
 import { createApp } from './app.ts';
 import type { Configuration } from './config.ts';
-import { imageMetrics } from './image-budget.ts';
+import { cgroupMemory, imageMetrics } from './image-budget.ts';
 import { measureOpenAI } from './providers/openai.ts';
 import { prepareCaption } from './rights.ts';
 
@@ -38,19 +37,10 @@ class CheckError extends Error {
   }
 }
 
-function cgroupValue(name: string) {
-  try {
-    const text = readFileSync('/sys/fs/cgroup/memory.' + name, 'utf8').trim();
-    return /^\d+$/.test(text) ? Number(text) : null;
-  } catch {
-    return null;
-  }
-}
-
 type MemoryPoint = { rss: number; external: number; heap: number; arrayBuffers: number; cgroup: number | null };
 function memoryPoint(): MemoryPoint {
   const { rss, external, heapUsed, arrayBuffers } = process.memoryUsage();
-  return { rss, external, heap: heapUsed, arrayBuffers, cgroup: cgroupValue('current') };
+  return { rss, external, heap: heapUsed, arrayBuffers, cgroup: cgroupMemory('current') };
 }
 const memoryMiB = (value: number) => Math.round(value / MiB * 10) / 10;
 function memoryDisplay(point: MemoryPoint) {
@@ -65,7 +55,7 @@ function peak(a: MemoryPoint, b: MemoryPoint): MemoryPoint {
 
 function monitorMemory() {
   const baseline = memoryPoint();
-  const limit = cgroupValue('max');
+  const limit = cgroupMemory('max');
   let high = baseline;
   let stageHigh = baseline;
   const sample = () => {
@@ -87,7 +77,7 @@ function monitorMemory() {
     end() { return { end: memoryDisplay(sample()), peak: memoryDisplay(stageHigh) }; },
     report() {
       sample();
-      const cgroupPeak = cgroupValue('peak');
+      const cgroupPeak = cgroupMemory('peak');
       return { baseline: memoryDisplay(baseline), peak: memoryDisplay(high),
         kernelProcessPeakRssMiB: memoryMiB(process.resourceUsage().maxRSS * 1024),
         kernelCgroupPeakMiB: cgroupPeak === null ? null : memoryMiB(cgroupPeak),
