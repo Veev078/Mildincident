@@ -31,7 +31,7 @@ export function MusicPanel({ choice, tracks, enabled, fixture, locked, busy, sug
       {choice.kind === 'track' && <div className="track-selected">
         <span className="track-mark"><AudioLines size={20} /></span>
         <div><strong>{choice.track.title}</strong><p>{choice.track.artist}{choice.track.year ? ' · ' + choice.track.year : ''}</p>
-          <span className="note">{choice.track.source === 'musicbrainz' ? 'MusicBrainz verified' : choice.track.source === 'fixture' ? 'Fixture recording' : 'Editor entry'}</span>
+          <span className="note">{choice.track.source === 'musicbrainz' ? 'MusicBrainz verified' : choice.track.source === 'apple' ? 'Apple Music catalogue verified' : choice.track.source === 'fixture' ? 'Fixture recording' : 'Editor entry'}</span>
           {choice.note && !notes && <p>{choice.note}</p>}
         </div>
         {choice.track.url && <a className="button icon quiet" href={choice.track.url} target="_blank" rel="noreferrer" aria-label="Open selected track"><ExternalLink size={15} /></a>}

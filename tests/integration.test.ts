@@ -549,16 +549,75 @@ test('the selection-first migration upgrades untouched defaults and preserves ed
   const [story] = original.addIdeas('mildincident', oldBrazil, '', fixtureIdeas(oldBrazil, '', []).slice(0, 1));
   const saved = original.edit('mildincident', story.id, story.revision, { decision: 'approved' });
   original.edit('mildincident', saved.id, saved.revision, { caption: 'The editor’s saved caption.' });
-  original.db.exec('ALTER TABLE assets DROP COLUMN preview; PRAGMA user_version = 2');
+  original.db.exec('ALTER TABLE assets DROP COLUMN preview; ALTER TABLE stories DROP COLUMN trashed_at; PRAGMA user_version = 2');
   original.db.close();
 
   const reopened = new Store(path, false, brands);
   t.after(() => reopened.db.close());
-  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 4);
+  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 5);
   assert.deepEqual(reopened.preset('mildincident', 'brazil'), { ...presets.find(item => item.id === 'brazil'), revision: 2 });
   assert.deepEqual(reopened.preset('separate', 'brazil'), { ...oldBrazil, revision: 2 });
   assert.equal(reopened.preset('mildincident', 'art-design').visual, 'Use the independent photographer’s notes.');
   assert.deepEqual(reopened.preset('mildincident', custom.id), custom);
   assert.deepEqual(reopened.get('mildincident', story.id).preset, oldBrazil);
   assert.equal(reopened.get('mildincident', story.id).caption, 'The editor’s saved caption.');
+});
+
+test('explicit feedback and cumulative scoped guidance change provider context without a restart', async t => {
+  const editorial = new FixtureEditorial();
+  const provider = t.mock.method(editorial, 'discover', editorial.discover.bind(editorial));
+  const { checked, login, call, store } = await setup(t, true, editorial);
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'brazil', direction: '' });
+  const path = brand + '/stories/' + idea.id;
+  const workspace = await checked<Workspace>(path + '/decision', 'POST', { revision: idea.revision, decision: 'approved' });
+  assert.equal(provider.mock.calls[0].arguments[0].taste?.observed.likes, 0);
+  assert.equal(store.tasteContext('mildincident', 'brazil').observed.likes, 0);
+  await checked<Story>(path + '/feedback', 'PUT', { reaction: 'like', note: 'One unexpected detail in the first frame.' });
+  const changed = await checked<Workspace>(path, 'PATCH', { revision: workspace.story.revision, title: 'A short headline' });
+  assert.equal(changed.story.feedback?.reaction, 'like');
+  for (let i = 0; i < 6; i++) await checked(brand + '/creative-reference/entries', 'POST', {
+    source: 'Synthetic reference ' + i, observation: 'A small detail in the first frame', hypothesis: 'Start with a recognizable object ' + i,
+    experiment: 'Compare two first frames', audience: 'Culture readers', observedOn: null, basis: 'editor note',
+    metrics: '', confidence: 'low', active: true, presetId: null,
+  });
+  const query = '?scope=universal&presetId=brazil';
+  const profile = await checked<import('../shared/taste.ts').TasteRevision>(brand + '/taste/draft' + query, 'POST');
+  assert.equal(profile.references.length, 6);
+  assert.equal(store.tasteContext('mildincident', 'brazil').directions.length, 0);
+  const active = await checked<import('../shared/taste.ts').TasteRevision>(brand + '/taste' + query, 'PUT', { ...profile, active: true });
+  const context = store.tasteContext('mildincident', 'brazil');
+  assert.equal(active.revision, 1);
+  assert.equal(context.observed.likes, 1);
+  assert.equal(context.observed.references, 6);
+  assert.ok(context.observed.craft.includes('shorter headline'));
+  assert.equal(store.tasteContext('separate', 'brazil').observed.likes, 0);
+  assert.equal(store.tasteContext('separate', 'brazil').directions.length, 0);
+  await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'forgotten-pop-culture', direction: '' });
+  assert.equal(provider.mock.calls[1].arguments[0].taste?.directions[0].guidance.commissioning, active.directions.commissioning);
+  assert.equal(provider.mock.calls[1].arguments[0].taste?.observed.likes, 0);
+  assert.equal((await call(brand + '/taste' + query, 'PUT', { ...profile, active: false })).status, 409);
+  await checked<Story>(path + '/feedback', 'PUT', { reaction: 'pass', note: '' });
+  assert.equal(store.tasteContext('mildincident', 'brazil').observed.passes, 1);
+  assert.equal(store.tasteContext('mildincident', 'brazil').observed.likes, 0);
+});
+
+test('return and reversible trash preserve edits and duplicate protection', async t => {
+  const { checked, login, call, store } = await setup(t);
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + idea.id;
+  const selected = await checked<Workspace>(path + '/decision', 'POST', { revision: idea.revision, decision: 'approved' });
+  const edited = await checked<Workspace>(path, 'PATCH', { revision: selected.story.revision, caption: 'My edits stay with the story.' });
+  const candidate = await checked<Story>(path + '/lifecycle', 'POST', { revision: edited.story.revision, action: 'return' });
+  assert.equal(candidate.status, 'candidate');
+  assert.equal(candidate.caption, edited.story.caption);
+  const trashed = await checked<Story>(path + '/lifecycle', 'POST', { revision: candidate.revision, action: 'trash' });
+  assert.ok(trashed.trashedAt);
+  assert.equal((await call(path + '/decision', 'POST', { revision: trashed.revision, decision: 'approved' })).status, 409);
+  assert.deepEqual(store.addIdeas('mildincident', trashed.preset, '', [trashed.idea]), []);
+  const restored = await checked<Story>(path + '/lifecycle', 'POST', { revision: trashed.revision, action: 'restore' });
+  assert.equal(restored.trashedAt, undefined);
+  assert.equal(restored.caption, edited.story.caption);
+  assert.equal((await call('/brands/separate/stories/' + idea.id + '/lifecycle', 'POST', { revision: restored.revision, action: 'trash' })).status, 404);
 });

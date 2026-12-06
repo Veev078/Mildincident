@@ -13,6 +13,10 @@ const recording = z.object({
   'artist-credit': z.array(z.object({ name: z.string(), joinphrase: z.string().optional(), artist: z.object({ name: z.string() }).optional() })).min(1),
 });
 const catalogue = z.object({ recordings: z.array(z.unknown()).max(12) });
+const appleSong = z.object({
+  trackId: z.number().int().positive(), kind: z.literal('song'), artistName: z.string(),
+  trackName: z.string(), trackViewUrl: z.string().url(), releaseDate: z.string().optional(),
+});
 const escapeTerms = (value: string) => value.replace(/["\\]/g, '\\$&');
 const identity = (artist: string, title: string) => normalized(artist) + '|' + normalized(title);
 
@@ -20,9 +24,10 @@ export class MusicBrainz {
   private readonly http: Pick<PublicHttp, 'json'>;
   private tail: Promise<void> = Promise.resolve();
   private next = 0;
+  private retryPrimaryAfter = 0;
   constructor(http: Pick<PublicHttp, 'json'>) { this.http = http; }
 
-  async find(lead: TrackLead): Promise<MusicTrack | null> {
+  private async primary(lead: TrackLead): Promise<MusicTrack | null> {
     const url = new URL('https://musicbrainz.org/ws/2/recording');
     url.search = new URLSearchParams({
       query: 'recording:"' + escapeTerms(lead.title) + '" AND artist:"' + escapeTerms(lead.artist) + '"',
@@ -52,7 +57,34 @@ export class MusicBrainz {
     return null;
   }
 
-  async shortlist(leads: TrackLead[]) {
+  async find(lead: TrackLead, market = 'US'): Promise<MusicTrack | null> {
+    if (Date.now() >= this.retryPrimaryAfter) {
+      try {
+        const track = await this.primary(lead);
+        if (track) return track;
+      } catch {
+        this.retryPrimaryAfter = Date.now() + 60_000;
+      }
+    }
+    const url = new URL('https://itunes.apple.com/search');
+    url.search = new URLSearchParams({ term: lead.artist + ' ' + lead.title, country: market, media: 'music', entity: 'song', limit: '8' }).toString();
+    const rows = z.object({ results: z.array(z.unknown()).max(12) }).parse(
+      await measured('apple_catalogue', 'verify_recording', () => this.http.json(url)),
+    ).results;
+    for (const row of rows) {
+      const parsed = appleSong.safeParse(row);
+      if (!parsed.success) continue;
+      const track = parsed.data;
+      if (identity(track.artistName, track.trackName) !== identity(lead.artist, lead.title)) continue;
+      const link = new URL(track.trackViewUrl);
+      if (link.protocol !== 'https:' || !['music.apple.com', 'itunes.apple.com'].includes(link.hostname) || link.username || link.password || link.port) continue;
+      return { id: 'apple-' + track.trackId, artist: track.artistName, title: track.trackName,
+        year: track.releaseDate?.match(/^\d{4}/)?.[0] || '', mood: lead.mood, rationale: lead.rationale, url: link.href, source: 'apple' };
+    }
+    return null;
+  }
+
+  async shortlist(leads: TrackLead[], market?: string) {
     const tracks: MusicTrack[] = [];
     const seen = new Set<string>();
     let failures = 0;
@@ -61,7 +93,7 @@ export class MusicBrainz {
       if (seen.has(key)) continue;
       seen.add(key);
       try {
-        const track = await this.find(lead);
+        const track = await this.find(lead, market);
         if (track) tracks.push(track);
       } catch {
         failures++;
@@ -69,7 +101,7 @@ export class MusicBrainz {
       }
       if (tracks.length === 5) break;
     }
-    if (!tracks.length && failures) throw new AppError(502, 'music_catalogue', 'MusicBrainz could not verify these recordings. Check catalogue access or add a track manually.');
+    if (!tracks.length && failures) throw new AppError(502, 'music_catalogue', 'The recording catalogues could not verify these tracks. Try again or add a track manually.');
     if (!tracks.length) throw new AppError(422, 'music_no_matches', 'No exact catalogue matches. Try a more specific scene, era or artist, or enter a track.');
     return tracks;
   }

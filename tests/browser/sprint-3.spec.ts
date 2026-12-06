@@ -56,6 +56,7 @@ test('compact Discover retains a custom Portuguese brief and prepares a photo-aw
   await expect(page.getByText('Reference saved.', { exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: 'Studio', exact: true }).click();
+  await page.getByRole('region', { name: 'Posts in production' }).getByRole('link', { name: /Open .* in Studio/ }).first().click();
   await page.getByRole('button', { name: 'Prepare post', exact: true }).click();
   await expect(page.getByLabel('Instagram caption')).toHaveValue(/A luz muda a geometria/, { timeout: 20_000 });
   await expect(page.locator('.film-slide')).toHaveCount(2);

@@ -3,6 +3,7 @@ import type { Preset } from '../shared/domain.ts';
 import type { ReferenceDraft, ReferenceEntry } from '../shared/intake.ts';
 import { api, message } from './api.ts';
 import { IntakeMaterial, requestDraft } from './intake-material.tsx';
+import { TasteEditor } from './taste.tsx';
 
 export function CreativeReferenceForm({ endpoint, preset, screenshotEnabled }: {
   endpoint: string; preset: Preset; screenshotEnabled: boolean;
@@ -84,9 +85,9 @@ export function CreativeReferenceForm({ endpoint, preset, screenshotEnabled }: {
     </form>}
     {error && <p className="error" role="alert">{error} <button className="button quiet" type="button" onClick={load}>Reload references</button></p>}
     {notice && <p className="reference-note" role="status">{notice}</p>}
+    <TasteEditor endpoint={endpoint.replace(/\/creative-reference$/, '/taste')} preset={preset} />
     {applicable?.length ? <details className="sources">
       <summary>Saved for this preset and brand ({applicable.length})</summary>
-      {applied >= 4 && <p className="reference-note">A brief uses up to four recent active references, starting with this preset.</p>}
       {applicable.map(entry => <details className="sources" key={entry.id}>
         <summary>{entry.source} · {entry.presetId ? preset.name : 'Entire brand'} · {entry.active ? 'Applied' : 'Saved'}</summary>
         <p>{entry.observation}</p><p className="reference-note">{entry.hypothesis}</p><p className="reference-note">{entry.experiment}</p>

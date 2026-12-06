@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { presets } from '../server/config.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { PublicHttp } from '../server/providers/http.ts';
-import { identify, OriginalSources, orderPhotoCandidates, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
+import { flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../server/rights.ts';
 
 const [idea] = fixtureIdeas(presets[0], '', []);
@@ -124,4 +124,48 @@ test('research rankings keep exact documented frames first and vary equally stro
   assert.deepEqual(orderPhotoCandidates(entries).map(({ photo }) => photo.title), [
     'exact documented license', 'first archive frame', 'photographer portfolio frame', 'second archive frame',
   ]);
+});
+
+test('a contextual scene needs matching place, activity, vision and item rights', () => {
+  const story = { ...idea, subject: 'Futebol de várzea', title: 'A day around the football pitch',
+    kind: 'place' as const, place: 'São Paulo, Brasil', aliases: [] };
+  const frame = { ...fixturePhoto(story, 0), title: 'Jogo de futebol no campo A', description: 'Partida de futebol amador em São Paulo',
+    relevance: 'contextual' as const };
+  assert.match(visualSearchPlan(story, true).query, /várzea.*São Paulo/);
+  assert.equal(sceneContext(story, frame), 'São Paulo');
+  assert.equal(sceneContext(story, { ...frame, description: 'Partida em Lisboa' }), undefined);
+  assert.equal(sceneContext(story, { ...frame, description: frame.description + ' · reunião administrativa' }), undefined);
+  assert.equal(sceneContext({ ...story, kind: 'event' }, frame), undefined);
+  assert.equal(imageRights({ ...frame, verifiedContext: 'São Paulo', vision: false }, true).status, 'research');
+  const ready = imageRights({ ...frame, verifiedContext: 'São Paulo', vision: true }, true);
+  assert.equal(ready.status, 'ready');
+  assert.match(ready.credit, /Context · São Paulo/);
+});
+
+test('Flickr item reuse binds the visible licence to the original numbered file', () => {
+  const source = 'https://www.flickr.com/photos/photographer/12345/';
+  const markup = '<meta property="og:title" content="Jogo em São Paulo"><meta name="author" content="Original photographer">' +
+    '<meta property="og:image" content="https://live.staticflickr.com/11/12345_abcd_b.jpg"><a rel="license" href="https://creativecommons.org/licenses/by/2.0/">CC BY</a>';
+  const frame = flickrOriginal(markup, source)!;
+  assert.equal(frame.creator, 'Original photographer');
+  assert.equal(imageRights({ ...frame, relevance: 'exact', vision: true }, true).status, 'ready');
+  assert.equal(flickrOriginal(markup.replace('12345_abcd', '7890_abcd'), source), null);
+});
+
+test('a secondary Commons record uses server-returned file identity, dimensions and license', async () => {
+  const instance = new OriginalSources({
+    async json(url: URL) {
+      assert.equal(url.hostname, 'commons.wikimedia.org');
+      assert.equal(url.searchParams.get('titles'), 'File:Named cultural object.jpg');
+      assert.equal(url.searchParams.get('iiurlwidth'), '1600');
+      const field = (value: string) => ({ value });
+      return { query: { pages: [{ title: 'File:Named cultural object.jpg', imageinfo: [{
+        thumburl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ac/Named_cultural_object.jpg/1600px-Named_cultural_object.jpg',
+        extmetadata: { ObjectName: field('Named cultural object'), Artist: field('Original maker'), LicenseUrl: field(deed) },
+      }] }] } };
+    },
+  } as PublicHttp);
+  const [asset] = await instance.originals('https://commons.wikimedia.org/wiki/File:Named_cultural_object.jpg', 'Named cultural object');
+  assert.equal(asset.creator, 'Original maker');
+  assert.equal(imageRights({ ...asset, relevance: 'exact' }, true).status, 'ready');
 });

@@ -397,3 +397,16 @@ button:disabled:not(.quiet) { opacity: .55; }
   .production-status > div { padding: 7px; }
   .production-status span { font-size: .67rem; }
 }
+
+.archive-tabs { margin: 10px 0; }
+.archive-action { justify-content: flex-end; }
+.archive-confirm { grid-column: 2 / -1; padding: 8px 0 4px; }
+.archive-confirm p { margin: 0 0 8px; }
+.creative-feedback { margin-top: 8px; }
+.creative-feedback [aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+.creative-feedback .sources { margin-top: 4px; }
+.taste-profile { margin-top: 12px; }
+.taste-profile > label { margin-top: 10px; }
+@media (max-width: 620px) {
+  .archive-action { justify-content: flex-start; }
+}

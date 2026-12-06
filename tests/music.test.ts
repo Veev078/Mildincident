@@ -46,3 +46,21 @@ test('Met adapter uses the primary image and exact item rights with no domain-wi
   const [restricted] = await sources.originals(url, 'Pierrot Running');
   assert.equal(imageRights({ ...restricted, relevance: 'exact' }, true).status, 'research');
 });
+
+test('catalogue outage falls back to an independently matched Apple recording', async () => {
+  let primary = 0;
+  const provider = new MusicBrainz({
+    async json(url) {
+      if (url.hostname === 'musicbrainz.org') { primary++; throw new Error('catalogue unavailable'); }
+      assert.equal(url.hostname, 'itunes.apple.com');
+      assert.equal(url.searchParams.get('country'), 'BR');
+      const record = { trackId: 25, kind: 'song', artistName: 'Nara Leão', trackName: 'Diz Que Fui por Aí',
+        trackViewUrl: 'https://music.apple.com/br/album/record/20?i=25', releaseDate: '1964-01-01' };
+      return { results: [{ ...record, trackId: 24, trackName: 'Diz Que Fui por Aí (Live)' }, record] };
+    },
+  });
+  const lead = { artist: 'Nara Leão', title: 'Diz Que Fui por Aí', mood: 'Gentle syncopation', rationale: 'Space for the opening line.' };
+  assert.equal((await provider.find(lead, 'BR'))?.id, 'apple-25');
+  assert.equal((await provider.find(lead, 'BR'))?.source, 'apple');
+  assert.equal(primary, 1);
+});

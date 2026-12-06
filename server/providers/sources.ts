@@ -28,6 +28,40 @@ const contains = (hay: string, needle: string) => needle.length > 2 && (' ' + ha
 const rasterFile = /\.(?:jpeg|jpg|png|webp|gif)$/i;
 const digitalArtifact = (value: string) => /\b(screenshots?|screen captures?|capturas? de tela|capturas? de pantalla|captures? d ecran|pixel sprites?|game sprites?|mobile (?:phone )?wallpapers?|(?:cell ?phone|handset|desktop|phone) backgrounds?|phone wallpapers?|(?:papeis|papel) de parede (?:de|para) celular|fondos? de pantalla|fonds? d ecran)\b/.test(normalized(value));
 export const concernsDigitalArtifact = (idea: Idea) => digitalArtifact([idea.title, idea.subject, ...idea.aliases, ...idea.context, idea.visuals.note].join(' '));
+const hobbyScenes = [
+  { topic: /\b(varzea|amateur football|community soccer|futebol amador)\b/, subject: /\b(futebol|football|soccer)\b/, view: /\b(campo|partida|jogo|field|pitch|match)\b/, pt: 'futebol de várzea campo jogo', en: 'amateur football pitch match' },
+  { topic: /\b(skateboard|skateboarding|pista de skate|cena do skate)\b/, subject: /\b(skate|skateboard|skateboarding)\b/, view: /\b(pista|manobra|park|ramp|rampa)\b/, pt: 'skate pista manobra', en: 'skateboarding park ramp' },
+  { topic: /\b(baile funk|pancadao|funk parties|paredoes de som)\b/, subject: /\b(funk|pancadao)\b/, view: /\b(baile|paredao|paredoes|sound system|speakers)\b/, pt: 'baile funk paredão caixas som', en: 'funk party sound system speakers' },
+  { topic: /\b(sarau|slam poetry|poetry slam|slam de poesia)\b/, subject: /\b(sarau|slam|poetry|poesia)\b/, view: /\b(microfone|palco|publico|microphone|stage|audience)\b/, pt: 'slam poesia público palco', en: 'poetry slam microphone audience' },
+];
+const sceneWords = (idea: Idea) => normalized([idea.subject, idea.title, idea.commission?.sketch?.familiarEntry].filter(Boolean).join(' '));
+const namedSceneExclusions = /\b(museum exhibition|exhibition panel|administrative meeting|committee meeting|chapel|exposicao de museu|reuniao administrativa|capela)\b/;
+const scene = (idea: Idea) => hobbyScenes.find(entry => entry.topic.test(sceneWords(idea)));
+
+export function visualSearchPlan(idea: Idea, local: boolean) {
+  const place = idea.place.split(/[,/]/)[0]?.trim();
+  const activity = scene(idea);
+  const shot = idea.commission?.cover || idea.visuals.note;
+  const query = activity ? [local ? activity.pt : activity.en, place].filter(Boolean).join(' ')
+    : [idea.aliases[0] || idea.subject, place].filter(Boolean).join(' ');
+  return {
+    query,
+    shots: [shot, concernsDigitalArtifact(idea) ? 'Original file or a documented period display' :
+      activity ? 'A wider frame of the activity and its setting' : 'A second view that shows the documented detail in use'],
+  };
+}
+
+export function sceneContext(idea: Idea, photo: PhotoEvidence) {
+  if (idea.kind !== 'place' && (idea.kind === 'event' || idea.commission?.sketch?.grain !== 'ritual')) return;
+  if (idea.commission?.items.length || photo.pageContextOnly) return;
+  const activity = scene(idea);
+  const place = idea.place.split(/[,/]/)[0]?.trim();
+  if (!activity || !place || place.length < 4) return;
+  const wording = normalized(photo.title + ' ' + photo.description);
+  if (!contains(wording, normalized(place)) || !activity.subject.test(wording) || !activity.view.test(wording) ||
+    namedSceneExclusions.test(wording) || /\b(stock photo|recreation|reenactment|ai generated)\b/.test(wording)) return;
+  return place;
+}
 
 const months = [
   'jan january janeiro enero janvier', 'feb february fevereiro febrero fevrier', 'mar march marco marzo mars',
@@ -101,6 +135,10 @@ export function identify(idea: Idea, photo: PhotoEvidence) {
   const best = matched[0];
   if (matched[1]?.relevance === 'exact' && best.relevance === 'exact') {
     return { subject: best.subject, relevance: 'contextual' as const, matchNote: 'The page describes multiple items without identifying which one this image shows.' };
+  }
+  if (best.relevance === 'uncertain' && !photo.pageContextOnly &&
+      scene(idea) && namedSceneExclusions.test(normalized(photo.title + ' ' + photo.description))) {
+    return { subject: best.subject, relevance: 'rejected' as const, matchNote: 'The source describes a different scene.' };
   }
   return best;
 }
@@ -185,6 +223,58 @@ function evidence(source: string, fields: Pick<PhotoEvidence, 'imageUrl' | 'titl
 
 function itemRights(url: string, license: string, statement: string, flags: string[] = [], kind: RightsEvidence['kind'] = 'item-record'): RightsEvidence {
   return { kind, url, license, statement, flags, checkedAt: new Date().toISOString() };
+}
+
+const commonsFile = (url: URL) => url.hostname === 'commons.wikimedia.org' && /^\/wiki\/File:[^/]+\.(?:jpe?g|png|webp)$/i.test(url.pathname);
+
+async function commonsOriginal(url: URL, http: PublicHttp): Promise<PhotoEvidence | null> {
+  const title = decodeURIComponent(url.pathname.slice('/wiki/'.length)).replace(/_/g, ' ');
+  const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
+  endpoint.search = new URLSearchParams({ action: 'query', titles: title, prop: 'imageinfo', iiprop: 'url|size|extmetadata',
+    iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
+  const response = object(await http.json(endpoint));
+  const record = object(array(object(response.query).pages)[0]);
+  if (normalized(string(record.title)) !== normalized(title)) return null;
+  const file = object(array(record.imageinfo)[0]);
+  const imageUrl = clean(file.thumburl || file.url, url.href);
+  if (!imageUrl || new URL(imageUrl).hostname !== 'upload.wikimedia.org') return null;
+  const metadata = object(file.extmetadata);
+  const field = (name: string, length = 1000) => limited(object(metadata[name]).value, length);
+  const license = field('LicenseUrl', 280);
+  const restriction = field('Restrictions');
+  const attribution = field('Attribution', 180);
+  const flags = restriction && !/^(?:none|no restrictions)$/i.test(restriction) ? ['The file has additional restrictions.'] :
+    restrictions(field('Permission'));
+  return evidence(url.href, { imageUrl, creator: attribution || field('Artist', 180),
+    title: field('ObjectName', 230) || title.slice(5, -4), date: field('DateTimeOriginal', 100),
+    description: [field('ImageDescription'), field('Credit')].filter(Boolean).join(' · ').slice(0, 1500) },
+  itemRights(url.href, license, license ? 'License recorded for this file by the source repository.' : '', flags));
+}
+
+const stripLayout = (html: string) => html.replace(
+  /<script\b(?![^>]*\bapplication\/ld\+json\b)[^>]*>[\s\S]*?<\/script\s*>|<(style|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '',
+);
+
+export function flickrOriginal(html: string, source: string): PhotoEvidence | null {
+  const url = new URL(source);
+  const id = url.pathname.match(/^\/photos\/[^/]+\/(\d+)\/?$/)?.[1];
+  if (!id || !['www.flickr.com', 'flickr.com'].includes(url.hostname)) return null;
+  const $ = load(stripLayout(html));
+  const meta = (key: string) => $('meta[property="' + key + '"],meta[name="' + key + '"]').first().attr('content');
+  const image = clean(meta('og:image:secure_url') || meta('og:image'), source);
+  if (!image || !/^https:\/\/(?:live|farm\d+)\.staticflickr\.com$/.test(new URL(image).origin) ||
+      !new URL(image).pathname.split('/').at(-1)?.startsWith(id + '_')) return null;
+  const title = limited(meta('og:title'), 230);
+  if (!title) return null;
+  const creator = limited(meta('author') || $('.owner-name').first().text() || $('[itemprop=creator]').first().text(), 180);
+  const description = limited($('.description').first().text() || meta('og:description'), 1200);
+  const licenses = [...new Set($('[rel~=license],.photo-license-url,.cc-license').slice(0, 20).toArray()
+    .map(node => clean($(node).attr('href'), source)).filter(link => /^https:\/\/creativecommons\.org\//i.test(link)))];
+  const license = licenses.length === 1 ? licenses[0] : '';
+  const flags = licenses.length > 1 ? ['The photo page lists conflicting licenses.'] : [];
+  return evidence(source, { imageUrl: image, title, creator, description,
+    date: limited($('time[datetime]').first().attr('datetime') || meta('datePublished'), 100) },
+  license || flags.length ? itemRights(source, license, 'License shown on the originating Flickr photograph page.', flags, 'image-object') : undefined);
 }
 
 function restrictions(record: string) {
@@ -497,21 +587,29 @@ export class OriginalSources {
   async support(url: string, phrase: string) {
     const reply = await this.http.get(url, 1_400_000, 'text/html,application/xhtml+xml');
     if (!/text\/html|application\/xhtml\+xml/i.test(reply.contentType)) return null;
-    return factualExcerpt(reply.bytes.toString('utf8'), phrase) || null;
+    return factualExcerpt(stripLayout(reply.bytes.toString('utf8')), phrase) || null;
   }
 
   async searchIndex(query: string, subject: string, creator?: string) {
     const url = new URL('https://api.openverse.org/v1/images/');
     const exact: Record<string, string> = creator ? { title: query.slice(0, 200), creator: creator.slice(0, 200) } : { q: query.slice(0, 200) };
     url.search = new URLSearchParams({ ...exact, license: 'cc0,pdm,by', page_size: '5', filter_dead: 'true' }).toString();
-    return measured('openverse', 'original_leads', async () => Openverse.parse(await this.http.json(url)).results
-      .flatMap(result => {
+    return measured('openverse', 'original_leads', async () => {
+      const secondary: string[] = [];
+      const sources = Openverse.parse(await this.http.json(url)).results.flatMap(result => {
         const normalizedUrl = clean(result.foreign_landing_url, url.href);
+        if (normalizedUrl && commonsFile(new URL(normalizedUrl)) && contains(normalized(decodeURIComponent(new URL(normalizedUrl).pathname)), normalized(subject))) {
+          secondary.push(normalizedUrl);
+          return [];
+        }
         return normalizedUrl && originalHost(normalizedUrl, subject) ? [normalizedUrl] : [];
-      }));
+      });
+      return [...sources, ...secondary.slice(0, 1)];
+    });
   }
 
   async searchArchive(idea: Idea, preset?: Preset) {
+    if (scene(idea) || (idea.commission?.sketch?.era === 'contemporary' && !['object', 'artwork'].includes(idea.kind))) return [];
     if (preset?.researchLanguages.includes('pt-BR') && /brasil|brazil/i.test(idea.place + ' ' + preset.geography)) {
       const url = new URL('https://' + brasilianaHost + '/brasiliana/discover');
       url.search = new URLSearchParams({ query: '"' + (idea.aliases[0] || idea.subject).replace(/"/g, '') + '"', rpp: '8' }).toString();
@@ -546,6 +644,10 @@ export class OriginalSources {
 
   async originals(url: string, subject: string): Promise<PhotoEvidence[]> {
     const parsed = publicUrl(url);
+    if (commonsFile(parsed)) {
+      const photo = await commonsOriginal(parsed, this.http);
+      return photo ? [photo] : [];
+    }
     if (!originalHost(parsed.href, subject)) return [];
     const adapter = archiveAdapters.find(item => item.matches(parsed));
     if (adapter) {
@@ -560,7 +662,9 @@ export class OriginalSources {
       const type = result.contentType.toLowerCase();
       if (type.includes('json')) return parseManifest(JSON.parse(result.bytes.toString('utf8')), source);
       if (!/text\/html|application\/xhtml\+xml/.test(type)) return [];
-      const html = result.bytes.toString('utf8');
+      const html = stripLayout(result.bytes.toString('utf8'));
+      const flickr = flickrOriginal(html, source);
+      if (flickr) return [flickr];
       const $ = load(html);
       const item = parseBrasilianaItem(html, source, $);
       photos = [...(item ? [item] : []), ...parseOriginalPage(html, source, $)];

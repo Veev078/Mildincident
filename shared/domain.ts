@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Reaction, TasteContext } from './taste.ts';
 
 export const text = (max: number) => z.string().trim().min(1).max(max);
 export const httpsUrl = z.string().max(1800).url().refine(value => {
@@ -100,6 +101,7 @@ export type DiscoveryRequest = {
   preset: Preset; direction: string; previous: string[]; format?: StoryFormat; guidance?: CreativeGuidance;
   referenceGuidance?: CreativeGuidance[];
   history?: DiscoveryHistory[];
+  taste?: TasteContext;
 };
 export type DiscoveryHistory = {
   subject: string; title?: string; aliases?: string[]; family?: string; source?: string; declined?: boolean;
@@ -133,10 +135,11 @@ export type CaptionOptions = {
   selection?: string; direction?: string; length?: typeof captionLengths[number]; guidance?: CreativeGuidance; mode?: 'draft' | 'rewrite' | 'hook';
   referenceGuidance?: CreativeGuidance[];
   current?: string; photos?: Asset[];
+  taste?: TasteContext;
 };
 export type MusicTrack = {
   id: string; artist: string; title: string; year: string; mood: string; rationale: string;
-  url: string | null; source: 'musicbrainz' | 'editor' | 'fixture';
+  url: string | null; source: 'musicbrainz' | 'apple' | 'editor' | 'fixture';
 };
 export type MusicChoice = { kind: 'open' | 'none' } | { kind: 'track'; track: MusicTrack; note: string };
 export type StepName = 'photos' | 'caption' | 'music';
@@ -176,6 +179,7 @@ export type PhotoEvidence = {
   matchNote: string;
   itemSubject?: string;
   pageContextOnly?: boolean;
+  verifiedContext?: string;
   medium?: 'digital-artifact';
   fileState?: 'unavailable' | 'unverified' | 'small' | 'verified';
   previewAllowed?: boolean;
@@ -213,6 +217,9 @@ export type Story = {
   revision: number;
   createdAt: string;
   updatedAt: string;
+  trashedAt?: string;
+  feedback?: Reaction;
+  handoffState?: ReceiptState;
 };
 export type ReceiptState = 'preparing' | 'sending' | 'unknown' | 'rejected' | 'verified';
 export type Receipt = {
@@ -244,6 +251,7 @@ export type ResearchFeedback = {
   examined: number;
   duplicates: number;
   unavailable: string[];
+  shots?: string[];
   stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
     visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number };
 };

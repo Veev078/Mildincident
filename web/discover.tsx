@@ -5,6 +5,7 @@ import { api, brandPath, message, RequestError } from './api.ts';
 import { CreativeReferenceForm } from './reference.tsx';
 import { PresetEditor } from './presets.tsx';
 import { SourceIntakeForm } from './source-intake.tsx';
+import { Feedback } from './feedback.tsx';
 import { StoryThumbnail, storyPitch } from './story-preview.tsx';
 
 type Brief = { language?: Preset['language']; direction?: string; format?: StoryFormat };
@@ -264,5 +265,6 @@ function IdeaCard({ story, brandPath, onEdit, onOpen }: {
         title={story.creative.savedForLater ? 'Remove saved idea' : 'Save for later'} onClick={toggleSaved}><Bookmark size={16} fill={story.creative.savedForLater ? 'currentColor' : 'none'} /></button>
       <button className="button icon quiet" disabled={Boolean(busy || edit || checkSaved)} aria-label={'Skip ' + story.idea.title} title="Skip idea" onClick={() => setSkip(!skip)}><X size={17} /></button>
     </div>
+    <Feedback story={story} onSaved={onEdit} />
   </article>;
 }

@@ -1,0 +1,9 @@
+# Living editorial taste and production
+
+The private Creative profile sits inside Creative reference. It has Universal taste, Brand voice and preset layers. The editor can review a distilled draft, change any of the four fields, apply or pause it, and review a previous revision. A pass cites the active references it has processed. Later passes use the prior compact profile and the next group of active references. The model receives editorial patterns, with headline and caption length changes, chosen cover viewpoints and music texture represented as observations. Story reactions are reversible. Opening a story records workflow state.
+
+Studio opens to a production queue. Returning a post to Discover preserves its assets and saved edits. A tab can recover unsaved caption and carousel changes. Archive Trash is reversible and retains receipt and duplicate-protection records. Existing verified previews supply the tiles.
+
+Photo discovery assembles a shot list from the brief and searches it separately from factual sources. It requires original-page corroboration and file inspection. A contextual asset can qualify for a broad practice when the place and activity are corroborated and image reuse is documented. The credit identifies the context. Specific works and named events still require exact correspondence. An independent recording check can use the Apple catalogue if MusicBrainz does not return an exact record. The workspace links to the recording without retrieving audio.
+
+The existing image concurrency, decode and cgroup safeguards stay in use. The app limits native allocator arenas at startup to reduce retained memory on the existing Linux instance, and removes layout-heavy markup before parsing source text. The one-time live verification runs in the existing Render process with scratch editorial data. It checks the real Buffer binding read-only if one is configured and disables draft delivery in the scratch app.

@@ -1,8 +1,9 @@
 import type { Asset, Idea, Media, MusicChoice } from './domain.ts';
 
 export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?: Idea): Media {
-  const eligible = assets.filter(asset => asset.eligibility.status === 'ready' && asset.relevance === 'exact' && asset.hasImage);
-  const ranked = eligible.sort((a, b) => b.visualScore - a.visualScore);
+  const eligible = assets.filter(asset => asset.eligibility.status === 'ready' && asset.hasImage &&
+    (asset.relevance === 'exact' || Boolean(asset.verifiedContext) && !idea?.commission?.items.length));
+  const ranked = eligible.sort((a, b) => Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore);
   if (!ranked.length) return { frame, slides: [] };
   const viewpoints = idea?.commission?.format === 'visual-mystery' || idea?.commission?.format === 'hidden-detail'
     ? ['detail', 'document'] : idea?.kind === 'place' ? ['establishing view'] : ['portrait', 'establishing view'];

@@ -8,10 +8,13 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { preparationActive, type ResearchFeedback, type Story, type Workspace } from '../shared/domain.ts';
 import type { ReferenceDraft, ReferenceEntry, SourceDraft } from '../shared/intake.ts';
+import type { TasteRevision, TasteSignals } from '../shared/taste.ts';
 import { createApp } from './app.ts';
 import type { Configuration } from './config.ts';
 import { cgroupMemory, imageMetrics } from './image-budget.ts';
 import { measureOpenAI } from './providers/openai.ts';
+import { BufferDrafts } from './providers/buffer.ts';
+import { AppError } from './errors.ts';
 import { prepareCaption } from './rights.ts';
 
 const MiB = 1024 * 1024;
@@ -242,7 +245,18 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
         await call('/api/session', 'POST', { password });
         const drafts = await call<{ providers: { draft: boolean } }>('/api/bootstrap');
         if (drafts.providers.draft) throw new CheckError('draft_is_enabled');
+        if (!config.fixture) await step('buffer_binding_read', async () => {
+          const results = [];
+          const provider = new BufferDrafts(config.bufferToken);
+          for (const target of [...config.targets.values()].slice(0, 5)) {
+            if (!config.bufferToken) break;
+            try { await provider.check(target); results.push('verified'); }
+            catch (error) { results.push(error instanceof AppError ? error.code : 'request_failed'); }
+          }
+          return { enabled: config.allowBuffer, hasToken: Boolean(config.bufferToken), bindings: config.targets.size, results };
+        }, result => result);
         const opened: Story[] = [];
+        const galleries: Gallery[] = [];
         let openedCount = 0;
         let discoveredCount = 0;
         let batches = 0;
@@ -268,7 +282,35 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           }, result => ({ opened: result.inStudio.length, archiveCount: result.archiveCount, coverBytes: result.coverBytes }));
           if (next?.inStudio[0]) {
             openedCount += next.inStudio.length;
-            opened.push(next.inStudio[0]);
+            const story = next.inStudio.find(item => item.idea.visuals.check === 'ready') || next.inStudio[0];
+            opened.push(story);
+            if (!config.fixture && (opened.length === 1 || story.idea.visuals.check === 'ready')) {
+              const found = await step('organic_photos_' + brief.presetId, () => search(story), summarizePhotos);
+              if (found) galleries.push(found);
+            }
+            if (opened.length === 1) await step('taste_learning', async () => {
+              const taste = brand + '/taste?scope=universal&presetId=' + brief.presetId;
+              const previous = await call<{ profile: TasteRevision; signals: TasteSignals }>(taste);
+              await call<Story>(storyPath(story) + '/feedback', 'PUT', { reaction: 'like', note: 'An unexpected detail about an everyday object is a strong opening.' });
+              const entries = brand + '/creative-reference/entries';
+              for (const [index, hypothesis] of [
+                'Use a recognizable everyday object to open a story about an unexpected detail.',
+                'Give the first frame one clear physical detail. Use a second frame to show the setting.',
+              ].entries()) {
+                await call<ReferenceEntry>(entries, 'POST', {
+                  source: 'Release check observation ' + index, audience: 'Contemporary culture readers', observation: hypothesis,
+                  hypothesis, experiment: 'Compare opening frame and factual payoff on unrelated stories.',
+                  confidence: 'low', observedOn: null, metrics: '', basis: 'editor note', active: true, presetId: null,
+                });
+              }
+              const draft = await call<Omit<TasteRevision, 'savedAt'>>(brand + '/taste/draft?scope=universal&presetId=' + brief.presetId, 'POST', undefined, 45_000);
+              const latest = await call<TasteRevision>(taste, 'PUT', { ...draft, active: true });
+              const reloaded = await call<{ profile: TasteRevision; signals: TasteSignals }>(taste);
+              if (!reloaded.profile.active || reloaded.profile.revision !== latest.revision || latest.references.length !== 2 ||
+                  reloaded.signals.likes !== 1 || !latest.directions.commissioning) throw new CheckError('taste_not_applied');
+              return { before: previous.profile.revision, revision: reloaded.profile.revision, references: latest.references.length,
+                likes: reloaded.signals.likes, storyGuidance: latest.directions.commissioning };
+            }, result => result);
           }
         }
         const source = 'https://www.itsnicethat.com/features/ra-bear-adam-griffiths-mobile-mania-graphic-design-publication-210721';
@@ -306,12 +348,11 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           }, 20_000);
           return open(idea);
         }, () => ({ opened: 1 }));
-        const galleries: Gallery[] = [];
         if (reproduction) {
           const gallery = await step('photos_mobile_wallpapers', () => search(reproduction), summarizePhotos);
           if (gallery) galleries.push(gallery);
         }
-        if (opened[0]) {
+        if (opened[0] && (config.fixture || !galleries.some(gallery => gallery.story.id === opened[0].id))) {
           const gallery = await step('photos_sequential', () => search(opened[0]), summarizePhotos);
           if (gallery) galleries.push(gallery);
         }
@@ -330,31 +371,8 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
             if (result.status === 'rejected') failures++;
           }
         }
-        let candidate = galleries.slice().sort((a, b) => summarizePhotos(b).ready - summarizePhotos(a).ready)[0]?.story ?? opened[0];
-        let preparationControl = false;
-        if (!config.fixture && !galleries.some(gallery => gallery.assets.some(asset => asset.eligibility.status === 'ready'))) {
-          const control = await step('known_rights_control', async () => {
-            const source = 'https://www.metmuseum.org/art/collection/search/334065';
-            const subject = 'At the Moulin Rouge: La Goulue and Her Sister';
-            const idea = await call<Story>(brand + '/sourced-story', 'POST', {
-              presetId: 'art-design', language: 'en', direction: '', title: 'The Moulin Rouge faces Lautrec drew like kabuki',
-              subject, kind: 'artwork', date: '1892', place: 'Paris, France',
-              angle: 'Use the expressions in the lithograph to show how Lautrec drew on the theatrical faces in Toshusai Sharaku’s prints.',
-              sourceTitle: 'The Met collection record', source, photoSource: source,
-              evidence: 'The Met identifies the two women, dates the lithograph to 1892 and links the grimaces and makeup to portraits of kabuki actors by Toshusai Sharaku.',
-            }, 20_000);
-            const story = await open(idea);
-            const result = await call<Workspace>(storyPath(story) + '/manual-photo', 'POST', {
-              source, title: subject, creator: 'Henri de Toulouse-Lautrec', note: 'The Met Open Access item record identifies the image.',
-              date: '1892', exact: true,
-            }, 45_000);
-            return { story: result.story, ready: result.assets.filter(asset => asset.eligibility.status === 'ready').length };
-          }, result => ({ title: result.story.idea.title, ready: result.ready, source: safeSource(result.story.idea.sources[0]?.url) }));
-          if (control?.ready) {
-            candidate = control.story;
-            preparationControl = true;
-          }
-        }
+        const organic = galleries.filter(gallery => gallery.story.id !== reproduction?.id);
+        const candidate = organic.slice().sort((a, b) => summarizePhotos(b).ready - summarizePhotos(a).ready)[0]?.story ?? opened[0];
         let prepared: { previewBytes: number; captionEdited: boolean; draftReady: boolean } | null = null;
         if (candidate) {
           prepared = await step('prepare_post', async () => {
@@ -375,7 +393,7 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
               preparation: story.creative.preparation?.steps && Object.fromEntries(
                 Object.entries(story.creative.preparation.steps).map(([key, value]) => [key, value.status])),
               musicResult: story.creative.preparation?.steps.music.message,
-              headline: story.idea.title, caption: caption.slice(0, 520), captionBasis: story.creative.captionBasis, preparationControl,
+              headline: story.idea.title, caption: caption.slice(0, 520), captionBasis: story.creative.captionBasis,
               captionEdited: Boolean(edit && reread?.story.caption === edit), previewBytes, selected: photos.length,
               track: story.creative.music.kind === 'track' ? story.creative.music.track.artist + ' — ' + story.creative.music.track.title : undefined,
               draftReady: Boolean(previewBytes && caption.trim() && Array.from(credits).length <= 2200 &&
@@ -394,7 +412,7 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
         const partial = discoveredCount > 0 || galleries.length > 0 || Boolean(prepared);
         const result = { status: passed ? 'completed' : partial ? 'partial' : 'failed', fixture: config.fixture,
           batches, discoveredCount, openedCount, photoRuns: galleries.length, readyPhotoRecords: galleries.reduce((sum, gallery) => sum + summarizePhotos(gallery).ready, 0),
-          draftReady: prepared?.draftReady ?? false, preparationControl, failures, usage, images: imageMetrics(),
+          draftReady: prepared?.draftReady ?? false, failures, usage, images: imageMetrics(),
           ms: Math.round(performance.now() - started), memory: monitor.report() };
         log({ stage: 'summary', ...result });
         return result;

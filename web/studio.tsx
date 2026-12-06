@@ -9,6 +9,7 @@ import { prepareCaption } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import { MusicFinishing, MusicPanel, type MusicEdit } from './music.tsx';
 import { storyPitch } from './story-preview.tsx';
+import { Feedback } from './feedback.tsx';
 
 type StudioProps = {
   id: string; brand: Brand & { draftTarget: string | null }; data: Bootstrap;
@@ -16,6 +17,7 @@ type StudioProps = {
 };
 type Suggestion = { text: string; method: string; basis: CaptionBasis; range?: [number, number]; base: string; mode: CaptionOptions['mode'] };
 type Edit<T> = { value: T; base: T };
+type SavedStudioEdits = { caption: (Edit<string> & { basis: CaptionBasis }) | null; media: Edit<Media> | null };
 type PermissionRequest = { url: string; holder: string; grant: string };
 const initMedia: Media = { frame: 'portrait', slides: [] };
 const sameMedia = (a: Media, b: Media) => JSON.stringify(a) === JSON.stringify(b);
@@ -32,9 +34,14 @@ const hasPreview = (asset: Asset) => asset.hasPreview ?? (asset.hasImage && ['ex
 
 export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const endpoint = brandPath(brand.id) + '/stories/' + id;
+  const draftKey = 'mi-studio-edits:' + brand.id + '/' + id;
+  const [recovered] = useState<SavedStudioEdits>(() => {
+    try { return JSON.parse(sessionStorage.getItem(draftKey) || 'null') || { caption: null, media: null }; }
+    catch { return { caption: null, media: null }; }
+  });
   const [bundle, setBundle] = useState<Workspace | null>(null);
-  const [captionEdit, setCaptionEdit] = useState<(Edit<string> & { basis: CaptionBasis }) | null>(null);
-  const [mediaEdit, setMediaEdit] = useState<Edit<Media> | null>(null);
+  const [captionEdit, setCaptionEdit] = useState(recovered.caption);
+  const [mediaEdit, setMediaEdit] = useState(recovered.media);
   const [length, setLength] = useState<NonNullable<CaptionOptions['length']>>('adaptive');
   const [copyDirection, setCopyDirection] = useState('');
   const [focusOn, setFocusOn] = useState(0);
@@ -62,7 +69,8 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     api<Workspace>(endpoint, { signal: AbortSignal.any([request.signal, AbortSignal.timeout(18000)]) }).then(result => {
       if (request.signal.aborted) return;
       onUpdate(result.story);
-      if (result.story.status === 'approved') setBundle(result);
+      if (result.story.trashedAt) setOpenError('Restore this story from Archive.');
+      else if (result.story.status === 'approved') setBundle(result);
       else {
         setCanReview(result.story.status === 'candidate');
         setOpenError(result.story.status === 'candidate' ? 'This idea is still in Discover.' : 'This story was skipped.');
@@ -79,6 +87,12 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const caption = captionEdit?.value ?? bundle?.story.caption ?? '';
   const media = mediaEdit?.value ?? bundle?.story.media ?? initMedia;
   const dirty = Boolean(captionEdit || mediaEdit);
+  useEffect(() => {
+    try {
+      if (dirty) sessionStorage.setItem(draftKey, JSON.stringify({ caption: captionEdit, media: mediaEdit }));
+      else sessionStorage.removeItem(draftKey);
+    } catch { /* Saving directly still works if storage is unavailable. */ }
+  }, [draftKey, dirty, captionEdit, mediaEdit]);
   const preparation = bundle?.story.creative.preparation;
   const preparing = preparationActive(preparation);
   const photoResearch = bundle?.photoResearch;
@@ -324,6 +338,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
       </div>{!locked && <button className="button primary prepare-button" disabled={dirty || preparing || oper('prepare')} onClick={prepare}>
         {preparing ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
         {preparing ? 'Preparing post…' : preparation && Object.values(preparation.steps).some(step => step.status === 'failed') ? 'Retry missing steps' : 'Prepare post'}</button>}</div>
+      <Feedback story={story} onSaved={updated => receive({ ...bundle, story: updated })} />
     </header>
     {preparation && <section className="production-status" aria-label="Preparation progress" aria-live="polite">
       {(Object.keys(stepLabels) as StepName[]).map(name => {
@@ -407,6 +422,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
           {feedback && <details className="research-details"><summary>Research run · {feedback.examined} source leads, {feedback.duplicates} duplicates</summary>
             {feedback.unavailable.length > 0 && <p>Unavailable during this run: {feedback.unavailable.join(', ')}.</p>}
             {feedback.stages && <p>{feedback.stages.records} original records · {feedback.stages.downloaded} images decoded · {feedback.stages.undersized} below resolution · {feedback.stages.visionChecks} vision checks · {feedback.stages.exact} exact · {feedback.stages.ready} ready before deduplication</p>}
+            {feedback.shots?.length ? <><strong>Shot list</strong><ul>{feedback.shots.map(shot => <li key={shot}>{shot}</li>)}</ul></> : null}
             <ul>{feedback.queries.map(query => <li key={query}>{query}</li>)}</ul>
           </details>}
           {sequence.slides.length > 0 && activeTab === 'ready' && !chosen.length && !locked && <button className="button quiet use-best" onClick={() => setMedia(sequence)}><Plus size={16} /> Use suggested sequence</button>}
@@ -519,6 +535,7 @@ function PhotoCard({ asset, endpoint, locked, selected, full, searching, like, u
       <AssetImage src={photoPath(endpoint, asset)} alt={asset.title} lazy /></div>}
     <div className="photo-info"><span className={'pill ' + asset.eligibility.status}>{asset.eligibility.label}</span>
       <h3>{asset.title}</h3>
+      {asset.verifiedContext && <p>Context from {asset.verifiedContext}</p>}
       <p>{asset.source.startsWith('https://') ? <a className="original-source" href={asset.source} target="_blank" rel="noreferrer">{asset.sourceName} <ExternalLink size={11} /></a> : asset.sourceName}
         {asset.date ? ' · ' + asset.date : ''}</p>
       {asset.fileState === 'small' && <p>{asset.width} × {asset.height} · {asset.medium === 'digital-artifact' ? 'Native file' : 'Small original'}</p>}

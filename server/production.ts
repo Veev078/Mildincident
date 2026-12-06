@@ -21,6 +21,7 @@ export class StudioProduction {
   }
 
   isIdle() { return this.pending.size === 0 && this.preparing.size === 0; }
+  storyBusy(id: string) { return this.preparing.has(id) || [...this.pending].some(key => key.startsWith(id + '/')); }
 
   async once<T>(key: string, run: () => Promise<T>) {
     if (this.pending.has(key)) throw new AppError(409, 'in_progress', 'This operation is already running. Wait for its result.');
@@ -95,7 +96,8 @@ export class StudioProduction {
       };
       try {
         const result = await this.editorial.photos(story, direction, example, {
-          known, onAsset, onProgress: (completed, total) => record({ completed, total, message: 'Checking original images.' }),
+          known, onAsset, taste: this.store.tasteContext(story.brandId, story.presetId),
+          onProgress: (completed, total) => record({ completed, total, message: 'Checking original images.' }),
         });
         for (const asset of result.assets) onAsset(asset);
         result.feedback.duplicates += duplicates;
@@ -116,7 +118,7 @@ export class StudioProduction {
     }
     return this.once(story.id + '/caption', async () => {
       const result = await this.editorial.write(story, story.preset, { ...options, photos, guidance: this.store.creativeGuidance(story.brandId),
-        referenceGuidance: this.store.referenceGuidance(story.brandId, story.presetId) });
+        taste: this.store.tasteContext(story.brandId, story.presetId) });
       return { ...result, basis: photos.length ? 'photos' as const : 'provisional' as const };
     });
   }
@@ -124,7 +126,7 @@ export class StudioProduction {
   async soundtrack(story: Story, direction: string) {
     this.store.assertWritable(story);
     return this.once(story.id + '/music', async () => {
-      const tracks = await this.editorial.soundtrack(story, this.selected(story), direction);
+      const tracks = await this.editorial.soundtrack(story, this.selected(story), direction, this.store.tasteContext(story.brandId, story.presetId));
       const current = this.current(story);
       if (!sameSelection(story, current) || current.caption !== story.caption) throw new AppError(409, 'music_input_changed', 'The carousel or caption changed. Refresh music for the latest version.');
       return this.store.updateCreative(story.brandId, story.id, creative => ({ ...creative, tracks }));
@@ -209,7 +211,7 @@ export class StudioProduction {
       if (latest.creative.preparation?.steps.music.status !== 'running') return { status: 'kept', message: 'Kept your existing music choice.' };
       if (latest.creative.music.kind !== 'open') return { status: 'kept', message: 'Kept your music choice.' };
       if (!track) return { status: 'failed', message: 'No verified recordings found. Enter a track or continue without music.' };
-      this.store.edit(story.brandId, story.id, latest.revision, { music: { kind: 'track', track, note: '' } });
+      this.store.edit(story.brandId, story.id, latest.revision, { music: { kind: 'track', track, note: '' }, learnedMusic: false });
       return { status: 'ready', message: 'Track saved for finishing in Instagram.' };
     });
   }

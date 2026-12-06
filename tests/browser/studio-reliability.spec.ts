@@ -88,7 +88,7 @@ test('recovers a committed approval, retries a failed Studio read and opens the 
   expect(storyReads).toBe(4);
   await page.getByRole('link', { name: 'Archive', exact: true }).click();
   const opened = page.locator('.archive-row').filter({ has: page.locator('a[href="/studio/' + storyId + '"]') });
-  await expect(opened).toContainText('In Studio');
+  await expect(opened).toContainText('Needs photos and caption');
   await expect(opened).toContainText('Strange History');
   await expect(opened.locator('.archive-copy p')).not.toBeEmpty();
   await expect.poll(() => opened.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);

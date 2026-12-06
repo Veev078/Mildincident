@@ -53,6 +53,7 @@ test('Brazil research in Portuguese with independent writing language and one co
   await remaining.getByRole('link', { name: 'Review Um letreiro para a maré' }).click();
   await expect(page.getByRole('heading', { name: 'Um letreiro para a maré' })).toBeVisible();
   await page.getByRole('link', { name: 'Studio', exact: true }).click();
+  await page.getByRole('region', { name: 'Posts in production' }).getByRole('link', { name: /Open .* in Studio/ }).first().click();
   await page.getByRole('button', { name: 'Prepare post', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Preparation progress' })).toBeVisible();
   await page.reload();
@@ -64,7 +65,7 @@ test('Brazil research in Portuguese with independent writing language and one co
   await expect.poll(() => page.locator('.stage img').evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1080);
   await page.getByText('Writing controls', { exact: true }).click();
   await page.getByLabel('Caption length').selectOption('short');
-  await page.getByLabel('Creative feedback').fill('Deixe a abertura mais discreta.');
+  await page.getByRole('textbox', { name: 'Creative feedback', exact: true }).fill('Deixe a abertura mais discreta.');
   await page.getByRole('button', { name: 'Alternate opening' }).click();
   await expect(page.getByRole('button', { name: 'Use opening' })).toBeVisible();
   await expect(page.getByLabel('Instagram caption')).toHaveValue(/A luz muda a geometria/);

@@ -12,6 +12,8 @@ import { publicAsset, publicReceipt, Store } from './db.ts';
 import { AppError } from './errors.ts';
 import { editorialResolution, imageUploadAdmission, imageWork, readImageUpload, releaseImageUpload, renderSlide, thumbnail } from './images.ts';
 import { registerIntake } from './intake.ts';
+import { registerTaste } from './taste-routes.ts';
+import { reactionInput } from '../shared/taste.ts';
 import { BufferDrafts, type DraftProvider } from './providers/buffer.ts';
 import { LiveEditorial } from './providers/editorial.ts';
 import { FixtureDrafts, FixtureEditorial } from './providers/fixtures.ts';
@@ -105,7 +107,8 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
   };
   const getStory = (req: Request) => store.get(getBrand(req), identifier.parse(req.params.id));
   const workspace = (req: Request): Workspace => {
-    const story = production.recover(getStory(req));
+    const saved = getStory(req);
+    const story = saved.trashedAt ? saved : production.recover(saved);
     const attempt = store.attempt(story.id);
     return {
       story,
@@ -117,6 +120,7 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
   };
   const studioStory = (req: Request) => {
     const story = getStory(req);
+    if (story.trashedAt) throw new AppError(409, 'story_trashed', 'Restore this story from Archive.');
     if (story.status !== 'approved') throw new AppError(409, 'needs_selection', 'Select this story for Studio first.');
     return story;
   };
@@ -140,6 +144,7 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
     res.json(store.saveCreativeReference(brand, revision, input));
   });
   registerIntake(app, brandRoute, getBrand, store, live, production);
+  registerTaste(app, brandRoute, getBrand, store, live.model, production);
   app.get(brandRoute + '/stories', (req, res) => { res.json(store.list(getBrand(req))); });
   app.post(brandRoute + '/discover', async (req, res) => {
     const brand = getBrand(req);
@@ -150,7 +155,7 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
       const history = store.discoveryHistory(brand);
       const previous = history.map(story => story.subject);
       const ideas = await editorial.discover({ preset, direction: body.direction, previous, history,
-        format: body.format, guidance: store.creativeGuidance(brand), referenceGuidance: store.referenceGuidance(brand, preset.id) });
+        format: body.format, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id) });
       res.status(201).json(store.addIdeas(brand, preset, body.direction, ideas));
     });
   });
@@ -162,6 +167,16 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
   app.get(storyRoute + '/cover', (req, res) => {
     const story = getStory(req);
     res.set('Cache-Control', 'private, no-cache').type('jpeg').send(store.coverPreview(story.brandId, story.id));
+  });
+  app.put(storyRoute + '/feedback', (req, res) => {
+    const story = getStory(req);
+    res.json(store.feedback(story.brandId, story.id, reactionInput.parse(req.body)));
+  });
+  app.post(storyRoute + '/lifecycle', (req, res) => {
+    const story = getStory(req);
+    const input = z.object({ revision, action: z.enum(['trash', 'restore', 'return']) }).strict().parse(req.body);
+    if (production.storyBusy(story.id)) throw new AppError(409, 'story_busy', 'Wait for the current Studio work to finish before moving this story.');
+    res.json(store.transition(story.brandId, story.id, input.revision, input.action));
   });
   app.patch(storyRoute, (req, res) => {
     const story = getStory(req);

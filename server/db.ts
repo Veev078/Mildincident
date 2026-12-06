@@ -8,6 +8,8 @@ import { AppError } from './errors.ts';
 import { sourceHost } from './editorial-selection.ts';
 import { canPreview, imageRights } from './rights.ts';
 import type { ReferenceDraft, ReferenceEntry } from '../shared/intake.ts';
+import type { Reaction } from '../shared/taste.ts';
+import { TasteStore } from './taste.ts';
 
 type Row = Record<string, unknown>;
 export type StoredAsset = Asset & { checksum: string | null; perceptualHash: string | null; bytes: Buffer | null };
@@ -35,8 +37,10 @@ const storyProjection = `
   id, brand_id, preset_id, preset_snapshot, direction, status,
   json_remove(idea, '$.visuals.preview', '$.visuals.hasPreview') AS idea,
   (coalesce(json_type(idea, '$.visuals.preview') = 'text', 0) OR
-    (status='approved' AND EXISTS (SELECT 1 FROM assets WHERE ${verifiedThumbnail}))) AS has_preview,
-  caption, media, revision, creative, created_at, updated_at`;
+    EXISTS (SELECT 1 FROM assets WHERE ${verifiedThumbnail})) AS has_preview,
+  (SELECT value FROM workspace_meta WHERE key='taste-reaction/' || stories.brand_id || '/' || stories.id) AS reaction,
+  (SELECT state FROM publication_receipts WHERE story_id=stories.id) AS handoff_state,
+  caption, media, revision, creative, created_at, updated_at, trashed_at`;
 
 function presetFrom(row: Row): Preset {
   return { ...JSON.parse(String(row.profile)), id: String(row.id), revision: Number(row.revision) };
@@ -56,6 +60,9 @@ function storyFrom(row: Row): Story {
     media: JSON.parse(String(row.media)), revision: Number(row.revision),
     creative: { ...emptyCreative(), ...JSON.parse(String(row.creative)) },
     createdAt: String(row.created_at), updatedAt: String(row.updated_at),
+    trashedAt: typeof row.trashed_at === 'string' ? row.trashed_at : undefined,
+    feedback: typeof row.reaction === 'string' ? JSON.parse(row.reaction) : undefined,
+    handoffState: typeof row.handoff_state === 'string' ? row.handoff_state as ReceiptState : undefined,
   };
 }
 
@@ -87,10 +94,12 @@ export function publicReceipt(attempt: Attempt | null): Receipt | null {
 export class Store {
   readonly db: DatabaseSync;
   readonly fixture: boolean;
+  readonly taste: TasteStore;
 
   constructor(path: string, fixture: boolean, brands: Brand[]) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
+    this.taste = new TasteStore(this.db);
     this.fixture = fixture;
     try {
       this.db.function('permitted_thumbnail', (value, hasImage) => {
@@ -104,7 +113,7 @@ export class Store {
         const id = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
         const occupied = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get();
         if ((occupied || version || id) && id !== applicationId) throw new Error('Choose a fresh MILDINCIDENT V2 database path.');
-        if (version > 4) throw new Error('This database needs a newer version of MILDINCIDENT.');
+        if (version > 5) throw new Error('This database needs a newer version of MILDINCIDENT.');
         if (version === 0) {
           this.db.exec(readFileSync(new URL('./migrations/001-initial.sql', import.meta.url), 'utf8'));
           this.db.prepare('INSERT INTO workspace_meta VALUES (?, ?)').run('mode', fixture ? 'fixture' : 'editorial');
@@ -148,6 +157,10 @@ export class Store {
         if (version < 4) {
           this.db.exec(readFileSync(new URL('./migrations/003-photo-preview.sql', import.meta.url), 'utf8'));
           this.db.exec('PRAGMA user_version = 4');
+        }
+        if (version < 5) {
+          this.db.exec(readFileSync(new URL('./migrations/004-story-lifecycle.sql', import.meta.url), 'utf8'));
+          this.db.exec('PRAGMA user_version = 5');
         }
         const addBrand = this.db.prepare('INSERT INTO brands VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name');
         const addPreset = this.db.prepare('INSERT OR IGNORE INTO editorial_presets (brand_id,id,profile) VALUES (?,?,?)');
@@ -213,9 +226,9 @@ export class Store {
   }
 
   coverPreview(brand: string, id: string) {
-    const row = this.db.prepare("SELECT json_extract(idea, '$.visuals.preview') AS preview, status FROM stories WHERE brand_id=? AND id=?").get(brand, id);
+    const row = this.db.prepare("SELECT json_extract(idea, '$.visuals.preview') AS preview FROM stories WHERE brand_id=? AND id=?").get(brand, id);
     if (typeof row?.preview === 'string') return Buffer.from(row.preview, 'base64');
-    if (row?.status === 'approved') {
+    if (row) {
       // Pick from metadata first so SQLite only returns one thumbnail BLOB.
       const thumbnail = this.db.prepare(`SELECT preview FROM assets WHERE id=(
         SELECT assets.id FROM assets JOIN stories ON stories.id=assets.story_id
@@ -308,6 +321,19 @@ export class Store {
     })) : undefined;
   }
 
+  tasteReferences(brand: string, scope: string | null) {
+    const prefix = 'creative-intake/' + brand + '/';
+    const entries = this.db.prepare(`SELECT value FROM workspace_meta WHERE key>=? AND key<? AND json_extract(value,'$.active')=1
+      AND (json_extract(value,'$.presetId')=? OR json_extract(value,'$.presetId') IS NULL)
+      ORDER BY json_extract(value,'$.savedAt') DESC`)
+      .all(prefix, prefix + '\uffff', scope).map(row => JSON.parse(String(row.value)) as ReferenceEntry);
+    const legacy = this.creativeReference(brand);
+    if (legacy?.active) entries.push({ ...legacy, id: 'legacy', presetId: null, basis: 'saved reference', savedAt: '' });
+    return entries;
+  }
+
+  tasteContext(brand: string, preset: string) { return this.taste.context(brand, preset, this.tasteReferences(brand, preset)); }
+
   presets(brand: string): Preset[] {
     return this.db.prepare('SELECT id,revision,profile FROM editorial_presets WHERE brand_id=? ORDER BY rowid').all(brand).map(presetFrom);
   }
@@ -367,6 +393,7 @@ export class Store {
   }
 
   assertWritable(story: Story, revision?: number) {
+    if (story.trashedAt) throw new AppError(409, 'story_trashed', 'Restore this story from Archive before editing.');
     if (revision !== undefined && story.revision !== revision) {
       throw new AppError(409, 'revision_conflict', 'This story changed in another session. Reload before saving.');
     }
@@ -378,13 +405,13 @@ export class Store {
 
   edit(brand: string, id: string, revision: number, edit: {
     title?: string; angle?: string; caption?: string; captionBasis?: CaptionBasis; media?: Media; decision?: 'approved' | 'declined';
-    savedForLater?: boolean; skipReason?: string; music?: MusicChoice;
+    savedForLater?: boolean; skipReason?: string; music?: MusicChoice; learnedMusic?: boolean;
   }) {
     return this.transaction(() => {
       const story = this.get(brand, id);
       // A decision may have committed before the response reached Discover. Treat
       // a replay as a read, including after Studio has advanced the revision.
-      if (edit.decision === story.status) return story;
+      if (!story.trashedAt && edit.decision === story.status) return story;
       this.assertWritable(story, revision);
       if (edit.decision && story.status !== 'candidate') throw new AppError(409, 'already_decided', 'This story already has an editorial decision.');
       if ((edit.media || edit.caption !== undefined || edit.music) && story.status !== 'approved') {
@@ -419,6 +446,35 @@ export class Store {
         .run(JSON.stringify(idea), edit.caption ?? story.caption, JSON.stringify(edit.media ?? story.media), edit.decision ?? story.status, JSON.stringify(creative), at, id);
       const event = edit.decision === 'approved' ? 'approve' : edit.decision === 'declined' ? 'decline' : 'edit';
       this.db.prepare('INSERT INTO preference_events (story_id, brand_id, event, at) VALUES (?, ?, ?, ?)').run(id, brand, event, at);
+      const after = this.get(brand, id);
+      const first = edit.media?.slides[0]?.id;
+      const cover = first && first !== story.media.slides[0]?.id ? this.asset(id, first, false).viewpoint : undefined;
+      this.taste.observe(story, after, cover, Boolean(edit.music && edit.learnedMusic !== false));
+      return after;
+    });
+  }
+
+  feedback(brand: string, id: string, feedback: Reaction) {
+    return this.transaction(() => {
+      const story = this.get(brand, id);
+      if (story.trashedAt) throw new AppError(409, 'story_trashed', 'Restore this story before leaving feedback.');
+      this.taste.react(story, feedback);
+      return this.get(brand, id);
+    });
+  }
+
+  transition(brand: string, id: string, revision: number, action: 'trash' | 'restore' | 'return') {
+    return this.transaction(() => {
+      const story = this.get(brand, id);
+      if (action === 'trash' && story.trashedAt || action === 'restore' && !story.trashedAt) return story;
+      if (story.revision !== revision) throw new AppError(409, 'revision_conflict', 'The story changed. Reload it before moving it.');
+      if (action === 'return') {
+        this.assertWritable(story, revision);
+        if (story.status !== 'approved') return story;
+        this.db.prepare("UPDATE stories SET status='candidate', creative=json_set(creative,'$.preparation',NULL), revision=revision+1, updated_at=? WHERE id=?").run(now(), id);
+      } else {
+        this.db.prepare('UPDATE stories SET trashed_at=?,revision=revision+1,updated_at=? WHERE id=?').run(action === 'trash' ? now() : null, now(), id);
+      }
       return this.get(brand, id);
     });
   }

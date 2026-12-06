@@ -40,7 +40,8 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
       ? 'Original digital artifact at its native size. Find a higher-resolution view or a documented display photograph for the carousel.'
       : 'The original is too small for the carousel. Look for a larger file from this source.');
   }
-  if (photo.pageContextOnly || photo.relevance !== 'exact' || (!hasImage && photo.fileState !== 'verified')) {
+  const context = photo.relevance === 'contextual' && photo.vision && photo.verifiedContext;
+  if (photo.pageContextOnly || (photo.relevance !== 'exact' && !context) || (!hasImage && photo.fileState !== 'verified')) {
     return result('research', 'Research only', photo.matchNote || 'The original image has not been verified.');
   }
   if (rights.flags.length) {
@@ -76,7 +77,8 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
   const credit = attributionRequired
     ? [photo.title, photo.creator, license, photo.source, isPermission ? rights.url : rights.license, cropCredit].join(' · ')
     : [photo.creator || photo.sourceName, photo.sourceName === photo.creator ? '' : photo.sourceName, license].filter(Boolean).join(' · ');
-  return result('ready', 'Ready to use', license + ' documented for this image.', credit, true);
+  return result('ready', 'Ready to use', license + ' documented for this image.',
+    context ? 'Context · ' + context + ' · ' + credit : credit, true);
 }
 
 export function prepareCaption(caption: string, credits: string[], language: Preset['language'] = 'en') {

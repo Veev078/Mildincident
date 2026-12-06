@@ -6,7 +6,7 @@ import '@fontsource/instrument-serif';
 import '@fontsource/instrument-serif/400-italic.css';
 import '@fontsource/ibm-plex-mono/400.css';
 import './style.css';
-import type { Bootstrap, Story } from '../shared/domain.ts';
+import { preparationActive, type Bootstrap, type Story } from '../shared/domain.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import { Discover } from './discover.tsx';
 import { Studio } from './studio.tsx';
@@ -62,26 +62,74 @@ function NavLink({ to, active, className = '', label, onNavigate, children }: {
     onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); onNavigate(to); } }}>{children}</a>;
 }
 
-function Archive({ stories, pending, loadError, retry, navigate }: {
-  stories: Story[]; pending: boolean; loadError: string; retry: () => void; navigate: (path: string) => void;
+function StoryList({ mode, stories, pending, loadError, retry, navigate, onUpdate }: {
+  mode: 'archive' | 'studio'; stories: Story[]; pending: boolean; loadError: string; retry: () => void;
+  navigate: (path: string) => void; onUpdate: (story: Story) => void;
 }) {
+  const [trash, setTrash] = useState(false);
+  const [confirmation, confirm] = useState<string>();
+  const [busy, setBusy] = useState<string>();
+  const [error, setError] = useState('');
+  const archive = mode === 'archive';
+  const list = stories.filter(story => archive ? Boolean(story.trashedAt) === trash :
+    !story.trashedAt && story.status === 'approved' && story.handoffState !== 'verified');
+  const trashCount = stories.filter(story => story.trashedAt).length;
+  async function move(story: Story, action: 'trash' | 'restore' | 'return') {
+    setBusy(story.id); setError('');
+    const route = brandPath(story.brandId) + '/stories/' + story.id;
+    try {
+      const updated = await api<Story>(route + '/lifecycle', { method: 'POST', body: { revision: story.revision, action } });
+      onUpdate(updated);
+      confirm(undefined);
+    } catch (problem) {
+      setError(message(problem));
+      if (problem instanceof RequestError && problem.status === 409) retry();
+    } finally { setBusy(undefined); }
+  }
+  const status = (story: Story) => {
+    if (story.handoffState === 'verified') return 'Buffer draft verified';
+    if (story.handoffState && story.handoffState !== 'rejected') return 'Buffer verification pending';
+    if (story.status === 'declined') return 'Skipped';
+    if (story.status === 'candidate') return story.creative.savedForLater ? 'Saved for later' : 'Idea';
+    if (preparationActive(story.creative.preparation)) return 'Preparing';
+    if (story.caption.trim() && story.media.slides.length) return 'Ready for review';
+    if (story.caption.trim() || story.media.slides.length) return 'In progress';
+    return 'Needs photos and caption';
+  };
   return <main className="page secondary-page archive-page" id="main-content">
-    <div className="page-heading"><h1>Archive<span>.</span></h1><NavLink to="/discover" onNavigate={navigate}><Compass size={16} /> Discover stories</NavLink></div>
-    {loadError && <div className="error" role="alert">{loadError} <button className="button quiet" onClick={retry}>Reload archive</button></div>}
-    {pending && stories.length === 0 ? <p className="note" role="status">Loading stories…</p>
-      : stories.length === 0 && !loadError ? <section className="empty compact"><FolderOpen size={28} /><h2>Your archive is empty</h2><p>Stories appear here after your first discovery run.</p></section>
-      : <section className="archive-list" aria-label="Stories">
-        {stories.map(story => <article key={story.id} className="archive-row">
+    <div className="page-heading"><h1>{archive ? 'Archive' : 'Studio'}<span>.</span></h1>
+      <NavLink to="/discover" onNavigate={navigate}><Compass size={16} /> Discover stories</NavLink></div>
+    {archive && (trash || trashCount > 0) && <div className="tab-list archive-tabs" aria-label="Archive filter">
+      <button aria-pressed={!trash} onClick={() => { setTrash(false); confirm(undefined); }}>Stories</button>
+      <button aria-pressed={trash} onClick={() => { setTrash(true); confirm(undefined); }}>Trash {trashCount}</button>
+    </div>}
+    {(error || loadError) && <div className="error" role="alert">{error || loadError} <button className="button quiet" onClick={retry}>Reload stories</button></div>}
+    {pending && list.length === 0 ? <p className="note" role="status">Loading stories…</p>
+      : list.length === 0 && !loadError ? <section className="empty compact"><FolderOpen size={28} />
+        <h2>{archive ? trash ? 'Trash is empty' : 'Your archive is empty' : 'No posts in production'}</h2>
+        <p>{archive ? 'Saved stories appear here.' : 'Choose an idea in Discover to start a post.'}</p></section>
+      : <section className="archive-list" aria-label={archive ? 'Stories' : 'Posts in production'}>
+        {list.map(story => <article key={story.id} className="archive-row">
           <StoryThumbnail story={story} className="archive-thumbnail" placeholder decorative />
           <div className="archive-copy">
-            <div className="archive-meta"><span className="eyebrow">{story.preset.name}</span>
-              <span className={'pill ' + (story.status === 'approved' ? 'ready' : '')}>{story.status === 'approved' ? 'In Studio' : story.status === 'declined' ? 'Skipped' : story.creative.savedForLater ? 'Saved for later' : 'Idea'}</span></div>
+            <div className="archive-meta"><span className="eyebrow">{story.preset.name}</span><span className="pill">{status(story)}</span></div>
             <h2>{story.idea.title}</h2><p>{storyPitch(story.idea, 40)}</p>
           </div>
-          {story.status === 'approved' ? <NavLink className="button archive-action" to={'/studio/' + story.id} label={'Open ' + story.idea.title + ' in Studio'}
-            onNavigate={navigate}>Open in Studio <ArrowDownRight size={15} /></NavLink>
-            : story.status === 'candidate' ? <NavLink className="button archive-action" label={'Review ' + story.idea.title}
-              to={'/discover?story=' + encodeURIComponent(story.id)} onNavigate={navigate}>Review idea <ArrowDownRight size={15} /></NavLink> : null}
+          <div className="archive-action button-row">
+            {story.trashedAt ? <button className="button" disabled={busy === story.id} onClick={() => move(story, 'restore')}>Restore</button>
+              : story.status === 'approved' ? <NavLink className="button" to={'/studio/' + story.id} label={'Open ' + story.idea.title + ' in Studio'}
+                onNavigate={navigate}>{archive ? 'Open in Studio' : 'Continue'} <ArrowDownRight size={15} /></NavLink>
+              : story.status === 'candidate' ? <NavLink className="button" label={'Review ' + story.idea.title}
+                to={'/discover?story=' + encodeURIComponent(story.id)} onNavigate={navigate}>Review idea <ArrowDownRight size={15} /></NavLink> : null}
+            {archive && !story.trashedAt && <button className="button quiet" onClick={() => confirm(story.id)}>Move to Trash</button>}
+            {!archive && (!story.handoffState || story.handoffState === 'rejected') && <button className="button quiet" disabled={busy === story.id || preparationActive(story.creative.preparation)}
+              onClick={() => move(story, 'return')}>Return to Discover</button>}
+          </div>
+          {confirmation === story.id && <div className="archive-confirm" role="group" aria-label="Confirm move to Trash">
+            <p>Move this story to Trash? You can restore it here.</p>
+            <button className="button" disabled={busy === story.id} onClick={() => move(story, 'trash')}>Confirm move</button>
+            <button className="button quiet" disabled={busy === story.id} onClick={() => confirm(undefined)}>Cancel</button>
+          </div>}
         </article>)}
       </section>}
   </main>;
@@ -139,15 +187,13 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
     try { await api('/session', { method: 'DELETE' }); loggedOut(); }
     catch (error) { setLoadError(message(error)); }
   }
-  const latestStudio = stories.find(item => item.status === 'approved');
-  const studioLink = '/studio' + (latestStudio ? '/' + latestStudio.id : '');
   return <>
     <a href="#main-content" className="skip">Skip to editor</a>
     <header className="topbar"><div className="topbar-inner">
       <NavLink to="/discover" onNavigate={navigate}><Wordmark /></NavLink>
       <nav aria-label="Workspace">
         <NavLink to="/discover" active={active === 'discover'} onNavigate={navigate}><Compass size={16} /> Discover</NavLink>
-        <NavLink to={studioLink} active={active === 'studio'} onNavigate={navigate}><Images size={16} /> Studio</NavLink>
+        <NavLink to="/studio" active={active === 'studio'} onNavigate={navigate}><Images size={16} /> Studio</NavLink>
         <NavLink to="/archive" active={active === 'archive'} onNavigate={navigate}><FolderOpen size={16} /> Archive</NavLink>
         <NavLink to="/insights" active={active === 'insights'} onNavigate={navigate}><BarChart3 size={16} /> Insights</NavLink>
       </nav>
@@ -160,15 +206,13 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
       </div>
     </div></header>
     {loadError && active !== 'archive' && <div className="page error" role="alert">{loadError} <button className="button quiet" onClick={reloadStories}>Reload stories</button></div>}
-    {active === 'discover' && <Discover key={brand} data={data} brand={brand} stories={stories}
+    {active === 'discover' && <Discover key={brand} data={data} brand={brand} stories={stories.filter(story => !story.trashedAt)}
       reviewing={new URLSearchParams(search).get('story')} onIdeas={updateStories}
       onUpdate={updateStory} onOpen={id => { if (currentLocation() === location && activeBrand.current === brand) pick(id); }} />}
     {active === 'studio' && id && <Studio key={brand + '/' + id} id={id} brand={currentBrand} data={data} onUpdate={updateStory}
       onBack={reviewId => navigate('/discover' + (reviewId ? '?story=' + encodeURIComponent(reviewId) : ''))} />}
-    {active === 'studio' && !id && <main className="page secondary-page" id="main-content"><div className="page-heading"><div><h1>Studio<span>.</span></h1><p>Compose the caption and carousel.</p></div></div>
-      <section className="empty compact"><Images size={30} /><h2>Select a story to edit</h2><button className="button primary" onClick={() => navigate('/discover')}>Open Discover <ArrowRight size={16} /></button></section></main>}
-    {active === 'archive' && <Archive stories={stories} pending={loadingStories} loadError={loadError} retry={reloadStories}
-      navigate={navigate} />}
+    {(active === 'archive' || active === 'studio' && !id) && <StoryList key={active + '/' + brand} mode={active === 'archive' ? 'archive' : 'studio'}
+      stories={stories} pending={loadingStories} loadError={loadError} retry={reloadStories} navigate={navigate} onUpdate={updateStory} />}
     {active === 'insights' && <main className="page secondary-page" id="main-content"><div className="page-heading"><div><h1>Insights<span>.</span></h1></div></div>
       <section className="empty compact"><BarChart3 size={29} /><h2>No post observations yet</h2><p>This workspace tracks V2 stories. Published-post metrics are unavailable.</p></section></main>}
     {!['discover', 'studio', 'archive', 'insights'].includes(active) && <main className="page secondary-page" id="main-content">
