@@ -1,19 +1,18 @@
-import sharp from 'sharp';
 import type { Configuration } from '../config.ts';
 import type { AssetWrite } from '../db.ts';
 import type { Asset, CaptionOptions, DiscoveryRequest, PhotoEvidence, Idea, PitchedIdea, Preset, ResearchFeedback, Story } from '../../shared/domain.ts';
 import { AppError } from '../errors.ts';
 import {
-  historyForIdea, isBroadBrief, repeatedStory, reviewResult, reviewVersion, selectIdeas, shortlistSize, wideningFor,
+  batchDiversity, historyForIdea, isBroadBrief, repeatedStory, reviewResult, reviewVersion, selectIdeas, shortlistSize, wideningFor,
   type IndependentAssessment, type ReviewedIdea, type ReviewCandidate, type Widening,
 } from '../editorial-selection.ts';
-import { editorialResolution, inspectImage } from '../images.ts';
+import { editorialResolution, imageWork, inspectImage, thumbnail, visionImage } from '../images.ts';
 import { originalHost, PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
 import { OpenAIEditorial } from './openai.ts';
-import { confirmSparseRecord, identify, normalized, OriginalSources, photoQueries, subjectsFor } from './sources.ts';
-import type { EditorialProvider } from './types.ts';
+import { confirmSparseRecord, identify, normalized, orderPhotoCandidates, OriginalSources, photoQueries, subjectsFor } from './sources.ts';
+import type { EditorialProvider, PhotoRunOptions } from './types.ts';
 import { MusicBrainz } from './music.ts';
-import { imageRights } from '../rights.ts';
+import { canPreview, imageRights, ownedUploadRights } from '../rights.ts';
 
 export const sourceAdapterHosts = [
   'api.openverse.org', 'api.artic.edu', 'www.artic.edu', 'loc.gov', 'www.loc.gov', 'tile.loc.gov', 'cdn.loc.gov',
@@ -23,7 +22,7 @@ const declinedPhoto = (evidence: PhotoEvidence): AssetWrite => ({
   evidence, width: 0, height: 0, bytes: null, checksum: null, perceptualHash: null,
 });
 
-const imageTypes = 'image/jpeg,image/png,image/webp';
+const imageTypes = 'image/jpeg,image/png,image/webp,image/gif';
 type Cover = Omit<PitchedIdea['visuals'], 'note' | 'leads'>;
 const coverQualityMinimum = 6;
 
@@ -32,6 +31,7 @@ export type DiscoveryReport = {
   grounded: number; duplicates: number; assessed: number; passed: number; held: number; rejected: number;
   excerpts: number; independentlyVerified: number; originalsChecked: number; coverFiles: number; coverVision: number;
   confirmedCovers: number; eligibleCovers: number; excellent: number; elapsedMs: number;
+  diversity?: ReturnType<typeof batchDiversity>;
 };
 
 export class LiveEditorial implements EditorialProvider {
@@ -48,6 +48,11 @@ export class LiveEditorial implements EditorialProvider {
     this.sources = new OriginalSources(new PublicHttp([...sourceAdapterHosts, ...config.sourceHosts], config.contact));
     this.catalogue = new MusicBrainz(new PublicHttp(['musicbrainz.org'], 'MILDINCIDENT-V2/0.2 (' + config.contact + ')'));
     this.research = this.vision = this.caption = this.music = Boolean(config.openaiKey);
+  }
+
+  private async download(photo: PhotoEvidence) {
+    const reply = await this.sources.http.get(photo.imageUrl!, PHOTO_BYTES_MAX, imageTypes);
+    return inspectImage(reply.bytes, { ...photo, imageUrl: reply.url }, true);
   }
 
   private async assessCover(idea: PitchedIdea, preset: Preset, report: DiscoveryReport): Promise<PitchedIdea> {
@@ -83,27 +88,28 @@ export class LiveEditorial implements EditorialProvider {
     let research: Cover | undefined;
     for (const { photo: record, subject } of options) {
       try {
-        const reply = await this.sources.http.get(record.imageUrl!, PHOTO_BYTES_MAX, imageTypes);
-        const photo = await inspectImage(reply.bytes, { ...record, imageUrl: reply.url });
-        report.coverFiles++;
-        if (!photo.bytes || !editorialResolution(photo.width, photo.height)) continue;
-        research ||= { check: 'research', strength: 'limited', coverSource: record.source };
-        const jpeg = await sharp(photo.bytes).resize({ width: 900, height: 900, fit: 'inside' }).jpeg({ quality: 79 }).toBuffer();
-        const vision = await this.model.inspect(subject, photo.evidence, jpeg);
-        report.coverVision++;
-        if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum) continue;
-        if (record.relevance !== 'exact' && !confirmSparseRecord(subject, record, vision.visibleIdentity)) continue;
-        photo.evidence.relevance = 'exact';
-        const rights = imageRights(photo.evidence, true);
-        if (rights.status === 'ready') {
-          const thumb = await sharp(jpeg).resize({ width: 320, height: 320, fit: 'inside' }).jpeg({ quality: 73 }).toBuffer();
-          best = { check: 'ready', strength: 'strong', preview: thumb.toString('base64'),
-            previewAlt: photo.evidence.title, coverCredit: rights.credit, coverSource: photo.evidence.source, coverQuality: vision.quality };
-          break;
-        }
-        if (!best || vision.quality > (best.coverQuality || 0)) {
-          best = { check: 'exact', strength: 'promising', coverSource: photo.evidence.source, coverQuality: vision.quality };
-        }
+        const cover = await imageWork.run('cover', async (): Promise<Cover | undefined> => {
+          const photo = await this.download(record);
+          report.coverFiles++;
+          if (!photo.bytes) return;
+          research ||= { check: 'research', strength: 'limited', coverSource: record.source };
+          if (!editorialResolution(photo.width, photo.height) && record.medium !== 'digital-artifact') return;
+          const jpeg = await visionImage(photo.bytes);
+          const vision = await this.model.inspect(subject, photo.evidence, jpeg);
+          report.coverVision++;
+          if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum || record.pageContextOnly) return;
+          if (record.relevance !== 'exact' && !confirmSparseRecord(subject, record, vision.visibleIdentity)) return;
+          photo.evidence.relevance = 'exact';
+          photo.evidence.vision = true;
+          const right = imageRights(photo.evidence, true);
+          const ready = editorialResolution(photo.width, photo.height) && right.status === 'ready';
+          const preview = ready || canPreview(photo.evidence) ? (await thumbnail(jpeg)).toString('base64') : undefined;
+          return { check: ready ? 'ready' : 'exact', strength: ready ? 'strong' : 'promising', preview,
+            previewAlt: preview ? photo.evidence.title : undefined, coverCredit: ready ? right.credit : undefined,
+            coverSource: photo.evidence.source, coverQuality: vision.quality };
+        });
+        if (cover?.check === 'ready') { best = cover; break; }
+        if (cover && (!best || (cover.coverQuality || 0) > (best.coverQuality || 0))) best = cover;
       } catch { unavailable = true; }
     }
     if (best) {
@@ -158,24 +164,29 @@ export class LiveEditorial implements EditorialProvider {
       for (const candidate of candidates) {
         const assessment = reviewed.get(candidate.id);
         if (assessment) report.assessed++;
-        const result = reviewResult(candidate, assessment);
+        const result = reviewResult(candidate, assessment, broad);
         if (result.decision === 'PASS') {
           report.passed++;
-          if (result.score >= 21) report.excellent++;
+          if (result.standout) report.excellent++;
           if (assessment?.verifiedBySearch) report.independentlyVerified++;
           const { idea } = candidate;
           const hingeSources = [...new Set([result.source, ...idea.commission.sketch.hingeSources])].slice(0, 2);
-          accepted.push({ idea: { ...idea, commission: { ...idea.commission, sketch: { ...idea.commission.sketch, hingeSources } } }, score: result.score });
+          const sketch = { ...idea.commission.sketch, ...assessment?.classification, hingeSources };
+          accepted.push({ idea: { ...idea, commission: { ...idea.commission, sketch } }, score: result.score, standout: result.standout });
         } else if (result.decision === 'HOLD') report.held++;
         else report.rejected++;
       }
       // The cheap editorial and diversity checks run before original image retrieval.
-      const shortlist = selectIdeas(accepted, seen, broad).slice(0, widen ? 3 : shortlistSize);
-      const entries = await Promise.all(shortlist.map(async ({ idea, score }) => ({
-        idea: await this.assessCover(idea, preset, report), score,
-      })));
-      report.originalsChecked += entries.length;
-      pool.push(...entries);
+      const proposed = selectIdeas([...pool, ...accepted], history, broad).filter(entry => accepted.includes(entry));
+      const backups = selectIdeas(accepted, seen, broad);
+      const shortlist = [...new Set([...proposed, ...backups])].slice(0, widen ? 3 : shortlistSize);
+      for (let index = 0; index < shortlist.length; index += 2) {
+        const entries = await Promise.all(shortlist.slice(index, index + 2).map(async entry => ({
+          ...entry, idea: await this.assessCover(entry.idea, preset, report),
+        })));
+        pool.push(...entries);
+        report.originalsChecked += entries.length;
+      }
     };
 
     try {
@@ -190,6 +201,7 @@ export class LiveEditorial implements EditorialProvider {
         }
       }
       const selected = selectIdeas(pool, history, broad);
+      report.diversity = batchDiversity(selected);
       if (!selected.length) {
         if (!report.grounded) throw new AppError(422, 'no_grounded_ideas', 'No researched pitch had a supported factual detail. Try a narrower brief or add an original source.');
         if (report.duplicates === report.grounded) {
@@ -205,7 +217,8 @@ export class LiveEditorial implements EditorialProvider {
     }
   }
 
-  async photos(story: Story, direction: string, example: PhotoEvidence | undefined, imageLimit = 8) {
+  async photos(story: Story, direction: string, example: PhotoEvidence | undefined, options: PhotoRunOptions | number = {}) {
+    const { imageLimit = 8, known, onAsset, onProgress } = typeof options === 'number' ? { imageLimit: options } : options;
     const subjects = subjectsFor(story.idea);
     const queries = [...new Set(subjects.flatMap(subject => photoQueries(subject, direction || story.direction, example, story.preset)
       .slice(0, subjects.length > 1 ? 2 : 7)))];
@@ -216,7 +229,9 @@ export class LiveEditorial implements EditorialProvider {
       ...subjects.slice(0, 3).map(subject => ({ name: 'Openverse source index', run: this.sources.searchIndex(
         subject.subject + ' ' + (subject.date.match(/\d{4}/)?.[0] || ''), subject.subject,
       ) })),
-      ...(primary.aliases[0] ? [{ name: 'Openverse source index', run: this.sources.searchIndex(primary.aliases[0], primary.subject) }] : []),
+      ...(primary.aliases[0] || story.idea.commission?.sketch?.imageMaker ? [{ name: 'Creator and alias index', run: this.sources.searchIndex(
+        primary.aliases[0] || primary.subject, primary.subject, story.idea.commission?.sketch?.imageMaker || undefined,
+      ) }] : []),
     ];
     const found = await Promise.allSettled(tasks.map(task => task.run));
     const unavailable = found.flatMap((result, i) => result.status === 'rejected' ? [tasks[i].name] : []);
@@ -240,6 +255,13 @@ export class LiveEditorial implements EditorialProvider {
       pageFailures: 0, records: 0, downloaded: 0, imageFailures: 0, undersized: 0, visionChecks: 0, visionFailures: 0, exact: 0, ready: 0,
     };
     const results: AssetWrite[] = [];
+    const save = (asset: AssetWrite) => {
+      if (asset.evidence.relevance === 'exact' && ['small', 'verified'].includes(asset.evidence.fileState || '')) stages.exact++;
+      if (asset.preview) stages.previews = (stages.previews || 0) + 1;
+      if (imageRights(asset.evidence, Boolean(asset.bytes)).status === 'ready') stages.ready++;
+      if (onAsset) onAsset(asset);
+      else results.push(asset);
+    };
     const originals = new Map<string, { photo: PhotoEvidence; subject: Idea }>();
     const urls = [...pages];
     for (let offset = 0; offset < urls.length; offset += 5) {
@@ -259,30 +281,25 @@ export class LiveEditorial implements EditorialProvider {
       }
     }
     stages.records = originals.size;
-    const classified = [...originals.values()].sort((a, b) =>
-      Number(b.photo.relevance === 'exact') - Number(a.photo.relevance === 'exact') ||
-      Number(imageRights(b.photo, true).status === 'ready') - Number(imageRights(a.photo, true).status === 'ready') ||
-      Number(b.photo.source === story.idea.visuals.coverSource) - Number(a.photo.source === story.idea.visuals.coverSource));
+    const verified = new Set(known || []);
+    const classified = orderPhotoCandidates([...originals.values()].filter(({ photo }) => !verified.has(photo.imageUrl!)), story.idea.visuals.coverSource);
     const identifiable = classified.filter(({ photo }) => photo.relevance === 'exact' || photo.relevance === 'contextual');
     const sparse = classified.filter(({ photo }) => photo.relevance === 'uncertain').slice(0, Math.min(2, imageLimit - 1));
     const perItem = subjects.length > 1 ? subjects.flatMap(subject => identifiable.find(candidate => candidate.subject.subject === subject.subject) || []) : [];
     const candidates = [...new Set([...perItem, ...identifiable])].slice(0, imageLimit - sparse.length).concat(sparse);
-    results.push(...classified.filter(entry => !candidates.includes(entry)).slice(0, 8).map(({ photo }) => declinedPhoto(photo)));
-    for (let offset = 0; offset < candidates.length; offset += 4) {
-      const inspected = await Promise.allSettled(candidates.slice(offset, offset + 4).map(async ({ photo, subject }) => {
-        const reply = await this.sources.http.get(photo.imageUrl!, PHOTO_BYTES_MAX, imageTypes);
-        const image = await inspectImage(reply.bytes, { ...photo, imageUrl: reply.url });
+    onProgress?.(0, candidates.length);
+    let completed = 0;
+    for (const { photo, subject } of candidates) {
+      let inspected: AssetWrite;
+      try {
+        inspected = await imageWork.run('research', async () => {
+        const image = await this.download(photo);
         stages.downloaded++;
-        if (!editorialResolution(image.width, image.height)) {
-          stages.undersized++;
-          image.evidence.relevance = 'rejected';
-          image.evidence.matchNote = 'The original is below the carousel resolution threshold.';
-          image.bytes = null;
-          return image;
-        }
-        if (this.vision && image.bytes) {
+        const small = !editorialResolution(image.width, image.height);
+        if (small) stages.undersized++;
+        if (this.vision && image.bytes && (!small || photo.medium || photo.previewAllowed || imageRights(photo, true).status === 'ready')) {
           try {
-            const jpeg = await sharp(image.bytes).resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+            const jpeg = await visionImage(image.bytes);
             const result = await this.model.inspect(subject, image.evidence, jpeg);
             stages.visionChecks++;
             image.evidence.vision = true;
@@ -304,19 +321,32 @@ export class LiveEditorial implements EditorialProvider {
           image.evidence.relevance = 'uncertain';
           image.evidence.matchNote = 'This original lead needs a successful vision check before it can be used.';
         }
-        if (photo.pageContextOnly || ['rejected', 'uncertain'].includes(image.evidence.relevance)) image.bytes = null;
+        const verifiedImage = !photo.pageContextOnly && ['exact', 'contextual'].includes(image.evidence.relevance);
+        image.evidence.fileState = verifiedImage ? small ? 'small' : 'verified' : 'unverified';
+        if (small && verifiedImage) {
+          image.evidence.matchNote += ` Native file is ${image.width} × ${image.height} pixels.`;
+        }
+        if (image.bytes && verifiedImage && canPreview(image.evidence)) image.preview = await thumbnail(image.bytes);
+        if (small || !verifiedImage || imageRights(image.evidence, true).status !== 'ready') image.bytes = null;
         return image;
-      }));
-      for (const result of inspected) {
-        if (result.status === 'fulfilled') results.push(result.value);
+        });
+      } catch (error) {
+        const busy = error instanceof AppError && error.code === 'media_busy';
+        if (busy) stages.busy = (stages.busy || 0) + 1;
         else stages.imageFailures++;
+        inspected = declinedPhoto({ ...photo, fileState: busy ? 'unverified' : 'unavailable',
+          matchNote: error instanceof AppError ? error.message : 'The original file could not be retrieved.' });
       }
+      save(inspected);
+      onProgress?.(++completed, candidates.length);
+    }
+    for (const { photo } of classified.filter(entry => !candidates.includes(entry)).slice(0, 8)) {
+      save(declinedPhoto({ ...photo, fileState: 'unverified' }));
     }
     if (stages.pageFailures) unavailable.push(stages.pageFailures + ' original page requests');
     if (stages.imageFailures) unavailable.push(stages.imageFailures + ' image requests or decodes');
     if (stages.visionFailures) unavailable.push(stages.visionFailures + ' vision checks');
-    stages.exact = results.filter(photo => photo.evidence.relevance === 'exact' && photo.bytes).length;
-    stages.ready = results.filter(photo => imageRights(photo.evidence, Boolean(photo.bytes)).status === 'ready').length;
+    if (stages.busy) unavailable.push(stages.busy + ' images deferred while processing was busy');
     console.info(JSON.stringify({ operation: 'photo_funnel', pages: pages.size, ...stages }));
     return { assets: results, feedback: { queries, examined: pages.size, duplicates: 0, unavailable: [...new Set(unavailable)], stages } };
   }
@@ -332,35 +362,61 @@ export class LiveEditorial implements EditorialProvider {
     return this.catalogue.shortlist(await this.model.musicLeads(story, photos, direction));
   }
 
-  async manual(idea: Idea, input: { source: string; imageUrl?: string; title: string; creator: string; note: string; date: string; exact: boolean }, file?: Buffer) {
-    const originals = await this.sources.originals(input.source, idea.subject).catch(() => []);
+  async manual(idea: Idea, input: { source?: string; imageUrl?: string; title: string; creator: string; note: string; date: string; exact: boolean; owned?: boolean }, file?: Buffer) {
+    if (input.owned) {
+      if (!file || !input.creator || !input.exact) throw new AppError(422, 'creator_upload', 'Add your local file, credit and exact-subject confirmation.');
+      const source = input.source || 'urn:mildincident:editor-upload';
+      const photo = await inspectImage(file, {
+        source, sourceName: 'Editor upload', imageUrl: null,
+        title: input.title, creator: input.creator, description: input.note, date: input.date,
+        relevance: 'exact', vision: false, viewpoint: 'other', visualScore: 0, fileState: 'verified',
+        matchNote: 'The editor confirmed the subject and ownership of this original file.', rights: ownedUploadRights(source),
+      });
+      photo.preview = await thumbnail(photo.bytes!);
+      return photo;
+    }
+    const source = input.source;
+    if (!source) throw new AppError(422, 'photo_source', 'Enter the original source or identify this upload as your own file.');
+    const originals = await this.sources.originals(source, idea.subject).catch(() => []);
     const original = input.imageUrl ? originals.find(photo => photo.imageUrl === input.imageUrl)
       : originals.find(photo => identify(idea, photo).relevance === 'exact') || originals[0];
     if (original?.imageUrl && (!input.imageUrl || original.imageUrl === input.imageUrl)) {
-      const response = await this.sources.http.get(original.imageUrl, PHOTO_BYTES_MAX, 'image/jpeg,image/png,image/webp')
+      const response = await this.sources.http.get(original.imageUrl, PHOTO_BYTES_MAX, imageTypes)
         .catch(error => { if (!file) throw error; return null; });
       if (response) {
         const details = { ...original, imageUrl: response.url };
         const { subject, relevance, matchNote } = identify(idea, details);
         const checked = await inspectImage(response.bytes, { ...details, relevance, matchNote,
-          itemSubject: relevance === 'exact' && subjectsFor(idea).length > 1 ? subject.subject : undefined });
+          itemSubject: relevance === 'exact' && subjectsFor(idea).length > 1 ? subject.subject : undefined }, true);
         const uploaded = file ? await inspectImage(file, details) : null;
         if (!uploaded || uploaded.checksum === checked.checksum) {
           if (['uncertain', 'rejected'].includes(checked.evidence.relevance)) {
             throw new AppError(422, 'photo_subject', 'This original record does not verify the exact subject. Try another source or add your documented file.');
           }
+          if (imageRights(checked.evidence, true).status === 'ready') checked.preview = await thumbnail(checked.bytes!);
           return checked;
         }
       }
     }
-    const reply = file ? null : await this.sources.http.get(input.imageUrl || input.source, PHOTO_BYTES_MAX, 'image/jpeg,image/png,image/webp');
+    const reply = file ? null : await this.sources.http.get(input.imageUrl || source, PHOTO_BYTES_MAX, imageTypes);
     const photo: PhotoEvidence = {
-      source: input.source, sourceName: new URL(input.source).hostname, imageUrl: reply?.url || null,
+      source, sourceName: new URL(source).hostname, imageUrl: reply?.url || null,
       title: input.title, creator: input.creator, description: input.note, date: input.date,
       relevance: input.exact && subjectsFor(idea).length === 1 ? 'exact' : 'uncertain', vision: false, viewpoint: 'other', visualScore: 0,
       matchNote: input.exact && subjectsFor(idea).length === 1 ? 'Original image identified by the editor.' : 'The exact subject has not been confirmed.',
-      rights: { kind: 'lead', url: input.source, license: '', statement: '', flags: [], checkedAt: new Date().toISOString() },
+      rights: { kind: 'lead', url: source, license: '', statement: '', flags: [], checkedAt: new Date().toISOString() },
     };
-    return inspectImage(file || reply!.bytes, photo);
+    return inspectImage(file || reply!.bytes, photo, !file);
+  }
+
+  async permittedOriginal(photo: PhotoEvidence, expected: string | null) {
+    return imageWork.run('manual', async () => {
+      const asset = await this.download(photo);
+      if (expected && asset.checksum !== expected) throw new AppError(409, 'photo_changed', 'The downloaded image changed. Find the current original before using it.');
+      if (!editorialResolution(asset.width, asset.height)) throw new AppError(422, 'image_resolution', 'This original is below the carousel resolution minimum.');
+      if (imageRights(asset.evidence, true).status !== 'ready') throw new AppError(422, 'photo_subject', 'The source must verify this exact image before it can join the carousel.');
+      asset.preview = await thumbnail(asset.bytes!);
+      return asset;
+    });
   }
 }

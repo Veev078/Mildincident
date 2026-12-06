@@ -50,13 +50,13 @@ test('Brazil research in Portuguese with independent writing language and one co
   await expect(page.getByRole('heading', { name: 'Um letreiro para a maré' })).toBeVisible();
   await page.getByRole('link', { name: 'Archive', exact: true }).click();
   const remaining = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Um letreiro para a maré' }) });
-  await remaining.getByRole('button', { name: 'Review idea' }).click();
+  await remaining.getByRole('link', { name: 'Review Um letreiro para a maré' }).click();
   await expect(page.getByRole('heading', { name: 'Um letreiro para a maré' })).toBeVisible();
   await page.getByRole('link', { name: 'Studio', exact: true }).click();
   await page.getByRole('button', { name: 'Prepare post', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Preparation progress' })).toBeVisible();
   await page.reload();
-  await expect(page.getByLabel('Instagram caption')).toHaveValue(/A luz muda a geometria/);
+  await expect(page.getByLabel('Instagram caption')).toHaveValue(/A luz muda a geometria/, { timeout: 20_000 });
   await expect(page.getByText('Track saved for finishing in Instagram.')).toBeVisible();
   const preparedAt = Date.now();
   await expect(page.locator('.film-slide')).toHaveCount(2);

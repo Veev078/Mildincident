@@ -49,12 +49,12 @@ test('broad selection protects pillars, eras and sources and respects scoped req
     score: grade,
   });
   const pool = [
-    entry('The folding chair', 'design', 'historical', false, 25, 'archive.example.org'),
-    entry('The candle signal', 'design', 'historical', false, 24, 'archive.example.org'),
-    entry('Rehearsing in a laundromat', 'music', 'contemporary', true, 24, 'music.example.org'),
-    entry('Codec arcade booth', 'digital-life', 'emerging', false, 23, 'games.example.org'),
-    entry('The glowing sign', 'design', 'contemporary', true, 23, 'archive.example.org'),
-    entry('Open workshop procession', 'design', 'contemporary', false, 22, 'maker.example.org'),
+    entry('The folding chair', 'design', 'historical', false, 25, 'example-archive.org'),
+    entry('The candle signal', 'design', 'historical', false, 24, 'example-archive.org'),
+    entry('Rehearsing in a laundromat', 'music', 'contemporary', true, 24, 'example-music.org'),
+    entry('Codec arcade booth', 'digital-life', 'emerging', false, 23, 'example-games.org'),
+    entry('The glowing sign', 'design', 'contemporary', true, 23, 'example-archive.org'),
+    entry('Open workshop procession', 'design', 'contemporary', false, 22, 'example-maker.org'),
   ];
   const broad = selectIdeas(pool, [], true);
   assert.equal(broad.filter(({ idea }) => idea.commission.sketch.era === 'historical').length, 1);
@@ -64,7 +64,9 @@ test('broad selection protects pillars, eras and sources and respects scoped req
   assert.equal(selectIdeas(pool, [], false).filter(({ idea }) => idea.commission.sketch.era === 'historical').length, 2);
   assert.equal(isBroadBrief({ preset: brazil, previous: [], direction: '' }), true);
   assert.equal(isBroadBrief({ preset: brazil, previous: [], direction: '1970s cinema' }), false);
-  assert.equal(isBroadBrief({ preset: { ...brazil, id: 'record-repairs' }, previous: [], direction: '' }), false);
+  assert.equal(isBroadBrief({ preset: { ...brazil, id: 'brazil-editor', name: 'Brazil Editor' }, previous: [], direction: '' }), true);
+  assert.equal(isBroadBrief({ preset: { ...brazil, id: 'record-repairs', niche: 'Needle and stylus repair', topics: ['repair', 'record players'] },
+    previous: [], direction: '' }), false);
   assert.equal(repeatedStory(pool[0].idea, { subject: 'Different angle', family: 'The folding chair' }), true);
   assert.equal(repeatedStory(pitched({ ...base, subject: 'Cartazes dobráveis do Recife', aliases: [] }, source),
     { subject: 'Recife cartazes dobraveis', declined: true }), true);
@@ -160,7 +162,8 @@ test('review filters a repeated archive cluster before cover requests and widens
   const old = sketch('The museum newspaper register', source + '/no-image', 'design');
   const stale = sketch('The night radio repair', source + '/stale', 'music');
   const first = sketch('The thumbprint on the lamp', source + '/first', 'design');
-  const fresh = sketch('Dancers filming at the station', source + '/second', 'digital-life');
+  const secondSource = 'https://scene.example.net/second';
+  const fresh = sketch('Dancers filming at the station', secondSource, 'digital-life');
   const attempts: boolean[] = [];
   const checked: string[] = [];
   t.mock.method(live.model, 'discover', async (...[, , widen]: Parameters<OpenAIEditorial['discover']>) => {
@@ -173,9 +176,12 @@ test('review filters a repeated archive cluster before cover requests and widens
   });
   t.mock.method(live.sources, 'support', async () => 'The source describes the maker decision and identifies the scene.');
   t.mock.method(live.model, 'review', async (candidates: import('../server/editorial-selection.ts').ReviewCandidate[]) =>
-    candidates.map(item => item.idea.subject === old.subject
-      ? assessment(item.id, item.evidence[0].url, { decision: 'REJECT', reason: 'Institutional history without a recognizable visual payoff.' })
-      : assessment(item.id, item.evidence[0].url)));
+    candidates.map(item => {
+      const { pillar, era, grain } = item.idea.commission.sketch;
+      return item.idea.subject === old.subject
+        ? assessment(item.id, item.evidence[0].url, { decision: 'REJECT', reason: 'Institutional history without a recognizable visual payoff.' })
+        : assessment(item.id, item.evidence[0].url, { classification: { pillar, era, grain } });
+    }));
   t.mock.method(live.sources, 'searchArchive', async () => []);
   t.mock.method(live.sources, 'originals', async (url: string) => {
     checked.push(url);
@@ -186,7 +192,7 @@ test('review filters a repeated archive cluster before cover requests and widens
   const output = await live.discover({ preset: brazil, previous: [stale.subject], direction: '',
     history: [{ subject: stale.subject, declined: true }] });
   assert.deepEqual(attempts, [false, true]);
-  assert.deepEqual(checked, [source + '/first', source + '/second']);
+  assert.deepEqual(checked, [source + '/first', secondSource]);
   assert.deepEqual(output.map(idea => idea.subject), [first.subject, fresh.subject]);
   assert.ok(output.every(idea => idea.visuals.check === 'ready' && idea.visuals.preview));
 });
@@ -234,7 +240,7 @@ test('original extraction, bad downloads, bounded sparse verification and rights
   }));
   const result = await live.photos(storyFor(idea), '', undefined);
   assert.deepEqual(result.feedback.stages, { pageFailures: 1, records: 3, downloaded: 2, imageFailures: 1,
-    undersized: 0, visionChecks: 2, visionFailures: 0, exact: 1, ready: 1 });
+    undersized: 0, visionChecks: 2, visionFailures: 0, exact: 1, ready: 1, previews: 1 });
   assert.equal(result.assets.find(result => result.evidence.title === 'Untitled')?.bytes, null);
   assert.equal(result.assets.find(result => result.evidence.title === 'Festa do Papel')?.evidence.relevance, 'exact');
 });

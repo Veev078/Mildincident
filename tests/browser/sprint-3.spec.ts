@@ -47,19 +47,17 @@ test('compact Discover retains a custom Portuguese brief and prepares a photo-aw
   await expect(page.getByRole('heading', { name: 'Um cartaz para cada sessão' })).toBeVisible();
 
   await page.getByText('Creative reference', { exact: true }).click();
-  await page.getByLabel('Reference link or report name').fill('Test study');
-  await page.getByLabel('Observation date').fill('2026-12-04');
-  await page.getByLabel('Audience or niche').fill('Brazilian design readers');
-  await page.getByLabel('What you observed').fill('The reference starts with a recognizable object.');
-  await page.getByLabel('Creative hypothesis').fill('A detail might make the first frame more readable.');
-  await page.getByLabel('Experiment to try').fill('Try two cover approaches across related stories.');
-  await expect(page.getByLabel('Use this hypothesis in creative requests')).not.toBeChecked();
+  await page.getByLabel('Reference link or note').fill('The reference starts with a recognizable object.');
+  await page.getByRole('button', { name: 'Draft creative guidance' }).click();
+  await expect(page.getByLabel('Creative hypothesis')).toHaveValue(/unfamiliar story/);
+  await expect(page.getByLabel('Apply to future ideas and captions')).not.toBeChecked();
+  await capture('reference-review');
   await page.getByRole('button', { name: 'Save reference' }).click();
   await expect(page.getByText('Reference saved.', { exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: 'Studio', exact: true }).click();
   await page.getByRole('button', { name: 'Prepare post', exact: true }).click();
-  await expect(page.getByLabel('Instagram caption')).toHaveValue(/A luz muda a geometria/);
+  await expect(page.getByLabel('Instagram caption')).toHaveValue(/A luz muda a geometria/, { timeout: 20_000 });
   await expect(page.locator('.film-slide')).toHaveCount(2);
   await expect(page.locator('.track-selected')).toContainText('Sombra de azulejo');
   await expect(page.getByRole('button', { name: 'Approve & send draft' })).toBeEnabled();

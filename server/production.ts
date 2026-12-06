@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
+import { preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type PhotoResearchProgress, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
 import { suggestedSequence } from '../shared/production.ts';
-import { now, publicAsset, Store } from './db.ts';
+import { now, publicAsset, Store, type AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
 import { nearDuplicate } from './images.ts';
 import type { EditorialProvider } from './providers/types.ts';
-import { imageRights } from './rights.ts';
 
 export const rightsOrder = { ready: 0, attention: 1, research: 2 };
 const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
@@ -21,6 +20,8 @@ export class StudioProduction {
     this.editorial = editorial;
   }
 
+  isIdle() { return this.pending.size === 0 && this.preparing.size === 0; }
+
   async once<T>(key: string, run: () => Promise<T>) {
     if (this.pending.has(key)) throw new AppError(409, 'in_progress', 'This operation is already running. Wait for its result.');
     this.pending.add(key);
@@ -33,50 +34,78 @@ export class StudioProduction {
     return story.media.slides.flatMap(slide => assets.get(slide.id) || []);
   }
 
-  async photos(story: Story, direction: string, example?: PhotoEvidence) {
+  savePhoto(story: Story, photo: AssetWrite) {
+    return this.store.transaction(() => {
+      const current = this.current(story);
+      this.store.assertWritable(current);
+      const existing = this.store.assetMetadataList(story.id);
+      const prior = photo.evidence.imageUrl ? existing.find(asset => asset.imageUrl === photo.evidence.imageUrl) : undefined;
+      const duplicate = photo.checksum && existing.some(asset => asset.id !== prior?.id &&
+        (asset.checksum === photo.checksum || nearDuplicate(asset.perceptualHash, photo.perceptualHash)));
+      if (prior) {
+        const refreshed = photo.evidence;
+        if (!photo.checksum && (prior.hasImage || prior.hasPreview || prior.checksum)) return 'duplicate';
+        if (photo.checksum && prior.checksum && prior.checksum !== photo.checksum) {
+          const { id: _id, hasImage: _image, hasPreview: _preview, eligibility: _rights, width: _width, height: _height, ...evidence } = publicAsset(prior);
+          this.store.updateEvidence(current, prior.id, { ...evidence,
+            rights: { ...evidence.rights, flags: ['The original file changed after this version was checked. Replace this image.'] },
+          });
+          return 'duplicate';
+        }
+        if (prior.rights.kind === 'permission' && !refreshed.rights.flags.length) refreshed.rights = prior.rights;
+        if (!prior.hasImage && !duplicate && (photo.bytes || (photo.preview && !prior.hasPreview) || (photo.checksum && !prior.checksum))) {
+          this.store.resolvePhotoLead(current, prior.id, photo);
+          return 'added';
+        }
+        if (!prior.checksum || !['uncertain', 'rejected'].includes(refreshed.relevance) || refreshed.vision) {
+          this.store.updateEvidence(current, prior.id, refreshed);
+        }
+        return 'duplicate';
+      }
+      if (duplicate) return 'duplicate';
+      if (existing.length >= 48) return 'limit';
+      return this.store.addAsset(story.id, photo) ? 'added' : 'duplicate';
+    });
+  }
+
+  photoResearch(story: Story) {
+    const saved = this.store.photoResearch(story.id);
+    if (saved?.state !== 'running' || this.pending.has(story.id + '/photos')) return saved;
+    const recovered: PhotoResearchProgress = { ...saved, state: 'interrupted', message: 'Photo research stopped. Saved images are still here. Search again to continue.' };
+    this.store.savePhotoResearch(story.id, recovered);
+    return recovered;
+  }
+
+  photos(story: Story, direction: string, example?: PhotoEvidence) {
     this.store.assertWritable(story);
     return this.once(story.id + '/photos', async () => {
-      const result = await this.editorial.photos(story, direction, example);
-      this.store.transaction(() => {
-        const current = this.current(story);
-        this.store.assertWritable(current);
-        const existing = this.store.assets(story.id);
-        const eligibleOrder = result.assets.sort((a, b) =>
-          rightsOrder[imageRights(a.evidence, Boolean(a.bytes)).status] - rightsOrder[imageRights(b.evidence, Boolean(b.bytes)).status]
-          || b.evidence.visualScore - a.evidence.visualScore);
-        for (const photo of eligibleOrder) {
-          const index = existing.findIndex(asset => asset.imageUrl === photo.evidence.imageUrl);
-          const prior = existing[index];
-          const duplicate = photo.bytes && existing.some(asset => asset.id !== prior?.id &&
-            (asset.checksum === photo.checksum || nearDuplicate(asset.perceptualHash, photo.perceptualHash)));
-          if (prior && !prior.bytes && photo.bytes && !duplicate) {
-            existing[index] = this.store.resolvePhotoLead(current, prior.id, photo);
-            continue;
-          }
-          if (prior && prior.checksum === photo.checksum) {
-            if (prior.bytes && !photo.bytes && photo.evidence.relevance === 'uncertain' && !photo.evidence.vision) continue;
-            const grant = prior.rights.kind === 'permission' && !photo.evidence.rights.flags.length ? prior.rights : photo.evidence.rights;
-            this.store.updateEvidence(current, prior.id, { ...photo.evidence, rights: grant });
-            result.feedback.duplicates++;
-            continue;
-          }
-          if (prior && photo.checksum && prior.checksum) {
-            const { id: _id, hasImage: _image, eligibility: _rights, width: _width, height: _height, ...evidence } = publicAsset(prior);
-            this.store.updateEvidence(current, prior.id, {
-              ...evidence,
-              rights: { ...evidence.rights, flags: ['The original file changed after this version was verified. Replace this image.'] },
-            });
-          }
-          if (prior || duplicate) {
-            result.feedback.duplicates++;
-            continue;
-          }
-          if (existing.length >= 48) break;
-          const saved = this.store.addAsset(story.id, photo);
-          if (saved) existing.push(saved);
-        }
-      });
-      return result.feedback;
+      let progress: PhotoResearchProgress = { state: 'running', completed: 0, message: 'Finding original sources.' };
+      const record = (data: Partial<PhotoResearchProgress>) => {
+        progress = { ...progress, ...data };
+        this.store.savePhotoResearch(story.id, progress);
+      };
+      record({});
+      const known = this.store.assetList(story.id).flatMap(asset => asset.eligibility.status === 'ready' && asset.imageUrl ? [asset.imageUrl] : []);
+      let duplicates = 0;
+      let limited = false;
+      const onAsset = (asset: AssetWrite) => {
+        const result = this.savePhoto(story, asset);
+        if (result === 'duplicate') duplicates++;
+        if (result === 'limit') limited = true;
+      };
+      try {
+        const result = await this.editorial.photos(story, direction, example, {
+          known, onAsset, onProgress: (completed, total) => record({ completed, total, message: 'Checking original images.' }),
+        });
+        for (const asset of result.assets) onAsset(asset);
+        result.feedback.duplicates += duplicates;
+        if (limited) result.feedback.unavailable.push('This story has reached its photo research limit.');
+        record({ state: 'complete', message: 'Photo research finished.', feedback: result.feedback });
+        return result.feedback;
+      } catch (error) {
+        record({ state: 'interrupted', message: error instanceof AppError ? error.message : 'Photo research stopped. Saved images are still here. Try again.' });
+        throw error;
+      }
     });
   }
 
@@ -86,7 +115,8 @@ export class StudioProduction {
       throw new AppError(400, 'caption_photos', 'Choose photographs from this story before requesting a caption.');
     }
     return this.once(story.id + '/caption', async () => {
-      const result = await this.editorial.write(story, story.preset, { ...options, photos, guidance: this.store.creativeGuidance(story.brandId) });
+      const result = await this.editorial.write(story, story.preset, { ...options, photos, guidance: this.store.creativeGuidance(story.brandId),
+        referenceGuidance: this.store.referenceGuidance(story.brandId, story.presetId) });
       return { ...result, basis: photos.length ? 'photos' as const : 'provisional' as const };
     });
   }

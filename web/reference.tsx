@@ -1,68 +1,98 @@
-import React, { useRef, useState, type FormEvent } from 'react';
-import type { CreativeReference } from '../shared/domain.ts';
+import React, { useState, type FormEvent } from 'react';
+import type { Preset } from '../shared/domain.ts';
+import type { ReferenceDraft, ReferenceEntry } from '../shared/intake.ts';
 import { api, message } from './api.ts';
+import { IntakeMaterial, requestDraft } from './intake-material.tsx';
 
-export function CreativeReferenceForm({ endpoint, screenshotEnabled }: { endpoint: string; screenshotEnabled: boolean }) {
-  const [entry, setEntry] = useState<CreativeReference | null>();
+export function CreativeReferenceForm({ endpoint, preset, screenshotEnabled }: {
+  endpoint: string; preset: Preset; screenshotEnabled: boolean;
+}) {
+  const [entries, setEntries] = useState<ReferenceEntry[]>();
+  const [draft, setDraft] = useState<ReferenceDraft>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [screenshot, setScreenshot] = useState<File | null>(null);
-  const [visualNote, setVisualNote] = useState('');
-  const observation = useRef<HTMLTextAreaElement>(null);
-  async function inspect() {
-    if (!screenshot) return;
-    setBusy(true); setError(''); setVisualNote('');
-    try {
-      const result = await api<{ observation: string }>(endpoint + '/screenshot', { method: 'POST', body: screenshot });
-      setVisualNote(result.observation);
-    } catch (error) { setError(message(error)); } finally { setBusy(false); }
-  }
+  const [version, setVersion] = useState(0);
+  const entriesPath = endpoint + '/entries';
   async function load() {
-    setError(''); setBusy(true);
-    try { setEntry(await api<CreativeReference | null>(endpoint)); }
-    catch (error) { setError(message(error)); } finally { setBusy(false); }
+    setError('');
+    try { setEntries(await api<ReferenceEntry[]>(entriesPath)); }
+    catch (problem) { setError(message(problem)); }
+  }
+  function saved(entry: ReferenceEntry) {
+    setEntries(previous => [entry, ...(previous || []).filter(item => item.id !== entry.id)]);
   }
   async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError(''); setNotice('');
+    event.preventDefault();
+    if (!draft) return;
+    setBusy(true); setError(''); setNotice('');
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     try {
-      const updated = await api<CreativeReference>(endpoint, { method: 'PUT',
-        body: { ...fields, active: fields.active === 'on', revision: entry?.revision ?? 0 } });
-      setEntry(updated); setNotice('Reference saved.');
-    } catch (error) { setError(message(error)); } finally { setBusy(false); }
+      const entry = await api<ReferenceEntry>(entriesPath, { method: 'POST', body: {
+        ...draft, ...fields, observedOn: fields.observedOn || null,
+        active: fields.active === 'on', presetId: fields.presetId || null,
+      } });
+      saved(entry); setDraft(undefined); setVersion(current => current + 1);
+      setNotice(entry.active ? 'Reference saved and applied.' : 'Reference saved.');
+    } catch (problem) { setError(message(problem)); }
+    finally { setBusy(false); }
   }
+  async function apply(entry: ReferenceEntry) {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      saved(await api<ReferenceEntry>(entriesPath + '/' + entry.id, { method: 'PATCH', body: { revision: entry.revision, active: !entry.active } }));
+      setNotice(entry.active ? 'Reference paused.' : 'Reference applied.');
+    } catch (problem) { setError(message(problem)); }
+    finally { setBusy(false); }
+  }
+  const applicable = entries?.filter(entry => !entry.presetId || entry.presetId === preset.id);
+  const applied = applicable?.filter(entry => entry.active).length || 0;
   return <details className="sources sourced-story creative-reference" onToggle={event => {
-    if (event.currentTarget.open && entry === undefined && !busy) void load();
+    if (event.currentTarget.open && entries === undefined) void load();
   }}>
-    <summary>Creative reference {entry?.active && <span>Active · v{entry.revision}</span>}</summary>
-    <p className="reference-note">Record an observation from a Muse report, reference post, screenshot or V2 results. You can use its hypothesis in future discovery and caption requests.</p>
-    {error && <p className="error" role="alert">{error} <button className="button quiet" type="button" onClick={load}>Reload reference</button></p>}
-    {entry === undefined ? <p role="status">{busy ? 'Loading reference…' : ''}</p> : <form key={entry?.revision ?? 0} className="small-form" onSubmit={save}>
-      <div className="form-columns"><label>Reference link or report name<input name="source" maxLength={240} required defaultValue={entry?.source} /></label>
-        <label>Observation date<input name="observedOn" type="date" required defaultValue={entry?.observedOn} /></label></div>
-      <label>Audience or niche<input name="audience" maxLength={180} required defaultValue={entry?.audience} /></label>
-      <div className="form-columns"><label>What you observed<textarea ref={observation} name="observation" maxLength={700} rows={3} required defaultValue={entry?.observation} /></label>
-        <label>Visible metrics, if any<textarea name="metrics" maxLength={300} rows={3} placeholder="Leave blank when unavailable" defaultValue={entry?.metrics} /></label></div>
-      {screenshotEnabled && <details className="sources"><summary>Read a screenshot</summary>
-        <label>Screenshot<input type="file" accept="image/jpeg,image/png,image/webp" onChange={event => {
-          setScreenshot(event.target.files?.[0] || null); setVisualNote('');
-        }} /></label>
-        <p>The connected vision provider drafts observations for you to review. Studio keeps the notes you save.</p>
-        <button type="button" className="button" disabled={!screenshot || busy} onClick={inspect}>Draft visual notes</button>
-        {visualNote && <div className="suggestion"><p>{visualNote}</p><button type="button" className="button" onClick={() => {
-          if (!observation.current) return;
-          observation.current.value = [observation.current.value, visualNote].filter(Boolean).join('\n\n').slice(0, 700);
-          setVisualNote('');
-        }}>Add to observations</button></div>}
-      </details>}
-      <div className="form-columns"><label>Creative hypothesis<textarea name="hypothesis" maxLength={500} rows={3} required defaultValue={entry?.hypothesis} /></label>
-        <label>Experiment to try<textarea name="experiment" maxLength={420} rows={3} required defaultValue={entry?.experiment} /></label></div>
-      <div className="form-columns"><label>Confidence<select name="confidence" defaultValue={entry?.confidence || 'low'}>
-        <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
-        <label className="reference-opt-in"><input name="active" type="checkbox" defaultChecked={entry?.active} /> Use this hypothesis in creative requests</label></div>
-      <button className="button" disabled={busy}>Save reference</button>
+    <summary>Creative reference {applied > 0 && <span>{applied} active</span>}</summary>
+    <div hidden={Boolean(draft)}>
+      <IntakeMaterial key={version} label="Reference link or note" placeholder="Paste a post link or a creative observation."
+        directionLabel="What you like" action="Draft creative guidance" screenshotEnabled={screenshotEnabled} busy={busy}
+        onDraft={async material => {
+          setBusy(true); setError(''); setNotice('');
+          try { setDraft(await requestDraft<ReferenceDraft>(endpoint, material, { presetId: preset.id })); }
+          finally { setBusy(false); }
+        }} />
+      <button className="button quiet" type="button" disabled={busy} onClick={() => {
+        setError(''); setNotice(''); setDraft({ source: 'Editor note', audience: preset.audience, basis: 'editor note',
+          observedOn: null, observation: '', hypothesis: '', experiment: '', metrics: '', confidence: 'low' });
+      }}>Enter guidance manually</button>
+    </div>
+    {draft && <form className="small-form" onSubmit={save}>
+      <label>Creative hypothesis<textarea name="hypothesis" rows={2} maxLength={500} defaultValue={draft.hypothesis} required /></label>
+      <div className="form-columns"><label>Scope<select name="presetId" defaultValue={preset.id}>
+        <option value={preset.id}>{preset.name}</option><option value="">Entire brand</option></select></label>
+      <label className="reference-opt-in"><input name="active" type="checkbox" /> Apply to future ideas and captions</label></div>
+      <details className="sources" open={!draft.observation || undefined}><summary>Observation, experiment and evidence</summary>
+        <label>Observation<textarea name="observation" rows={2} maxLength={700} defaultValue={draft.observation} required /></label>
+        <label>Experiment to try<textarea name="experiment" rows={2} maxLength={420} defaultValue={draft.experiment} required /></label>
+        <label>Reference link or report name<input name="source" maxLength={240} defaultValue={draft.source} required /></label>
+        <div className="form-columns"><label>Observation date<input name="observedOn" type="date" defaultValue={draft.observedOn || ''} /></label>
+          <label>Audience or niche<input name="audience" maxLength={180} defaultValue={draft.audience} required /></label></div>
+        <div className="form-columns"><label>Documented metrics<textarea name="metrics" rows={2} maxLength={300} defaultValue={draft.metrics} /></label>
+          <label>Confidence<select name="confidence" defaultValue={draft.confidence}>
+            <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label></div>
+      </details>
+      <div className="button-row"><button className="button" disabled={busy}>Save reference</button>
+        <button type="button" className="button quiet" onClick={() => { setDraft(undefined); setError(''); }} disabled={busy}>Back to reference</button></div>
     </form>}
+    {error && <p className="error" role="alert">{error} <button className="button quiet" type="button" onClick={load}>Reload references</button></p>}
     {notice && <p className="reference-note" role="status">{notice}</p>}
+    {applicable?.length ? <details className="sources">
+      <summary>Saved for this preset and brand ({applicable.length})</summary>
+      {applied >= 4 && <p className="reference-note">A brief uses up to four recent active references, starting with this preset.</p>}
+      {applicable.map(entry => <details className="sources" key={entry.id}>
+        <summary>{entry.source} · {entry.presetId ? preset.name : 'Entire brand'} · {entry.active ? 'Applied' : 'Saved'}</summary>
+        <p>{entry.observation}</p><p className="reference-note">{entry.hypothesis}</p><p className="reference-note">{entry.experiment}</p>
+        {entry.metrics && <p className="reference-note">Documented metrics · {entry.metrics}</p>}
+        <button className="button quiet" disabled={busy} onClick={() => apply(entry)}>{entry.active ? 'Pause reference' : 'Apply reference'}</button>
+      </details>)}
+    </details> : null}
   </details>;
 }

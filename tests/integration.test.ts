@@ -10,10 +10,13 @@ import sharp from 'sharp';
 import { createApp } from '../server/app.ts';
 import { configuration, presets, previousPresets } from '../server/config.ts';
 import { Store } from '../server/db.ts';
-import { FixtureDrafts, FixtureEditorial, fixtureIdeas } from '../server/providers/fixtures.ts';
+import { FixtureDrafts, FixtureEditorial, fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
+import { inspectImage } from '../server/images.ts';
+import { AppError } from '../server/errors.ts';
+import type { PhotoRunOptions } from '../server/providers/types.ts';
 import type { BufferMedia } from '../server/providers/buffer.ts';
 import type { Target } from '../server/config.ts';
-import { preparationActive, type CaptionOptions, type Preset, type Story, type Workspace } from '../shared/domain.ts';
+import { preparationActive, type CaptionOptions, type PhotoEvidence, type Preset, type Story, type Workspace } from '../shared/domain.ts';
 
 class DraftSpy extends FixtureDrafts {
   creates = 0;
@@ -90,6 +93,123 @@ async function setup(t: TestContext, fixture = true, editorial?: FixtureEditoria
   }
   return { call, login, checked, store, drafts, databasePath, config };
 }
+
+test('Studio approval replays a saved decision without reapplying it or accepting stale changes', async t => {
+  const { call, login, checked, store } = await setup(t);
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'forgotten-pop-culture', direction: 'Analog television' });
+  const path = brand + '/stories/' + idea.id;
+  const approve = { decision: 'approved', revision: idea.revision };
+  const changed = await checked<Workspace>(path, 'PATCH', { revision: idea.revision, title: 'Edited before choosing' });
+  assert.equal((await call(path + '/decision', 'POST', approve)).status, 409);
+  assert.equal((await checked<Workspace>(path)).story.status, 'candidate');
+
+  const selection = { ...approve, revision: changed.story.revision };
+  const [first, replay] = await Promise.all([
+    checked<Workspace>(path + '/decision', 'POST', selection),
+    checked<Workspace>(path + '/decision', 'POST', selection),
+  ]);
+  assert.equal(first.story.status, 'approved');
+  assert.equal(first.story.revision, replay.story.revision);
+  const edited = await checked<Workspace>(path, 'PATCH', { revision: first.story.revision, caption: 'Keep this saved caption.' });
+  const reopened = await checked<Workspace>(path + '/decision', 'POST', selection);
+  assert.deepEqual(reopened.story, edited.story);
+  assert.equal((await call(path + '/decision', 'POST', { decision: 'declined', revision: edited.story.revision })).status, 409);
+  assert.equal(store.db.prepare("SELECT count(*) AS total FROM preference_events WHERE story_id=? AND event='approve'").get(idea.id)?.total, 1);
+  assert.equal((await call('/brands/separate/stories/' + idea.id + '/decision', 'POST', selection)).status, 404);
+});
+
+test('background photo research saves results incrementally and recovers an interrupted workspace without duplicates', async t => {
+  const release = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<void>();
+  const image = await sharp({ create: { width: 800, height: 750, channels: 3, background: '#6b573c' } }).png().toBuffer();
+  class InterruptibleEditorial extends FixtureEditorial {
+    override async photos(story: Story, direction: string, example?: PhotoEvidence, options?: PhotoRunOptions) {
+      if (direction !== 'interrupt') return super.photos(story, direction, example);
+      options?.onProgress?.(0, 2);
+      options?.onAsset?.(await inspectImage(image, fixturePhoto(story.idea, 0)));
+      options?.onProgress?.(1, 2);
+      saved.resolve();
+      await release.promise;
+      throw new AppError(503, 'source_unavailable', 'Original lookup interrupted.');
+    }
+  }
+  const { call, login, checked, store } = await setup(t, true, new InterruptibleEditorial());
+  t.after(() => release.resolve());
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + idea.id;
+  await checked(path + '/decision', 'POST', { decision: 'approved', revision: idea.revision });
+  const start = await call(path + '/photos', 'POST', { direction: 'interrupt', background: true });
+  assert.equal(start.status, 202);
+  assert.equal((await start.json()).photoResearch.state, 'running');
+  await saved.promise;
+  const partial = await checked<Workspace>(path);
+  assert.equal(partial.photoResearch?.completed, 1);
+  assert.equal(partial.assets.length, 1);
+  assert.equal(partial.assets[0].eligibility.status, 'ready');
+  assert.equal((await call(path + '/photos', 'POST', { direction: 'interrupt', background: true })).status, 202);
+  release.resolve();
+  let interrupted = await checked<Workspace>(path);
+  for (let attempt = 0; attempt < 30 && interrupted.photoResearch?.state === 'running'; attempt++) {
+    await setTimeout(10);
+    interrupted = await checked<Workspace>(path);
+  }
+  assert.equal(interrupted.photoResearch?.state, 'interrupted');
+  assert.equal(interrupted.assets[0].id, partial.assets[0].id);
+  store.savePhotoResearch(idea.id, { state: 'running', completed: 1, total: 2, message: 'An operation from before restart' });
+  const reopened = await checked<Workspace>(path);
+  assert.equal(reopened.photoResearch?.state, 'interrupted');
+  assert.equal(reopened.assets.length, 1);
+});
+
+test('creator-owned local uploads are ready with credit and private thumbnails without an original URL', async t => {
+  const { call, login, checked } = await setup(t);
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + idea.id;
+  await checked(path + '/decision', 'POST', { decision: 'approved', revision: idea.revision });
+  const bytes = await sharp({ create: { width: 800, height: 700, channels: 3, background: '#402e19' } }).png().toBuffer();
+  const form = new FormData();
+  form.set('file', new Blob([new Uint8Array(bytes)], { type: 'image/png' }), 'original.png');
+  form.set('metadata', JSON.stringify({ title: 'Local original', creator: 'Test Creator', note: '', date: '', exact: true, owned: true }));
+  const workspace = await checked<Workspace>(path + '/manual-photo', 'POST', form);
+  const [asset] = workspace.assets;
+  assert.equal(asset.eligibility.status, 'ready');
+  assert.match(asset.eligibility.credit, /Test Creator/);
+  assert.equal(asset.imageUrl, null);
+  const preview = await call(path + `/assets/${asset.id}/thumbnail`);
+  assert.equal(preview.status, 200);
+  assert.equal((await sharp(Buffer.from(await preview.arrayBuffer())).metadata()).width, 384);
+});
+
+test('Archive reuses an existing verified Studio thumbnail and scopes it to the story brand', async t => {
+  const { call, login, checked, store } = await setup(t);
+  await login();
+  const [withCover, idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  assert.ok(withCover.idea.visuals.hasPreview);
+  assert.equal((await call(brand + '/stories/' + withCover.id + '/cover')).status, 200);
+  const path = brand + '/stories/' + idea.id;
+  assert.equal((await call(path + '/cover')).status, 404);
+  await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: idea.revision });
+  const workspace = await checked<Workspace>(path + '/photos', 'POST', { direction: '' });
+  const photo = workspace.assets.find(asset => asset.eligibility.status === 'ready')!;
+  const stored = store.db.prepare('SELECT preview FROM assets WHERE id=?').get(photo.id)?.preview;
+  assert.ok(stored instanceof Uint8Array);
+  assert.ok(workspace.story.idea.visuals.hasPreview);
+  const listed = (await checked<Story[]>(brand + '/stories')).find(story => story.id === idea.id);
+  assert.ok(listed?.idea.visuals.hasPreview);
+  assert.equal(listed?.idea.visuals.preview, undefined);
+  const response = await call(path + '/cover');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') || '', /^image\/jpeg/);
+  const preview = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+  assert.ok(preview.width < photo.width);
+  assert.equal((await call('/brands/separate/stories/' + idea.id + '/cover')).status, 404);
+  store.db.prepare("UPDATE assets SET evidence=json_set(evidence, '$.rights.flags', json_array('License withdrawn')) WHERE story_id=?").run(idea.id);
+  assert.equal((await checked<Workspace>(path)).story.idea.visuals.hasPreview, undefined);
+  assert.equal((await call(path + '/cover')).status, 404);
+});
 
 test('empty store, scoped discovery, persistent editing, provenance and one approved unscheduled fixture draft', async t => {
   const { checked, login, call, store, drafts, databasePath, config } = await setup(t);
@@ -429,12 +549,12 @@ test('the selection-first migration upgrades untouched defaults and preserves ed
   const [story] = original.addIdeas('mildincident', oldBrazil, '', fixtureIdeas(oldBrazil, '', []).slice(0, 1));
   const saved = original.edit('mildincident', story.id, story.revision, { decision: 'approved' });
   original.edit('mildincident', saved.id, saved.revision, { caption: 'The editor’s saved caption.' });
-  original.db.exec('PRAGMA user_version = 2');
+  original.db.exec('ALTER TABLE assets DROP COLUMN preview; PRAGMA user_version = 2');
   original.db.close();
 
   const reopened = new Store(path, false, brands);
   t.after(() => reopened.db.close());
-  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 3);
+  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 4);
   assert.deepEqual(reopened.preset('mildincident', 'brazil'), { ...presets.find(item => item.id === 'brazil'), revision: 2 });
   assert.deepEqual(reopened.preset('separate', 'brazil'), { ...oldBrazil, revision: 2 });
   assert.equal(reopened.preset('mildincident', 'art-design').visual, 'Use the independent photographer’s notes.');

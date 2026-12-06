@@ -29,7 +29,7 @@ export function proposed(idea: PitchedIdea) {
 export function assessment(id: number, verifiedSource: string | null, patch: Partial<Assessment> = {}): Assessment {
   return {
     id, verifiedSource, decision: 'PASS', reason: 'An exact maker decision and an original frame support the pitch.',
-    rescue: null, scores: {
+    rescue: null, classification: null, scores: {
       culturalRelevance: 2, novelty: 3, visualStrength: 3, accessibility: 3, specificity: 3,
       emotionalResonance: 2, shareability: 2, taste: 3, photoFeasibility: 3, diversity: 2,
     }, ...patch,

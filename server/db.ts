@@ -2,16 +2,19 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { emptyCreative, presetInput, type CaptionBasis, type CreativeReference, type CreativeGuidance, type Asset, type Brand, type Creative, type DiscoveryHistory, type Idea, type Media, type MusicChoice, type PhotoEvidence, type Preset, type PresetInput, type Receipt, type ReceiptState, type Story } from '../shared/domain.ts';
+import { emptyCreative, presetInput, type CaptionBasis, type CreativeReference, type CreativeGuidance, type Asset, type Brand, type Creative, type DiscoveryHistory, type Idea, type Media, type MusicChoice, type PhotoEvidence, type PhotoResearchProgress, type Preset, type PresetInput, type Receipt, type ReceiptState, type Story } from '../shared/domain.ts';
 import { presets, previousPresets, type Target } from './config.ts';
 import { AppError } from './errors.ts';
-import { imageRights } from './rights.ts';
+import { sourceHost } from './editorial-selection.ts';
+import { canPreview, imageRights } from './rights.ts';
+import type { ReferenceDraft, ReferenceEntry } from '../shared/intake.ts';
 
 type Row = Record<string, unknown>;
 export type StoredAsset = Asset & { checksum: string | null; perceptualHash: string | null; bytes: Buffer | null };
 export type AssetWrite = {
   evidence: PhotoEvidence; width: number; height: number;
   checksum: string | null; perceptualHash: string | null; bytes: Buffer | null;
+  preview?: Buffer | null;
 };
 export type Snapshot = {
   target: Target; text: string; slides: Array<{ id: string; checksum: string; alt: string; x: number; y: number }>;
@@ -24,6 +27,16 @@ export const now = () => new Date().toISOString();
 const defaultMedia: Media = { frame: 'portrait', slides: [] };
 const applicationId = 0x4d495632;
 const identityPart = (value: string) => value.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const assetColumns = 'id,evidence,width,height,checksum,perceptual_hash,(bytes IS NOT NULL) AS has_image,(preview IS NOT NULL) AS has_preview';
+const bufferView = (value: Uint8Array) => Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+const verifiedThumbnail = `assets.story_id=stories.id AND assets.preview IS NOT NULL
+  AND permitted_thumbnail(assets.evidence, assets.bytes IS NOT NULL)`;
+const storyProjection = `
+  id, brand_id, preset_id, preset_snapshot, direction, status,
+  json_remove(idea, '$.visuals.preview', '$.visuals.hasPreview') AS idea,
+  (coalesce(json_type(idea, '$.visuals.preview') = 'text', 0) OR
+    (status='approved' AND EXISTS (SELECT 1 FROM assets WHERE ${verifiedThumbnail}))) AS has_preview,
+  caption, media, revision, creative, created_at, updated_at`;
 
 function presetFrom(row: Row): Preset {
   return { ...JSON.parse(String(row.profile)), id: String(row.id), revision: Number(row.revision) };
@@ -48,13 +61,15 @@ function storyFrom(row: Row): Story {
 
 function assetFrom(row: Row): StoredAsset {
   const evidence = JSON.parse(String(row.evidence)) as PhotoEvidence;
-  const hasBytes = row.bytes instanceof Uint8Array;
-  const hasImage = hasBytes || row.has_image === 1;
+  const bytes = row.bytes instanceof Uint8Array ? bufferView(row.bytes) : null;
+  const hasImage = Boolean(bytes) || row.has_image === 1;
+  const eligibility = imageRights(evidence, hasImage);
+  const hasPreview = (row.has_preview === 1 || hasImage) && (eligibility.status === 'ready' || canPreview(evidence));
   return {
-    ...evidence, id: String(row.id), width: Number(row.width), height: Number(row.height), hasImage,
-    eligibility: imageRights(evidence, hasImage),
+    ...evidence, id: String(row.id), width: Number(row.width), height: Number(row.height), hasImage, hasPreview,
+    eligibility,
     checksum: row.checksum as string | null, perceptualHash: row.perceptual_hash as string | null,
-    bytes: hasBytes ? Buffer.from(row.bytes as Uint8Array) : null,
+    bytes,
   };
 }
 
@@ -78,13 +93,18 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.fixture = fixture;
     try {
-      this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      this.db.function('permitted_thumbnail', (value, hasImage) => {
+        const evidence = JSON.parse(String(value)) as PhotoEvidence;
+        if (!Array.isArray(evidence.rights?.flags) || typeof evidence.rights.license !== 'string') return 0;
+        return Number(imageRights(evidence, hasImage === 1).status === 'ready' || canPreview(evidence));
+      });
+      this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -4096;');
       this.transaction(() => {
         const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
         const id = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
         const occupied = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get();
         if ((occupied || version || id) && id !== applicationId) throw new Error('Choose a fresh MILDINCIDENT V2 database path.');
-        if (version > 3) throw new Error('This database needs a newer version of MILDINCIDENT.');
+        if (version > 4) throw new Error('This database needs a newer version of MILDINCIDENT.');
         if (version === 0) {
           this.db.exec(readFileSync(new URL('./migrations/001-initial.sql', import.meta.url), 'utf8'));
           this.db.prepare('INSERT INTO workspace_meta VALUES (?, ?)').run('mode', fixture ? 'fixture' : 'editorial');
@@ -125,6 +145,10 @@ export class Store {
           }
           this.db.exec('PRAGMA user_version = 3');
         }
+        if (version < 4) {
+          this.db.exec(readFileSync(new URL('./migrations/003-photo-preview.sql', import.meta.url), 'utf8'));
+          this.db.exec('PRAGMA user_version = 4');
+        }
         const addBrand = this.db.prepare('INSERT INTO brands VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name');
         const addPreset = this.db.prepare('INSERT OR IGNORE INTO editorial_presets (brand_id,id,profile) VALUES (?,?,?)');
         for (const brand of brands) {
@@ -153,16 +177,13 @@ export class Store {
 
   list(brand: string) {
     return this.db.prepare(`
-      SELECT id, brand_id, preset_id, preset_snapshot, direction, status,
-        json_remove(idea, '$.visuals.preview') AS idea,
-        json_type(idea, '$.visuals.preview') = 'text' AS has_preview,
-        caption, media, revision, creative, created_at, updated_at
+      SELECT ${storyProjection}
       FROM stories WHERE brand_id=? ORDER BY updated_at DESC, rowid DESC`)
       .all(brand).map(storyFrom);
   }
 
   get(brand: string, id: string) {
-    const row = this.db.prepare('SELECT * FROM stories WHERE brand_id=? AND id=?').get(brand, id);
+    const row = this.db.prepare(`SELECT ${storyProjection} FROM stories WHERE brand_id=? AND id=?`).get(brand, id);
     if (!row) throw new AppError(404, 'story_missing', 'This story is unavailable in the selected brand.');
     return storyFrom(row);
   }
@@ -171,23 +192,41 @@ export class Store {
     return this.db.prepare(`
       SELECT status, json_extract(idea, '$.subject') AS subject,
         json_extract(idea, '$.title') AS title, json_extract(idea, '$.aliases') AS aliases,
+        json_extract(idea, '$.commission.items') AS items,
         json_extract(idea, '$.commission.sketch.subjectFamily') AS family,
-        json_extract(idea, '$.visuals.coverSource') AS cover,
+        json_extract(idea, '$.commission.sketch.pillar') AS pillar,
+        json_extract(idea, '$.commission.sketch.era') AS era,
+        json_extract(idea, '$.commission.sketch.hingeSources[0]') AS evidence,
         json_extract(idea, '$.sources[0].url') AS source
       FROM stories WHERE brand_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 50`)
       .all(brand).map(row => {
-        const source = row.cover || row.source;
-        return { subject: String(row.subject), title: String(row.title), aliases: JSON.parse(String(row.aliases || '[]')),
+        const source = row.evidence || row.source;
+        const aliases: string[] = JSON.parse(String(row.aliases || '[]'));
+        const items: NonNullable<Idea['commission']>['items'] = JSON.parse(String(row.items || '[]'));
+        return { subject: String(row.subject), title: String(row.title), aliases: [...aliases, ...items.flatMap(item => [item.subject, ...item.aliases])],
           family: typeof row.family === 'string' ? row.family : undefined,
-          source: typeof source === 'string' ? new URL(source).hostname.replace(/^www\./, '') : undefined,
-          declined: row.status === 'declined' };
+          pillar: typeof row.pillar === 'string' ? row.pillar : undefined,
+          era: typeof row.era === 'string' ? row.era : undefined,
+          source: typeof source === 'string' ? sourceHost(source) : undefined,
+          declined: row.status === 'declined', approved: row.status === 'approved' };
       });
   }
 
   coverPreview(brand: string, id: string) {
-    const row = this.db.prepare("SELECT json_extract(idea, '$.visuals.preview') AS preview FROM stories WHERE brand_id=? AND id=?").get(brand, id);
-    if (typeof row?.preview !== 'string') throw new AppError(404, 'preview_missing', 'There is no verified cover preview for this story.');
-    return Buffer.from(row.preview, 'base64');
+    const row = this.db.prepare("SELECT json_extract(idea, '$.visuals.preview') AS preview, status FROM stories WHERE brand_id=? AND id=?").get(brand, id);
+    if (typeof row?.preview === 'string') return Buffer.from(row.preview, 'base64');
+    if (row?.status === 'approved') {
+      // Pick from metadata first so SQLite only returns one thumbnail BLOB.
+      const thumbnail = this.db.prepare(`SELECT preview FROM assets WHERE id=(
+        SELECT assets.id FROM assets JOIN stories ON stories.id=assets.story_id
+        WHERE stories.brand_id=? AND stories.id=? AND ${verifiedThumbnail}
+        ORDER BY (assets.id=json_extract(stories.media, '$.slides[0].id')) DESC,
+          (json_extract(assets.evidence, '$.relevance')='exact') DESC,
+          json_extract(assets.evidence, '$.visualScore') DESC, assets.rowid LIMIT 1
+      )`).get(brand, id)?.preview;
+      if (thumbnail instanceof Uint8Array) return bufferView(thumbnail);
+    }
+    throw new AppError(404, 'preview_missing', 'There is no verified cover preview for this story.');
   }
 
   creativeReference(brand: string): CreativeReference | null {
@@ -217,6 +256,58 @@ export class Store {
     return { revision, audience, hypothesis, confidence, experiment };
   }
 
+  referenceEntries(brand: string): ReferenceEntry[] {
+    const prefix = 'creative-intake/' + brand + '/';
+    const entries = this.db.prepare(`SELECT value FROM workspace_meta WHERE substr(key,1,?)=?
+      ORDER BY json_extract(value,'$.savedAt') DESC LIMIT 100`)
+      .all(prefix.length, prefix).map(row => JSON.parse(String(row.value)) as ReferenceEntry);
+    const legacy = this.creativeReference(brand);
+    if (legacy) entries.push({ ...legacy, id: 'legacy', presetId: null, basis: 'saved reference', savedAt: '' });
+    return entries.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  }
+
+  addReference(brand: string, input: ReferenceDraft & { active: boolean; presetId: string | null }) {
+    return this.transaction(() => this.writeReference(brand, { ...input, id: randomUUID(), revision: 1, savedAt: now() }));
+  }
+
+  updateReference(brand: string, id: string, revision: number, active: boolean) {
+    if (id === 'legacy') {
+      const legacy = this.creativeReference(brand);
+      if (!legacy) throw new AppError(404, 'reference_missing', 'This creative reference is unavailable.');
+      if (legacy.revision !== revision) throw new AppError(409, 'reference_conflict', 'This reference has changed. Reload it before saving.');
+      const { revision: _previous, ...input } = legacy;
+      return { ...this.saveCreativeReference(brand, revision, { ...input, active }), id, presetId: null, basis: 'saved reference', savedAt: '' } satisfies ReferenceEntry;
+    }
+    return this.transaction(() => {
+      const match = this.db.prepare('SELECT value FROM workspace_meta WHERE key=?').get('creative-intake/' + brand + '/' + id);
+      if (!match) throw new AppError(404, 'reference_missing', 'This creative reference is unavailable.');
+      const entry: ReferenceEntry = JSON.parse(String(match.value));
+      if (entry.revision !== revision) throw new AppError(409, 'reference_conflict', 'This reference has changed. Reload it before saving.');
+      return this.writeReference(brand, { ...entry, active, revision: revision + 1, savedAt: now() });
+    });
+  }
+
+  private writeReference(brand: string, entry: ReferenceEntry) {
+    const key = brand + '/' + entry.id;
+    const save = this.db.prepare('INSERT INTO workspace_meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+    const value = JSON.stringify(entry);
+    save.run('creative-intake-history/' + key + '/' + entry.revision, value);
+    save.run('creative-intake/' + key, value);
+    return entry;
+  }
+
+  referenceGuidance(brand: string, presetId: string): CreativeGuidance[] | undefined {
+    const prefix = 'creative-intake/' + brand + '/';
+    const entries = this.db.prepare(`SELECT value FROM workspace_meta WHERE substr(key,1,?)=?
+      AND json_extract(value,'$.active')=1
+      AND (json_extract(value,'$.presetId')=? OR json_extract(value,'$.presetId') IS NULL)
+      ORDER BY json_extract(value,'$.presetId') IS NULL, json_extract(value,'$.savedAt') DESC LIMIT 4`)
+      .all(prefix.length, prefix, presetId).map(row => JSON.parse(String(row.value)) as ReferenceEntry);
+    return entries.length ? entries.map(({ revision, audience, hypothesis, confidence, experiment }) => ({
+      revision, audience, hypothesis, confidence, experiment,
+    })) : undefined;
+  }
+
   presets(brand: string): Preset[] {
     return this.db.prepare('SELECT id,revision,profile FROM editorial_presets WHERE brand_id=? ORDER BY rowid').all(brand).map(presetFrom);
   }
@@ -242,8 +333,12 @@ export class Store {
     });
   }
 
-  addIdeas(brand: string, preset: Preset, direction: string, ideas: Idea[]) {
+  addIdeas(brand: string, preset: Preset, direction: string, ideas: Idea[], openingId?: string) {
     return this.transaction(() => {
+      if (openingId) {
+        const existing = this.db.prepare('SELECT id FROM stories WHERE brand_id=? AND id=?').get(brand, openingId);
+        if (existing) return [this.get(brand, openingId)];
+      }
       const insert = this.db.prepare(
         'INSERT OR IGNORE INTO stories (id, brand_id, preset_id, direction, identity, status, idea, media, created_at, updated_at, preset_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
@@ -257,11 +352,15 @@ export class Store {
         if (history.some(previous => identityPart(previous.date) === identityPart(idea.date)
           && identityPart(previous.place) === identityPart(idea.place)
           && [previous.subject, ...previous.aliases].some(name => names.has(identityPart(name))))) continue;
-        const id = randomUUID();
+        const id = openingId || randomUUID();
         const identity = [idea.subject, idea.date, idea.place].map(identityPart).join('|');
         const at = now();
-        const result = insert.run(id, brand, preset.id, direction, identity, 'candidate', JSON.stringify({ ...idea, batch, batchRank: saved.length }), JSON.stringify(defaultMedia), at, at, JSON.stringify(preset));
-        if (result.changes) { saved.push(this.get(brand, id)); history.push(idea); }
+        const result = insert.run(id, brand, preset.id, direction, identity, openingId ? 'approved' : 'candidate', JSON.stringify({ ...idea, batch, batchRank: saved.length }), JSON.stringify(defaultMedia), at, at, JSON.stringify(preset));
+        if (result.changes) {
+          if (openingId) this.db.prepare('INSERT INTO preference_events (story_id,brand_id,event,at) VALUES (?,?,?,?)').run(id, brand, 'approve', at);
+          saved.push(this.get(brand, id));
+          history.push(idea);
+        }
       }
       return saved;
     });
@@ -283,6 +382,9 @@ export class Store {
   }) {
     return this.transaction(() => {
       const story = this.get(brand, id);
+      // A decision may have committed before the response reached Discover. Treat
+      // a replay as a read, including after Studio has advanced the revision.
+      if (edit.decision === story.status) return story;
       this.assertWritable(story, revision);
       if (edit.decision && story.status !== 'candidate') throw new AppError(409, 'already_decided', 'This story already has an editorial decision.');
       if ((edit.media || edit.caption !== undefined || edit.music) && story.status !== 'approved') {
@@ -331,34 +433,52 @@ export class Store {
   }
 
   assetList(storyId: string) {
-    return this.db.prepare('SELECT id,evidence,width,height,(bytes IS NOT NULL) AS has_image FROM assets WHERE story_id=? ORDER BY rowid')
-      .all(storyId).map(row => publicAsset(assetFrom(row)));
+    return this.assetMetadataList(storyId).map(publicAsset);
   }
 
-  assets(storyId: string) {
-    return this.db.prepare('SELECT * FROM assets WHERE story_id=? ORDER BY rowid').all(storyId).map(assetFrom);
+  assetMetadataList(storyId: string) {
+    return this.db.prepare(`SELECT ${assetColumns} FROM assets WHERE story_id=? ORDER BY rowid`).all(storyId).map(assetFrom);
   }
 
-  asset(storyId: string, id: string) {
-    const row = this.db.prepare('SELECT * FROM assets WHERE story_id=? AND id=?').get(storyId, id);
+  asset(storyId: string, id: string, withBytes = true) {
+    const columns = withBytes ? assetColumns + ',bytes' : assetColumns;
+    const row = this.db.prepare(`SELECT ${columns} FROM assets WHERE story_id=? AND id=?`).get(storyId, id);
     if (!row) throw new AppError(404, 'photo_missing', 'This photograph is unavailable.');
     return assetFrom(row);
+  }
+
+  assetThumbnail(storyId: string, id: string) {
+    if (!this.asset(storyId, id, false).hasPreview) throw new AppError(404, 'image_missing', 'No verified image preview is available.');
+    const row = this.db.prepare(`SELECT (preview IS NOT NULL) AS stored,coalesce(preview,bytes) AS data FROM assets
+      WHERE story_id=? AND id=? AND json_extract(evidence,'$.relevance') IN ('exact','contextual')`).get(storyId, id);
+    if (!(row?.data instanceof Uint8Array)) throw new AppError(404, 'image_missing', 'No verified image preview is available.');
+    return { bytes: bufferView(row.data), stored: row.stored === 1 };
   }
 
   addAsset(storyId: string, asset: AssetWrite) {
     const id = randomUUID();
     const identity = asset.evidence.imageUrl || asset.checksum || asset.evidence.source;
     const result = this.db.prepare(
-      'INSERT OR IGNORE INTO assets (id, story_id, identity, evidence, width, height, checksum, perceptual_hash, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).run(id, storyId, identity, JSON.stringify(asset.evidence), asset.width, asset.height, asset.checksum, asset.perceptualHash, asset.bytes, now());
-    return result.changes ? this.asset(storyId, id) : null;
+      'INSERT OR IGNORE INTO assets (id, story_id, identity, evidence, width, height, checksum, perceptual_hash, bytes, preview, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, storyId, identity, JSON.stringify(asset.evidence), asset.width, asset.height, asset.checksum, asset.perceptualHash, asset.bytes, asset.preview ?? null, now());
+    return result.changes ? this.asset(storyId, id, false) : null;
   }
 
   resolvePhotoLead(story: Story, assetId: string, asset: AssetWrite) {
     this.assertWritable(story);
-    this.db.prepare('UPDATE assets SET evidence=?,width=?,height=?,checksum=?,perceptual_hash=?,bytes=? WHERE story_id=? AND id=? AND bytes IS NULL')
-      .run(JSON.stringify(asset.evidence), asset.width, asset.height, asset.checksum, asset.perceptualHash, asset.bytes, story.id, assetId);
-    return this.asset(story.id, assetId);
+    this.db.prepare('UPDATE assets SET evidence=?,width=?,height=?,checksum=?,perceptual_hash=?,bytes=?,preview=? WHERE story_id=? AND id=? AND bytes IS NULL')
+      .run(JSON.stringify(asset.evidence), asset.width, asset.height, asset.checksum, asset.perceptualHash, asset.bytes, asset.preview ?? null, story.id, assetId);
+    return this.asset(story.id, assetId, false);
+  }
+
+  photoResearch(storyId: string): PhotoResearchProgress | undefined {
+    const row = this.db.prepare('SELECT value FROM workspace_meta WHERE key=?').get('photo-research/' + storyId);
+    return row ? JSON.parse(String(row.value)) as PhotoResearchProgress : undefined;
+  }
+
+  savePhotoResearch(storyId: string, progress: PhotoResearchProgress) {
+    this.db.prepare('INSERT INTO workspace_meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      .run('photo-research/' + storyId, JSON.stringify(progress));
   }
 
   updateEvidence(story: Story, assetId: string, evidence: PhotoEvidence) {

@@ -1,6 +1,9 @@
-import type { PhotoEvidence, Preset, Rights } from '../shared/domain.ts';
+import type { PhotoEvidence, Preset, Rights, RightsEvidence } from '../shared/domain.ts';
 
 const cropCredit = 'Cropped and resized';
+const supportedLicense = /^https?:\/\/creativecommons\.org\/(?:(publicdomain)\/(zero|mark)\/1\.0|(licenses)\/(by)\/(1\.0|2\.0|2\.5|3\.0|4\.0))(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
+const ownedUploadLicense = 'Creator-owned file';
+const ownedUploadStatement = 'The editor confirmed ownership and the rights to edit and use this upload on commercial social channels.';
 const creditText = {
   en: { heading: 'Image credits', crop: cropCredit },
   'pt-BR': { heading: 'Créditos das imagens', crop: 'Imagem recortada e redimensionada' },
@@ -8,16 +11,46 @@ const creditText = {
   fr: { heading: 'Crédits des images', crop: 'Image recadrée et redimensionnée' },
 };
 
+export function ownedUploadRights(source: string): RightsEvidence {
+  return { kind: 'owned-upload', url: source, license: ownedUploadLicense, statement: ownedUploadStatement,
+    checkedAt: new Date().toISOString(), flags: [] };
+}
+
+const currentEvidence = (rights: RightsEvidence) => {
+  const checked = Date.parse(rights.checkedAt);
+  return Number.isFinite(checked) && Date.now() - checked <= 30 * 86_400_000;
+};
+
+export function canPreview(photo: PhotoEvidence) {
+  const { rights } = photo;
+  if (!photo.vision || !['exact', 'contextual'].includes(photo.relevance) || rights.flags.length || !currentEvidence(rights)) return false;
+  if (photo.previewAllowed) return true;
+  if (rights.kind === 'lead' || !rights.statement) return false;
+  const cc = rights.license.match(supportedLicense);
+  return Boolean((cc && (!cc[4] || photo.creator)) || (rights.kind === 'permission' && photo.creator && rights.license === 'Documented social reuse'));
+}
+
 export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
   const { rights } = photo;
   const result = (status: Rights['status'], label: string, reason: string, credit = '', edits = false): Rights =>
     ({ status, label, reason, credit, edits });
 
-  if (photo.pageContextOnly || photo.relevance !== 'exact' || !hasImage) {
+  if (photo.fileState === 'small') {
+    return result('research', 'Research only', photo.medium === 'digital-artifact'
+      ? 'Original digital artifact at its native size. Find a higher-resolution view or a documented display photograph for the carousel.'
+      : 'The original is too small for the carousel. Look for a larger file from this source.');
+  }
+  if (photo.pageContextOnly || photo.relevance !== 'exact' || (!hasImage && photo.fileState !== 'verified')) {
     return result('research', 'Research only', photo.matchNote || 'The original image has not been verified.');
   }
   if (rights.flags.length) {
     return result('attention', 'Needs attention', rights.flags[0]);
+  }
+  if (rights.kind === 'owned-upload' && rights.license === ownedUploadLicense && rights.statement === ownedUploadStatement) {
+    if (!hasImage) return result('research', 'Research only', 'The original upload is unavailable.');
+    return photo.creator
+      ? result('ready', 'Ready to use', 'Creator ownership and reuse rights confirmed by the editor.', [photo.title, photo.creator, cropCredit].join(' · '), true)
+      : result('attention', 'Needs attention', 'Add the creator credit for this original upload.');
   }
   if (!photo.imageUrl) {
     return result('attention', 'Needs attention', 'A publicly retrievable original is required for handoff.');
@@ -25,12 +58,11 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
   if (rights.kind === 'lead' || !rights.statement) {
     return result('research', 'Research only', 'The original source does not provide verified reuse terms for this image.');
   }
-  const checked = Date.parse(rights.checkedAt);
-  if (!Number.isFinite(checked) || Date.now() - checked > 30 * 86_400_000) {
+  if (!currentEvidence(rights)) {
     return result('attention', 'Needs attention', 'The original reuse evidence needs a fresh source check. Find better photos to refresh it.');
   }
   // Evidence is created by the originating source adapter, never by an image search index or the vision model.
-  const cc = rights.license.match(/^https?:\/\/creativecommons\.org\/(?:(publicdomain)\/(zero|mark)\/1\.0|(licenses)\/(by)\/(1\.0|2\.0|2\.5|3\.0|4\.0))\/?$/i);
+  const cc = rights.license.match(supportedLicense);
   const isPermission = rights.kind === 'permission' && rights.license === 'Documented social reuse';
   if (!cc && !isPermission) {
     return result('research', 'Research only', 'The recorded terms do not establish reuse with edits for this Instagram draft.');
@@ -39,6 +71,7 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
   if (attributionRequired && !photo.creator) {
     return result('attention', 'Needs attention', 'The applicable permission requires a creator credit. Look for the original credited image.');
   }
+  if (!hasImage) return result('research', 'Research only', 'The source documents reuse, but the original file still needs to be retrieved.');
   const license = isPermission ? rights.license : cc?.[4] ? 'CC BY ' + cc[5] : cc?.[2] === 'zero' ? 'CC0 1.0' : 'Public domain';
   const credit = attributionRequired
     ? [photo.title, photo.creator, license, photo.source, isPermission ? rights.url : rights.license, cropCredit].join(' · ')

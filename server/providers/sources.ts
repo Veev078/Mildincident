@@ -2,6 +2,7 @@ import { load } from 'cheerio';
 import { z } from 'zod';
 import type { Idea, PhotoEvidence, Preset, RightsEvidence } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
+import { imageRights } from '../rights.ts';
 import { originalHost, publicUrl, PublicHttp } from './http.ts';
 
 type Json = Record<string, unknown>;
@@ -13,8 +14,8 @@ const string = (value: unknown) => typeof value === 'string' ? value.trim() : ''
 const object = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
 const array = (value: unknown) => Array.isArray(value) ? value as unknown[] : [];
 const licenseUri = (value: unknown) => string(value) || string(object(value).url || object(value)['@id']);
-export const plain = (value: string) => load(value, {}, false).text().replace(/\s+/g, ' ').trim();
-const limited = (value: unknown, length = 1000) => plain(string(value)).slice(0, length);
+export const plain = (value: string) => (/[<&]/.test(value) ? load(value, {}, false).text() : value).replace(/\s+/g, ' ').trim();
+const limited = (value: unknown, length = 1000) => plain(string(value).slice(0, length * 6)).slice(0, length);
 const clean = (value: unknown, base: string) => {
   if (typeof value !== 'string' || !value.trim()) return '';
   try { return publicUrl(value, base).href; } catch { return ''; }
@@ -24,6 +25,8 @@ export function normalized(text: string) {
   return text.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 const contains = (hay: string, needle: string) => needle.length > 2 && (' ' + hay + ' ').includes(' ' + needle + ' ');
+const rasterFile = /\.(?:jpeg|jpg|png|webp|gif)$/i;
+const digitalArtifact = (value: string) => /\b(screenshots?|screen captures?|capturas? de tela|capturas? de pantalla|captures? d ecran|pixel sprites?|game sprites?|mobile (?:phone )?wallpapers?|(?:cell ?phone|handset|desktop|phone) backgrounds?|phone wallpapers?|(?:papeis|papel) de parede (?:de|para) celular|fondos? de pantalla|fonds? d ecran)\b/.test(normalized(value));
 
 const months = [
   'jan january janeiro enero janvier', 'feb february fevereiro febrero fevrier', 'mar march marco marzo mars',
@@ -98,6 +101,25 @@ export function identify(idea: Idea, photo: PhotoEvidence) {
   return best;
 }
 
+export function orderPhotoCandidates(entries: { photo: PhotoEvidence; subject: Idea }[], coverSource?: string) {
+  const importance = { exact: 30, contextual: 20, uncertain: 10, rejected: 0 };
+  const options = entries.map(entry => ({
+    entry, origin: entry.photo.sourceName.replace(/^www\./, '').toLowerCase(),
+    rank: importance[entry.photo.relevance] + (imageRights(entry.photo, true).status === 'ready' ? 5 : 0)
+      + (entry.photo.rights.kind !== 'lead' ? 2 : 0) + (entry.photo.source === coverSource ? 1 : 0),
+  }));
+  const seen = new Map<string, number>();
+  const sorted: typeof entries = [];
+  const score = (option: typeof options[number]) => option.rank - Math.min(3, seen.get(option.origin) || 0);
+  while (options.length) {
+    const best = options.reduce((index, option, current) => score(option) > score(options[index]) ? current : index, 0);
+    const [{ entry, origin }] = options.splice(best, 1);
+    sorted.push(entry);
+    seen.set(origin, (seen.get(origin) || 0) + 1);
+  }
+  return sorted;
+}
+
 export function confirmSparseRecord(subject: Idea, photo: PhotoEvidence, visibleIdentity: string | null) {
   if (!visibleIdentity || photo.relevance === 'rejected' || photo.pageContextOnly) return false;
   const names = [subject.subject, ...subject.aliases].map(normalized).filter(name => name.length >= 5);
@@ -112,8 +134,9 @@ export function photoQueries(idea: Idea, direction: string, example?: PhotoEvide
   const name = idea.subject.replace(/"/g, '');
   const year = idea.date.match(/\b\d{4}\b/)?.[0] || '';
   const exact = ['"' + name + '"', year, idea.place, ...idea.context.slice(0, 2)].filter(Boolean).join(' ');
-  const specialist = { event: 'photographer archive original contact sheet', artwork: 'exhibition installation views gallery archive', collection: 'lookbook runway archive photographer', person: 'photographer original portrait archive', place: 'architect archive original photographs', object: 'catalogue collection original photograph' };
-  const localized = { 'pt-BR': 'acervo fotográfico ficha catalográfica imagem original', en: 'original photographic archive', es: 'archivo fotográfico colección original', fr: 'archives photographiques fonds original' };
+  const specialist = { event: 'photographer event gallery contact sheet photo credit', artwork: 'artist studio installation views original documentation', collection: 'official lookbook runway production photo credits', person: 'photographer portrait series magazine photo credit', place: 'architect photographer original photographs', object: 'designer maker original product photographs catalogue' };
+  const localized = { 'pt-BR': 'acervo fotográfico fotos originais crédito fotógrafo', en: 'original photo photographer credit portfolio', es: 'fotos originales crédito fotógrafo portafolio', fr: 'photos originales crédit photographe portfolio' };
+  const files = { 'pt-BR': 'arquivo original captura de tela download', en: 'original file screenshot download pixel dimensions', es: 'archivo original captura de pantalla descarga', fr: 'fichier original capture écran téléchargement' };
   const languages = preset?.researchLanguages.length ? preset.researchLanguages
     : /\bbrazil\b|brasil|recife|são paulo/i.test(idea.place + ' ' + idea.context.join(' ')) ? ['pt-BR'] as const : ['en'] as const;
   const local = languages.slice(0, 3).map((language, index) => {
@@ -122,9 +145,12 @@ export function photoQueries(idea: Idea, direction: string, example?: PhotoEvide
   });
   const maker = idea.commission?.sketch?.imageMaker;
   const byline = maker ? '"' + maker.replace(/"/g, '') + '" "' + name + '" ' + year : '';
-  return [...new Set([byline, exact, ...local, direction ? exact + ' ' + direction : '',
-    example ? exact + ' ' + example.viewpoint + ' ' + new URL(example.source).hostname : '',
-    exact + ' ' + specialist[idea.kind]].filter(Boolean))].slice(0, 7);
+  const artifact = digitalArtifact([idea.title, idea.subject, ...idea.aliases, ...idea.context, idea.visuals.note].join(' '));
+  const nativeFiles = artifact ? '"' + name + '" ' + files[languages[0]] : '';
+  const alias = idea.aliases[0] ? '"' + idea.aliases[0].replace(/"/g, '') + '" ' + year : exact;
+  const frame = example ? [alias, example.viewpoint, example.source.startsWith('https://') ? new URL(example.source).hostname : ''].filter(Boolean).join(' ') : '';
+  return [...new Set([byline, nativeFiles, direction ? alias + ' ' + direction : '', frame, exact, ...local,
+    alias + ' ' + specialist[idea.kind]].filter(Boolean))].slice(0, 7);
 }
 
 export function factualExcerpt(html: string, phrase: string) {
@@ -133,7 +159,7 @@ export function factualExcerpt(html: string, phrase: string) {
   const scope = page('main').first().length ? page('main').first() : page('body');
   const terms = [...new Set(normalized(phrase).split(' ').filter(word => word.length >= 4))];
   const sections = scope.find('h1,h2,p,figcaption,blockquote,dl').slice(0, 160).toArray()
-    .map(node => plain(page(node).text()).slice(0, 720)).filter(part => part.length >= 24);
+    .map(node => limited(page(node).text(), 720)).filter(part => part.length >= 24);
   const matches = sections.map((part, index) => {
     const words = new Set(normalized(part).split(' '));
     return { index, hits: terms.filter(term => words.has(term)).length };
@@ -148,6 +174,7 @@ function evidence(source: string, fields: Pick<PhotoEvidence, 'imageUrl' | 'titl
   return {
     ...fields, source, sourceName: new URL(source).hostname.replace(/^www\./, ''),
     relevance: 'uncertain', matchNote: '', vision: false, visualScore: 0, viewpoint: 'other',
+    ...(digitalArtifact(fields.title + ' ' + fields.description) ? { medium: 'digital-artifact' as const } : {}),
     rights: rights || { kind: 'lead', url: source, license: '', statement: '', flags: [], checkedAt: new Date().toISOString() },
   };
 }
@@ -157,9 +184,30 @@ function itemRights(url: string, license: string, statement: string, flags: stri
 }
 
 function restrictions(record: string) {
-  return /all rights reserved|permission (?:is )?required|third.party rights|subject to additional restrictions|not (?:licensed|for commercial|for publication)|no derivatives|non.commercial use only|privacy or publicity rights|todos os direitos reservados|vedado o uso comercial|todos los derechos reservados/i.test(record)
+  return /all rights reserved|permission (?:is )?required|third.party rights|subject to additional restrictions|not (?:licensed|for commercial|for publication)|no derivatives|non.commercial use only|privacy or publicity rights|todos os direitos reservados|direitos de terceiros|vedado o uso comercial|todos los derechos reservados|derechos de terceros|tous droits réservés|droits de tiers/i.test(record)
     ? ['The original record flags additional rights or restrictions.'] : [];
 }
+
+function socialGrantScope(value: string) {
+  const grant = normalized(value);
+  return /\b(authoriz(?:e|es|ed)|grant(?:s|ed)?|permit(?:s|ted)?|permission|autoriz(?:a|am|ado|amos|acao)|permit(?:e|imos|ido)|permissao|autorisation|autorise)\b/.test(grant)
+    && /\b(commercial|comercial)\b/.test(grant)
+    && /\b(instagram|social media|social channels|redes sociales|redes sociais|reseaux sociaux)\b/.test(grant)
+    && /\b(crop|cropping|edit|edits|editing|adaptation|adaptations|recorte|recortes|edicao|edicoes|edicion|ediciones|adaptacao|adaptacoes|recadrage|modification)\b/.test(grant)
+    && /\b(distribute|distribution|redistribute|redistribution|distribuir|distribuicao|distribucion|redistribuir|redistribuicao|difusao|diffusion)\b/.test(grant)
+    && !/\b(no (?:commercial|use|edits?|cropping|rights?|distribution|permission)|not|non ?commercial|except|unless|only|prohibited|revoked|nao|salvo|exceto|apenas|somente|proibido|prohibido|interdit|uniquement|sauf)\b/.test(grant);
+}
+
+function privateThumbnailGrant(value: string) {
+  const grant = normalized(value);
+  return /\b(may (?:display|reproduce)|permit(?:s|ted)? (?:display|reproduction)|autoriza a (?:exibicao|reproducao))\b/.test(grant)
+    && /\b(thumbnails?|miniaturas?)\b/.test(grant)
+    && /\b(private research|pesquisa privada)\b/.test(grant)
+    && !/\b(no|not|except|unless|prohibited|revoked|nao|exceto|proibido)\b/.test(grant);
+}
+
+const licenseKey = (license: string) => license.toLowerCase().replace(/^http:/, 'https:')
+  .replace(/\/(?:deed|legalcode)(?:\.[a-z_/-]+)?\/?$/, '').replace(/\/$/, '');
 
 const artInstitute: SourceAdapter = {
   matches: url => ['www.artic.edu', 'api.artic.edu'].includes(url.hostname) && /\/artworks\/\d+/.test(url.pathname),
@@ -293,19 +341,26 @@ export function parseManifest(json: unknown, url: string, source = url): PhotoEv
   }).slice(0, 12);
 }
 
-export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
-  const $ = load(html);
-  const og = clean($('meta[property="og:image"]').attr('content'), url);
+export function parseOriginalPage(html: string, url: string, $ = load(html)): PhotoEvidence[] {
+  const meta = (key: string) => $('meta[property="' + key + '"]').attr('content') || $('meta[name="' + key + '"]').attr('content');
+  const og = clean(meta('og:image:secure_url') || meta('og:image'), url);
   const content = $('main, article, [role=main]').first();
-  const pageTitle = limited(content.find('h1').first().text() || $('h1').first().text(), 230);
-  const pageSummary = limited($('meta[name=description]').attr('content'));
+  const pageTitle = limited(content.find('h1').first().text() || $('h1').first().text() || meta('og:title'), 230);
+  const pageSummary = limited(meta('description') || meta('og:description'));
   function imageSource(image: ReturnType<typeof $>) {
-    const srcset = image.attr('data-srcset') || image.attr('srcset') || image.closest('picture').find('source[srcset]').last().attr('srcset') || '';
-    const variants = srcset.split(',').map(value => value.trim().split(/\s+/)).filter(parts => /^\d+w$/.test(parts[1] || ''))
-      .sort((a, b) => parseInt(b[1], 10) - parseInt(a[1], 10));
-    const resized = variants.find(([, size]) => parseInt(size, 10) <= 2400 && parseInt(size, 10) >= 800);
-    return clean(image.attr('data-full') || image.attr('data-original') || resized?.[0] ||
-      image.attr('data-src') || image.attr('data-lazy-src') || image.attr('src'), url);
+    const picture = image.closest('picture').find('source:not([media])').first();
+    const sets = [image.attr('data-srcset'), image.attr('srcset'), picture.attr('data-srcset'), picture.attr('srcset')];
+    const variants = sets.filter(Boolean).flatMap(set => set!.split(',').slice(0, 16))
+      .map(value => value.trim().split(/\s+/)).filter(parts => /^\d+w$/.test(parts[1] || ''))
+      .map(([value, size]) => ({ url: clean(value, url), width: parseInt(size, 10) })).filter(entry => entry.url && entry.width <= 2400)
+      .sort((a, b) => b.width - a.width);
+    const resized = variants.find(entry => entry.width >= 800 && entry.width <= 1800) || variants.find(entry => entry.width >= 800);
+    const original = clean(image.closest('a[href]').attr('href'), url);
+    return [
+      resized?.url, image.attr('data-full'), image.attr('data-original'),
+      original && rasterFile.test(new URL(original).pathname) ? original : '',
+      image.attr('data-src'), image.attr('data-lazy-src'), image.attr('src'), variants[0]?.url,
+    ].map(value => clean(value, url)).find(Boolean) || '';
   }
   const linkedData = $('script[type="application/ld+json"]').slice(0, 18).toArray().flatMap(node => {
     try { return [JSON.parse($(node).text()) as unknown]; } catch { return []; }
@@ -313,28 +368,38 @@ export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
   const entries = linkedData.flatMap(item => imageObjects(item))
     .map(item => ({ item, image: clean(item.contentUrl || item.url, url) })).filter(item => item.image);
   const articles = linkedData.flatMap(item => Array.isArray(item) ? item : [item, ...array(object(item)['@graph'])])
-    .map(object).filter(item => ['Article', 'NewsArticle', 'BlogPosting', 'VisualArtwork'].includes(string(item['@type']).split('/').at(-1) || ''));
+    .map(object).filter(item => [item['@type'], ...array(item['@type'])].some(type =>
+      ['Article', 'NewsArticle', 'BlogPosting', 'VisualArtwork', 'Product', 'Photograph'].includes(string(type).split('/').at(-1) || '')));
   const declared = articles.flatMap(item => {
     const images = Array.isArray(item.image) ? item.image : [item.image];
     return images.slice(0, 2).map(value => clean(typeof value === 'string' ? value : object(value).url || object(value).contentUrl, url));
   }).filter(Boolean);
-  const figures = $('figure img, .wp-caption img, main img, article img, [role=main] img').slice(0, 36).toArray().flatMap(node => {
+  const figures = $('body img').slice(0, 90).toArray().flatMap(node => {
     const image = $(node);
+    if (image.closest('nav,footer,aside,[hidden],[aria-hidden=true],.site-header,.advertisement').length) return [];
     const src = imageSource(image);
-    const caption = image.closest('figure, .wp-caption').find('figcaption, .wp-caption-text').first();
-    const figureText = limited(caption.text() || image.attr('data-caption'));
+    const figure = image.closest('figure,.wp-caption,[itemtype$="/ImageObject"]');
+    const caption = figure.find('figcaption,.wp-caption-text,[itemprop=caption]').first();
+    const scoped = figure.length && figure.find('img').length === 1;
+    const figureText = limited((scoped ? caption.text() : '') || image.attr('data-caption'));
     const alt = limited(image.attr('alt'), 230);
+    const width = parseInt(image.attr('width') || '', 10);
+    const height = parseInt(image.attr('height') || '', 10);
+    if (width > 0 && height > 0 && Math.min(width, height) <= 48 && !digitalArtifact(figureText + ' ' + alt)) return [];
     if (!src || (!figureText && !alt) || (!figureText && /^(logo|icon|banner|avatar|placeholder|thumbnail|foto|imagem|image|photo)\s*\d*$/i.test(alt))) return [];
+    const creditNode = scoped ? figure.find('[itemprop=creator],[itemprop=creditText],.photo-credit,.credit').first() : $();
     return [{
       src, figureText, alt,
-      credit: limited(caption.find('[itemprop=creator], .photo-credit, .credit').first().text() ||
-        image.attr('data-credit') || figureText.match(/(?:^|·\s*)(?:foto|photograph|photo|imagem|cr[eé]dito)\s*:\s*([^·|;]+)/i)?.[1], 160),
-      date: limited(caption.find('time[datetime]').first().attr('datetime'), 100),
-      license: clean(caption.find('a[rel~=license]').first().attr('href'), url),
+      credit: limited(creditNode.attr('content') || creditNode.text() || image.attr('data-credit') ||
+        figureText.match(/(?:^|·\s*)(?:foto|photograph|photo|imagem|cr[eé]dito)\s*:\s*([^·|;]+)/i)?.[1], 160),
+      date: limited(scoped ? figure.find('[itemprop=dateCreated],time[datetime]').first().attr('datetime') ||
+        figure.find('[itemprop=dateCreated]').first().attr('content') : undefined, 100),
+      license: scoped ? clean(figure.find('a[rel~=license],a[itemprop=license],link[itemprop=license]').first().attr('href'), url) : '',
+      usage: scoped ? limited(figure.find('[itemprop=usageInfo]').first().text(), 1100) : '',
     }];
-  });
-  const primaryAlt = limited($('meta[property="og:image:alt"]').attr('content'), 230);
-  // An uncaptioned site-wide Open Graph image is not an originating image record.
+  }).slice(0, 26);
+  const primaryAlt = limited(meta('og:image:alt'), 230);
+  // A site-wide social preview without specific metadata stays outside the candidate list.
   const visiblePrimary = figures.some(figure => figure.src === og && (figure.figureText || figure.alt));
   const labelledPrimary = og && pageTitle && (primaryAlt || visiblePrimary) ? og : '';
   const itemTitle = pageTitle || limited(articles[0]?.headline || articles[0]?.name, 230);
@@ -343,39 +408,51 @@ export function parseOriginalPage(html: string, url: string): PhotoEvidence[] {
   return [...new Set([labelledPrimary, ...entries.map(entry => entry.image), ...figures.map(figure => figure.src),
     ...(itemTitle ? declared : [])].filter(Boolean))]
     .slice(0, 18).flatMap(imageUrl => {
-      const record = entries.find(entry => entry.image === imageUrl)?.item || {};
-      const figure = figures.find(item => item.src === imageUrl);
+      const records = entries.filter(entry => entry.image === imageUrl).map(entry => entry.item);
+      const matches = figures.filter(figure => figure.src === imageUrl);
+      const record = records.find(item => licenseUri(item.license)) || records[0] || {};
+      const figure = matches.find(item => item.license) || matches[0];
       const imageTitle = limited(record.name || record.caption || figure?.alt || figure?.figureText || (imageUrl === labelledPrimary ? primaryAlt : ''), 230);
-      const description = [limited(record.description), limited(record.caption), figure?.figureText, imageUrl === labelledPrimary ? pageTitle + ' · ' + pageSummary : ''].filter(Boolean).join(' · ').slice(0, 1500);
+      const description = [limited(record.description), limited(record.caption), figure?.figureText,
+        limited(object(record.contentLocation).name)].filter(Boolean).join(' · ').slice(0, 1500);
       if (!imageTitle && !description) {
         if (!itemTitle || !declared.includes(imageUrl)) return [];
         return [{ ...evidence(url, { imageUrl, title: itemTitle, description: pageSummary, creator: '', date: '' }),
           pageContextOnly: true }];
       }
-      const credit = limited(record.creditText || object(record.creator).name || object(array(record.creator)[0]).name || record.creator || figure?.credit, 160);
+      const author = record.creator || record.author || record.copyrightHolder;
+      const credit = limited(string(record.creditText) || string(object(author).name) || string(object(array(author)[0]).name)
+        || string(author) || figure?.credit, 160);
       const license = licenseUri(record.license) || figure?.license || '';
-      const rightsText = [limited(record.copyrightNotice), limited(record.usageInfo), limited(record.conditionsOfAccess), limited(record.acquireLicensePage), figure?.figureText].filter(Boolean).join(' ');
+      const imageUsage = records.map(item => limited(item.usageInfo, 1100))
+        .concat(matches.flatMap(item => [item.usage, item.figureText])).filter(value => value.length > 0);
+      const rightsText = [...records.flatMap(item => [limited(item.copyrightNotice), limited(item.conditionsOfAccess), limited(item.acquireLicensePage)]),
+        ...imageUsage].filter(Boolean).join(' ');
       const flags = restrictions(rightsText);
-      const photoPermits = entries.filter(entry => entry.image === imageUrl).map(entry => licenseUri(entry.item.license));
-      if ([...photoPermits, figure?.license].some(declaration => declaration && declaration !== license)) {
+      const photoPermits = records.map(item => licenseUri(item.license)).concat(matches.map(item => item.license));
+      if (photoPermits.some(declaration => declaration && licenseKey(declaration) !== licenseKey(license))) {
         flags.push('The original image has conflicting license declarations.');
       }
-      if (record.acquireLicensePage && !license) flags.push('The original page requires obtaining a separate license.');
-      return [evidence(url, {
+      const grant = credit && imageUsage.find(statement => socialGrantScope(statement) && contains(normalized(statement), normalized(credit)));
+      if (record.acquireLicensePage && !license && !grant) flags.push('The original page requires obtaining a separate license.');
+      const rights = license ? itemRights(url, license, 'The original page associates this license with the specific image record.', flags, 'image-object')
+        : grant ? itemRights(url, 'Documented social reuse', grant, flags, 'permission')
+        : itemRights(url, '', rightsText.slice(0, 1100), flags, 'lead');
+      const photo = evidence(url, {
         imageUrl, title: imageTitle || description.slice(0, 200), creator: credit,
         date: limited(record.dateCreated || figure?.date, 100),
         description,
-      }, license ? itemRights(url, license, 'The original page associates this license with the specific image record.', flags, 'image-object')
-        : itemRights(url, '', rightsText, flags, 'lead'))];
+      }, rights);
+      if (imageUsage.some(privateThumbnailGrant)) photo.previewAllowed = true;
+      return [photo];
     });
 }
 
 const brasilianaHost = 'brasilianafotografica.bn.gov.br';
 const isBrasilianaItem = (url: URL) => url.hostname === brasilianaHost && /^\/brasiliana\/handle\/[\w.]+\/\d+\/?$/.test(url.pathname);
 
-export function parseBrasilianaItem(html: string, url: string): PhotoEvidence | null {
+export function parseBrasilianaItem(html: string, url: string, $ = load(html)): PhotoEvidence | null {
   if (!isBrasilianaItem(publicUrl(url))) return null;
-  const $ = load(html);
   const meta = (names: string[]) => {
     const wanted = new Set(names.map(name => name.toLowerCase()));
     return $('meta[name][content]').toArray().flatMap(node => wanted.has(($(node).attr('name') || '').toLowerCase())
@@ -419,9 +496,10 @@ export class OriginalSources {
     return factualExcerpt(reply.bytes.toString('utf8'), phrase) || null;
   }
 
-  async searchIndex(query: string, subject: string) {
+  async searchIndex(query: string, subject: string, creator?: string) {
     const url = new URL('https://api.openverse.org/v1/images/');
-    url.search = new URLSearchParams({ q: query, license: 'cc0,pdm,by', page_size: '5' }).toString();
+    const exact: Record<string, string> = creator ? { title: query.slice(0, 200), creator: creator.slice(0, 200) } : { q: query.slice(0, 200) };
+    url.search = new URLSearchParams({ ...exact, license: 'cc0,pdm,by', page_size: '5', filter_dead: 'true' }).toString();
     return measured('openverse', 'original_leads', async () => Openverse.parse(await this.http.json(url)).results
       .flatMap(result => {
         const normalizedUrl = clean(result.foreign_landing_url, url.href);
@@ -470,28 +548,32 @@ export class OriginalSources {
       const photo = await adapter.get(parsed, this.http);
       return photo ? [photo] : [];
     }
-    const result = await this.http.get(parsed.href, 2_500_000, 'text/html,application/ld+json,application/json');
-    if (!originalHost(result.url, subject)) return [];
-    const type = result.contentType.toLowerCase();
-    if (type.includes('json')) return parseManifest(JSON.parse(result.bytes.toString('utf8')), result.url);
-    if (!type.includes('text/html')) return [];
-    const html = result.bytes.toString('utf8');
-    const item = parseBrasilianaItem(html, result.url);
-    const photos = [...(item ? [item] : []), ...parseOriginalPage(html, result.url)];
-    const $ = load(html);
-    const manifestLinks = $('link[href], a[href], [data-iiif-manifest]').slice(0, 350).toArray().flatMap(node => {
-      const link = $(node);
-      const manifest = link.attr('data-iiif-manifest');
-      const href = link.attr('href');
-      const tagged = /iiif|manifest/i.test([link.attr('rel'), link.attr('type'), link.text()].join(' '));
-      const candidate = clean(manifest || (tagged ? href : ''), result.url);
-      return candidate && (manifest || /manifest/i.test(candidate) || /iiif/i.test(candidate))
-        && originalHost(candidate, subject) ? [candidate] : [];
-    });
+    let source: string, photos: PhotoEvidence[], manifestLinks: string[];
+    {
+      const result = await this.http.get(parsed.href, 2_500_000, 'text/html,application/xhtml+xml,application/ld+json,application/json');
+      source = result.url;
+      if (!originalHost(source, subject)) return [];
+      const type = result.contentType.toLowerCase();
+      if (type.includes('json')) return parseManifest(JSON.parse(result.bytes.toString('utf8')), source);
+      if (!/text\/html|application\/xhtml\+xml/.test(type)) return [];
+      const html = result.bytes.toString('utf8');
+      const $ = load(html);
+      const item = parseBrasilianaItem(html, source, $);
+      photos = [...(item ? [item] : []), ...parseOriginalPage(html, source, $)];
+      manifestLinks = $('link[href], a[href], [data-iiif-manifest]').slice(0, 350).toArray().flatMap(node => {
+        const link = $(node);
+        const manifest = link.attr('data-iiif-manifest');
+        const href = link.attr('href');
+        const tagged = /iiif|manifest/i.test([link.attr('rel'), link.attr('type'), link.text()].join(' '));
+        const candidate = clean(manifest || (tagged ? href : ''), source);
+        return candidate && (manifest || /manifest/i.test(candidate) || /iiif/i.test(candidate))
+          && originalHost(candidate, subject) ? [candidate] : [];
+      });
+    }
     const manifests = await Promise.allSettled([...new Set(manifestLinks)].slice(0, 2).map(async link => {
       const response = await this.http.get(link, 2_500_000, 'application/ld+json,application/json');
       if (!response.contentType.toLowerCase().includes('json') || !originalHost(response.url, subject)) return [];
-      return parseManifest(JSON.parse(response.bytes.toString('utf8')), response.url, result.url);
+      return parseManifest(JSON.parse(response.bytes.toString('utf8')), response.url, source);
     }));
     const failed = manifests.find(response => response.status === 'rejected');
     if (!photos.length && failed && manifests.every(response => response.status === 'rejected')) throw failed.reason;
@@ -504,7 +586,7 @@ export class OriginalSources {
       const better = prior.rights.kind === 'lead' && photo.rights.kind !== 'lead' ? photo : prior;
       const flags = [...new Set([...prior.rights.flags, ...photo.rights.flags])];
       if (prior.rights.license && photo.rights.license &&
-          prior.rights.license.replace(/\/$/, '') !== photo.rights.license.replace(/\/$/, '')) {
+          licenseKey(prior.rights.license) !== licenseKey(photo.rights.license)) {
         flags.push('The original source has conflicting item-license declarations.');
       }
       byImage.set(photo.imageUrl, { ...better, rights: { ...better.rights, flags } });
@@ -520,16 +602,11 @@ export class OriginalSources {
     const $ = load(reply.bytes.toString('utf8'));
     const body = normalized($('body').text());
     const grant = normalized(request.grant);
-    const linkedImage = $('a[href],img[src]').toArray().some(node =>
-      clean($(node).attr('href') || $(node).attr('src'), reply.url) === asset.imageUrl);
+    const linkedImage = parseOriginalPage(reply.bytes.toString('utf8'), reply.url).some(image => image.imageUrl === asset.imageUrl)
+      || $('a[href],img[src]').toArray().some(node => clean($(node).attr('href') || $(node).attr('src'), reply.url) === asset.imageUrl);
     const onOriginalHost = new URL(reply.url).hostname === new URL(asset.source).hostname;
     const valid = linkedImage && onOriginalHost && contains(body, grant) && contains(grant, normalized(request.holder))
-      && (!asset.creator || normalized(asset.creator) === normalized(request.holder))
-      && /\b(authorize|grant|permit|permission)\b/.test(grant)
-      && /\bcommercial\b/.test(grant) && /\b(instagram|social media)\b/.test(grant)
-      && /\b(crop|cropping|edits|adaptation|adaptations)\b/.test(grant)
-      && /\b(distribute|distribution|redistribute|redistribution)\b/.test(grant)
-      && !/\b(no|not|noncommercial|except|unless|only|prohibited|revoked)\b/.test(grant);
+      && (!asset.creator || normalized(asset.creator) === normalized(request.holder)) && socialGrantScope(grant);
     if (!valid) throw new AppError(422, 'permission_scope', 'The linked source must identify the original image and state who permits commercial social use, edits and distribution.');
     return {
       ...asset, creator: asset.creator || request.holder,

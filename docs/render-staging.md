@@ -24,3 +24,11 @@ npm run check:buffer
 ```
 
 Render CLI v2.7+ can validate the Blueprint with `render blueprints validate render.yaml` in the confirmed workspace once the Render API is reachable. That validation submits the YAML for checking and creates no service. The current Cloud runtime could not reach that endpoint.
+
+## Release verification on the running Studio
+
+An authorized deployment can opt in with the exact Git commit trailer `Editorial-Runtime: mildincident-studio`. The existing build script arms the matching Render service and commit. Studio starts normally, then claims that commit once on the existing persistent disk so an automatic restart cannot replay the check. Ordinary deploys skip it. No Render settings or credentials need to change.
+
+Filter the service runtime logs for `editorial_runtime`. The check runs in Studio’s Node process through the same authenticated routes on a temporary private socket and scratch SQLite database. It uses the deployed provider configuration for three editorial briefs, the public Mobile Mania case, repeated photo searches including two simultaneous requests, archive and preview reads, and a persistent caption edit in the scratch workspace. The real editorial database and Buffer remain outside this workload.
+
+The reports include actual photo availability and eligibility, caption excerpts from public research, process RSS, V8 external allocations, the image queue’s high-water marks and cgroup data where available. A check stops starting new work when memory headroom is low. The summary reports a missing draft-ready package independently of route or provider failures.

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import type { Asset, CaptionOptions, DiscoveryRequest, Idea, MusicTrack, PhotoEvidence, Preset, Story, StoryFormat } from '../../shared/domain.ts';
 import type { Target } from '../config.ts';
-import { inspectImage } from '../images.ts';
+import { imageWork, inspectImage, thumbnail } from '../images.ts';
 import { photoQueries } from './sources.ts';
 import type { EditorialProvider } from './types.ts';
 import type { BufferMedia, DraftProvider, RemotePost } from './buffer.ts';
@@ -96,9 +96,17 @@ export class FixtureEditorial implements EditorialProvider {
   async photos(story: Story, direction: string, example?: PhotoEvidence) {
     const queries = photoQueries(story.idea, direction, example, story.preset);
     if (/no credible|no photos/i.test(direction)) return { assets: [], feedback: { queries, examined: 3, duplicates: 0, unavailable: [] } };
-    const assets = await Promise.all([0, 1, 2].map(async n => inspectImage(await fixtureImage(n), fixturePhoto(story.idea, n))));
+    const assets = [];
+    for (const n of [0, 1, 2]) {
+      assets.push(await imageWork.run('research', async () => {
+        const asset = await inspectImage(await fixtureImage(n), fixturePhoto(story.idea, n));
+        asset.evidence = { ...asset.evidence, vision: true, previewAllowed: true, fileState: 'verified' };
+        asset.preview = await thumbnail(asset.bytes!);
+        return asset;
+      }));
+    }
     const duplicate = { ...assets[0], evidence: { ...assets[0].evidence, source: fixtureBase + 'reprint', imageUrl: fixtureBase + 'reprint.jpg' } };
-    const rejected = { ...assets[1], bytes: null, checksum: null, perceptualHash: null, evidence: {
+    const rejected = { ...assets[1], bytes: null, preview: null, checksum: null, perceptualHash: null, evidence: {
       ...assets[1].evidence, imageUrl: fixtureBase + 'lookalike.jpg', title: 'A visually similar installation', relevance: 'rejected' as const,
       matchNote: 'The image record identifies a different exhibition.',
     } };

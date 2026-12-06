@@ -3,29 +3,32 @@ import {
   ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, Image, Layers,
   LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Upload, X,
 } from 'lucide-react';
-import { contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type CaptionBasis, type CaptionOptions, type Media, type ResearchFeedback, type StepName, type Story, type Workspace } from '../shared/domain.ts';
+import { contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type CaptionBasis, type CaptionOptions, type Media, type StepName, type Story, type Workspace } from '../shared/domain.ts';
 import { suggestedSequence } from '../shared/production.ts';
 import { prepareCaption } from '../server/rights.ts';
-import { api, brandPath, message } from './api.ts';
+import { api, brandPath, message, RequestError } from './api.ts';
 import { MusicFinishing, MusicPanel, type MusicEdit } from './music.tsx';
+import { storyPitch } from './story-preview.tsx';
 
 type StudioProps = {
   id: string; brand: Brand & { draftTarget: string | null }; data: Bootstrap;
-  onBack: () => void; onUpdate: (story: Story) => void;
+  onBack: (reviewId?: string) => void; onUpdate: (story: Story) => void;
 };
 type Suggestion = { text: string; method: string; basis: CaptionBasis; range?: [number, number]; base: string; mode: CaptionOptions['mode'] };
 type Edit<T> = { value: T; base: T };
+type PermissionRequest = { url: string; holder: string; grant: string };
 const initMedia: Media = { frame: 'portrait', slides: [] };
 const sameMedia = (a: Media, b: Media) => JSON.stringify(a) === JSON.stringify(b);
 const stepLabels: Record<StepName, string> = { photos: 'Photography', caption: 'Caption', music: 'Music' };
 
 export const photoPath = (endpoint: string, asset: Asset, media?: Media) => {
   const base = '/api' + endpoint + '/assets/' + asset.id;
-  if (!media) return base + '/original';
+  if (!media) return base + '/thumbnail';
   const slide = media.slides.find(slide => slide.id === asset.id);
   const query = new URLSearchParams({ frame: media.frame, x: String(slide?.x ?? 50), y: String(slide?.y ?? 50) });
   return base + '/preview?' + query;
 };
+const hasPreview = (asset: Asset) => asset.hasPreview ?? (asset.hasImage && ['exact', 'contextual'].includes(asset.relevance));
 
 export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const endpoint = brandPath(brand.id) + '/stories/' + id;
@@ -36,25 +39,40 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const [copyDirection, setCopyDirection] = useState('');
   const [focusOn, setFocusOn] = useState(0);
   const [busy, setBusy] = useState<string[]>([]);
+  const inFlight = useRef(new Set<string>());
   const [error, setError] = useState('');
+  const [openError, setOpenError] = useState('');
+  const [canReview, setCanReview] = useState(false);
+  const [openAttempt, setOpenAttempt] = useState(0);
+  const [syncError, setSyncError] = useState(false);
   const [notice, setNotice] = useState('');
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
-  const [feedback, setFeedback] = useState<ResearchFeedback | null>(null);
   const [direction, setDirection] = useState('');
   const [refining, setRefining] = useState(false);
   const [manual, setManual] = useState(false);
-  const [tab, setTab] = useState<'ready' | 'research'>('ready');
+  const [tab, setTab] = useState<'ready' | 'research' | null>(null);
   const [draftId, setDraftId] = useState('');
   const [cropOpen, setCropOpen] = useState(false);
   const textArea = useRef<HTMLTextAreaElement>(null);
   const library = useRef<HTMLElement>(null);
   useEffect(() => {
-    let active = true;
-    api<Workspace>(endpoint).then(result => {
-      if (active) setBundle(result);
-    }).catch(error => { if (active) setError(message(error)); });
-    return () => { active = false; };
-  }, [endpoint]);
+    const request = new AbortController();
+    setOpenError('');
+    setCanReview(false);
+    api<Workspace>(endpoint, { signal: AbortSignal.any([request.signal, AbortSignal.timeout(18000)]) }).then(result => {
+      if (request.signal.aborted) return;
+      onUpdate(result.story);
+      if (result.story.status === 'approved') setBundle(result);
+      else {
+        setCanReview(result.story.status === 'candidate');
+        setOpenError(result.story.status === 'candidate' ? 'This idea is still in Discover.' : 'This story was skipped.');
+      }
+    }).catch(error => {
+      if (!request.signal.aborted) setOpenError(error instanceof RequestError && error.status === 404
+        ? 'This story is unavailable in this workspace.' : 'Studio couldn’t load this story. Check the saved workspace and try again.');
+    });
+    return () => request.abort();
+  }, [endpoint, openAttempt]);
 
   const draft = bundle?.receipt;
   const locked = Boolean(draft && draft.state !== 'rejected');
@@ -63,33 +81,49 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const dirty = Boolean(captionEdit || mediaEdit);
   const preparation = bundle?.story.creative.preparation;
   const preparing = preparationActive(preparation);
+  const photoResearch = bundle?.photoResearch;
+  const feedback = photoResearch?.feedback;
+  const photoSearching = busy.includes('photos') || photoResearch?.state === 'running';
   const changedElsewhere = Boolean(bundle && ((captionEdit && captionEdit.base !== bundle.story.caption)
     || (mediaEdit && !sameMedia(mediaEdit.base, bundle.story.media))));
   useEffect(() => {
-    if (!preparing) return;
-    let valid = true;
+    if (!preparing && !photoSearching) { setSyncError(false); return; }
+    const request = new AbortController();
     let timeout: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const result = await api<Workspace>(endpoint);
-        if (!valid) return;
+        const result = await api<Workspace>(endpoint, { signal: AbortSignal.any([request.signal, AbortSignal.timeout(12000)]) });
+        if (request.signal.aborted) return;
         receive(result);
-        if (preparationActive(result.story.creative.preparation)) timeout = setTimeout(poll, 800);
-      } catch (error) {
-        if (!valid) return;
-        setError(message(error));
+        setSyncError(false);
+        if (preparationActive(result.story.creative.preparation) || result.photoResearch?.state === 'running' || inFlight.current.has('photos')) {
+          timeout = setTimeout(poll, photoSearching ? 1500 : 800);
+        }
+      } catch {
+        if (request.signal.aborted) return;
+        setSyncError(true);
         timeout = setTimeout(poll, 2500);
       }
     };
-    timeout = setTimeout(poll, 550);
-    return () => { valid = false; clearTimeout(timeout); };
-  }, [endpoint, preparing, preparation?.id]);
+    timeout = setTimeout(poll, photoSearching ? 900 : 550);
+    return () => { request.abort(); clearTimeout(timeout); };
+  }, [endpoint, preparing, preparation?.id, photoSearching]);
   const assets = bundle?.assets || [];
-  const ready = assets.filter(asset => asset.eligibility.status === 'ready');
-  const research = assets.filter(asset => asset.eligibility.status !== 'ready');
+  const ready = assets.filter(asset => asset.eligibility.status === 'ready' && asset.hasImage);
+  const research = assets.filter(asset => asset.eligibility.status !== 'ready' && hasPreview(asset));
+  const leads = assets.filter(asset => !hasPreview(asset) && asset.eligibility.status !== 'ready');
+  const activeTab = tab ?? (ready.length || !research.length ? 'ready' : 'research');
+  const libraryAssets = activeTab === 'ready' ? ready : research;
   const chosen = media.slides.flatMap(slide => assets.find(asset => asset.id === slide.id) || []);
   const activeIndex = Math.min(focusOn, Math.max(0, chosen.length - 1));
   const displayed = chosen[activeIndex];
+  const stageReady = displayed?.eligibility.status === 'ready';
+  const stageUrl = displayed ? photoPath(endpoint, displayed, stageReady ? media : undefined) : '';
+  const [renderedStage, setRenderedStage] = useState('');
+  useEffect(() => {
+    const timeout = setTimeout(() => setRenderedStage(stageUrl), cropOpen ? 220 : 0);
+    return () => clearTimeout(timeout);
+  }, [stageUrl, cropOpen]);
   const badIndex = chosen.findIndex(asset => asset.eligibility.status !== 'ready');
   const blocker = chosen[badIndex];
   const sequence = suggestedSequence(assets, media.frame, bundle?.story.idea);
@@ -114,11 +148,16 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     });
   }
   async function action(name: string, run: () => Promise<void>) {
+    if (inFlight.current.has(name)) return;
+    inFlight.current.add(name);
     setError(''); setNotice('');
     setBusy(current => [...current, name]);
     try { await run(); }
     catch (error) { setError(message(error)); }
-    finally { setBusy(current => current.filter(item => item !== name)); }
+    finally {
+      inFlight.current.delete(name);
+      setBusy(current => current.filter(item => item !== name));
+    }
   }
   function receive(result: Workspace) {
     setBundle(current => current && current.story.revision > result.story.revision ? current : result);
@@ -127,9 +166,21 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   async function save() {
     if (!bundle || changedElsewhere) return;
     await action('save', async () => {
-      const result = await api<Workspace>(endpoint, { method: 'PATCH', body: {
-        revision: bundle.story.revision, ...(captionEdit ? { caption, captionBasis: captionEdit.basis } : {}), ...(mediaEdit ? { media } : {}),
-      } });
+      let result: Workspace;
+      try {
+        result = await api<Workspace>(endpoint, { method: 'PATCH', body: {
+          revision: bundle.story.revision, ...(captionEdit ? { caption, captionBasis: captionEdit.basis } : {}), ...(mediaEdit ? { media } : {}),
+        } });
+      } catch (error) {
+        if (error instanceof RequestError && [400, 401, 403, 404].includes(error.status)) throw error;
+        const latest = await api<Workspace>(endpoint, { signal: AbortSignal.timeout(12000) });
+        receive(latest);
+        if ((captionEdit && (caption !== latest.story.caption || captionEdit.basis !== latest.story.creative.captionBasis))
+          || (mediaEdit && !sameMedia(media, latest.story.media))) {
+          throw new Error('We refreshed the saved story. Your edits are still open.');
+        }
+        result = latest;
+      }
       setCaptionEdit(current => current === captionEdit ? null : current && { ...current, base: result.story.caption });
       setMediaEdit(current => current === mediaEdit ? null : current && { ...current, base: result.story.media });
       receive(result); setNotice('Caption and carousel saved.');
@@ -138,7 +189,15 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   async function prepare() {
     if (!bundle || dirty) return;
     await action('prepare', async () => {
-      receive(await api<Workspace>(endpoint + '/prepare', { method: 'POST', body: { revision: bundle.story.revision } }));
+      try {
+        receive(await api<Workspace>(endpoint + '/prepare', { method: 'POST', signal: AbortSignal.timeout(15000), body: { revision: bundle.story.revision } }));
+      } catch (error) {
+        const latest = await api<Workspace>(endpoint, { signal: AbortSignal.timeout(12000) }).catch(() => null);
+        if (!latest) throw error;
+        receive(latest);
+        const saved = latest.story.creative.preparation;
+        if (!saved || (!preparationActive(saved) && saved.id === preparation?.id)) throw error;
+      }
     });
   }
   async function editMusic(edit: MusicEdit) {
@@ -149,11 +208,23 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   }
   async function findPhotos(like?: string) {
     await action('photos', async () => {
-      const result = await api<Workspace & { feedback: ResearchFeedback }>(endpoint + '/photos', { method: 'POST', body: { direction, ...(like ? { like } : {}) } });
-      receive(result); setFeedback(result.feedback);
-      if (result.assets.some(asset => asset.eligibility.status === 'ready')) setTab('ready');
-      else if (result.assets.length) setTab('research');
-      setRefining(false);
+      setTab(null);
+      try {
+        const result = await api<Workspace>(endpoint + '/photos', { method: 'POST', signal: AbortSignal.timeout(15000),
+          body: { direction, background: true, ...(like ? { like } : {}) } });
+        receive(result); setRefining(false);
+      } catch (error) {
+        const latest = await api<Workspace>(endpoint, { signal: AbortSignal.timeout(12000) }).catch(() => null);
+        if (latest) receive(latest);
+        if (latest?.photoResearch?.state === 'running') {
+          setRefining(false);
+          return;
+        }
+        if (error instanceof RequestError && (error.status < 500 || error.code === 'media_busy')) throw error;
+        throw new Error(latest?.photoResearch?.state === 'interrupted'
+          ? 'Photo research was interrupted. Saved results are below. Search again when you’re ready.'
+          : 'The photo search stopped responding. Check the current results before searching again.');
+      }
     });
   }
   async function suggest(refine: boolean, mode: CaptionOptions['mode'] = 'draft') {
@@ -211,6 +282,9 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
       receive(await api<Workspace>(endpoint + '/verify-draft', { method: 'POST', body: draftId.trim() ? { id: draftId.trim() } : {} }));
     });
   }
+  const checkPermission = (asset: Asset, request: PermissionRequest) => action('permission', async () => {
+    receive(await api<Workspace>(endpoint + '/assets/' + asset.id + '/permission', { method: 'POST', body: request }));
+  });
   function photoReplacement() {
     if (!replacement) {
       library.current?.scrollIntoView({ behavior: 'smooth' });
@@ -222,19 +296,22 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     setNotice('Replacement selected. Save to update the carousel.');
   }
   if (!bundle) return <main className="page secondary-page" id="main-content">
-    <button className="button quiet" onClick={onBack}><ArrowLeft size={15} /> Discover</button>
-    {error ? <p className="error" role="alert">{error}</p> : <p role="status">Opening story…</p>}
+    <button className="button quiet" onClick={() => onBack()}><ArrowLeft size={15} /> Discover</button>
+    {openError ? <div className="error" role="alert">{openError}
+      {canReview ? <button className="button" onClick={() => onBack(id)}>Review idea</button>
+        : <button className="button" onClick={() => setOpenAttempt(attempt => attempt + 1)}>Retry opening story</button>}</div>
+      : <p className="inline-note" role="status"><LoaderCircle size={15} className="spin" /> Opening story…</p>}
   </main>;
   const { story } = bundle;
   const preset = story.preset;
   const configured = data.providers.draft && Boolean(brand.draftTarget);
   const canApprove = !locked && !dirty && !busy.length && !preparationBlocksHandoff(preparation) && configured && caption.trim() && chosen.length && !blocker && captionLength <= 2200;
-  const photoBusy = oper('photos') || preparation?.steps.photos.status === 'running';
+  const photoBusy = photoSearching || preparation?.steps.photos.status === 'running';
   const copyBusy = oper('caption') || preparation?.steps.caption.status === 'running';
   const musicBusy = oper('music') || preparation?.steps.music.status === 'running';
   return <main className="page studio-page" id="main-content">
     <div className="studio-top">
-      <button className="button quiet back" onClick={onBack}><ArrowLeft size={15} /> Discover</button>
+      <button className="button quiet back" onClick={() => onBack()}><ArrowLeft size={15} /> Discover</button>
       <div className="save-controls"><span role="status" className={dirty ? 'unsaved' : 'saved'}>{dirty ? 'Unsaved changes' : <><Check size={14} /> All changes saved</>}</span>
         <button className="button" disabled={locked || !dirty || changedElsewhere || oper('save')} onClick={save}>{oper('save') ? 'Saving…' : 'Save changes'}</button>
       </div>
@@ -243,7 +320,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
       <div className="studio-title-row"><div>
         <p className="eyebrow">{[preset.name, contentLanguages[preset.language], story.idea.date, story.idea.place].join(' / ')}</p>
         <h1>{story.idea.title}</h1>
-        <p className="story-angle">{story.idea.angle}</p>
+        <p className="story-angle">{storyPitch(story.idea, 36)}</p>
       </div>{!locked && <button className="button primary prepare-button" disabled={dirty || preparing || oper('prepare')} onClick={prepare}>
         {preparing ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
         {preparing ? 'Preparing post…' : preparation && Object.values(preparation.steps).some(step => step.status === 'failed') ? 'Retry missing steps' : 'Prepare post'}</button>}</div>
@@ -262,6 +339,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
         if (mediaEdit) setMediaEdit({ ...mediaEdit, base: story.media });
       }}>Keep my edits</button></div>}
     {error && <div className="error" role="alert">{error}</div>}
+    {syncError && <div className="inline-note" role="status">Updates paused. Reconnecting to the saved story…</div>}
     {notice && <div className="inline-note" role="status">{notice}</div>}
     <div className="studio-grid">
       <div className="image-column">
@@ -270,14 +348,17 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
             {chosen.length > 0 && <span className="eyebrow" aria-live="polite">{activeIndex + 1} / {chosen.length}</span>}</div>
           {displayed ? <>
             <div className={'stage ' + media.frame}>
-              <img src={photoPath(endpoint, displayed, media)} alt={displayed.title} />
+              <AssetImage key={displayed.id} src={stageReady && renderedStage.startsWith('/api' + endpoint + '/assets/' + displayed.id + '/') ? renderedStage : photoPath(endpoint, displayed)}
+                alt={displayed.title} />
               {chosen.length > 1 && <>
                 <button className="stage-nav prev" aria-label="Previous slide" disabled={activeIndex === 0} onClick={() => setFocusOn(activeIndex - 1)}><ChevronLeft size={21} /></button>
                 <button className="stage-nav next" aria-label="Next slide" disabled={activeIndex === chosen.length - 1} onClick={() => setFocusOn(activeIndex + 1)}><ChevronRight size={21} /></button>
               </>}
             </div>
-            <div className="stage-caption"><span>{displayed.title}</span><button className="button quiet" aria-expanded={cropOpen} onClick={() => setCropOpen(!cropOpen)}><Scan size={15} /> Crop</button></div>
-            {cropOpen && <div className="crop-controls">
+            <div className="stage-caption"><span>{displayed.title}</span>
+              {stageReady ? <button className="button quiet" aria-expanded={cropOpen} onClick={() => setCropOpen(!cropOpen)}><Scan size={15} /> Crop</button>
+                : <span className={'pill ' + displayed.eligibility.status}>{displayed.eligibility.label}</span>}</div>
+            {cropOpen && stageReady && <div className="crop-controls">
               <label>Frame <select value={media.frame} disabled={locked} onChange={event => setMedia({ ...media, frame: event.target.value as Media['frame'] })}>
                 <option value="portrait">Portrait · 4:5</option><option value="square">Square · 1:1</option><option value="landscape">Landscape · 1.91:1</option>
               </select></label>
@@ -287,7 +368,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
             </div>}
             <div className="filmstrip" aria-label="Carousel order">{chosen.map((asset, i) => <div className={'film-slide ' + (activeIndex === i ? 'current' : '')} key={asset.id}>
               <button className="film-image" aria-label={'View slide ' + (i + 1)} aria-pressed={activeIndex === i} onClick={() => setFocusOn(i)}>
-                <img src={photoPath(endpoint, asset, media)} alt="" /><span>{i + 1}</span>
+                <AssetImage src={photoPath(endpoint, asset)} alt="" lazy /><span className="slide-index">{i + 1}</span>
               </button>
               {!locked && <div className="reorder">
                 <button aria-label={'Move slide ' + (i + 1) + ' earlier'} disabled={i === 0} onClick={() => reorder(i, -1)}><ChevronLeft size={14} /></button>
@@ -309,8 +390,8 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
           })} />}
           <div className="library-toolbar">
             <div className="tab-list" aria-label="Photo filters">
-              <button aria-pressed={tab === 'ready'} onClick={() => setTab('ready')}>Ready to use <span>{ready.length}</span></button>
-              <button aria-pressed={tab === 'research'} onClick={() => setTab('research')}>Research <span>{research.length}</span></button>
+              <button aria-pressed={activeTab === 'ready'} onClick={() => setTab('ready')}>Ready to use <span>{ready.length}</span></button>
+              <button aria-pressed={activeTab === 'research'} onClick={() => setTab('research')}>Research <span>{research.length}</span></button>
             </div>
             <button className="button quiet" aria-expanded={refining} disabled={locked || photoBusy} onClick={() => setRefining(!refining)}><RefreshCw size={14} /> Find better photos</button>
           </div>
@@ -319,23 +400,35 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
             <div className="button-row"><input id="photo-direction" value={direction} onChange={event => setDirection(event.target.value)} maxLength={500} placeholder="A photographer, original archive or different viewpoint" />
               <button className="button primary" disabled={oper('photos')}>Search <ArrowRight size={15} /></button></div>
           </form>}
-          {oper('photos') && <p className="research-note" role="status"><LoaderCircle size={15} className="spin" /> Finding sources, inspecting originals and checking reuse evidence…</p>}
+          {photoBusy && <p className="research-note" role="status"><LoaderCircle size={15} className="spin" />
+            {photoResearch?.state === 'running' ? photoResearch.message : 'Checking original sources…'}
+            {photoResearch?.state === 'running' && photoResearch.total ? <span>{photoResearch.completed} / {photoResearch.total}</span> : null}</p>}
+          {!photoBusy && photoResearch?.state === 'interrupted' && !error && <p className="research-note" role="status">{photoResearch.message}</p>}
           {feedback && <details className="research-details"><summary>Research run · {feedback.examined} source leads, {feedback.duplicates} duplicates</summary>
             {feedback.unavailable.length > 0 && <p>Unavailable during this run: {feedback.unavailable.join(', ')}.</p>}
             {feedback.stages && <p>{feedback.stages.records} original records · {feedback.stages.downloaded} images decoded · {feedback.stages.undersized} below resolution · {feedback.stages.visionChecks} vision checks · {feedback.stages.exact} exact · {feedback.stages.ready} ready before deduplication</p>}
             <ul>{feedback.queries.map(query => <li key={query}>{query}</li>)}</ul>
           </details>}
-          {sequence.slides.length > 0 && tab === 'ready' && !chosen.length && !locked && <button className="button quiet use-best" onClick={() => setMedia(sequence)}><Plus size={16} /> Use suggested sequence</button>}
-          {(tab === 'ready' ? ready : research).length === 0 && !oper('photos')
-            ? <p className="research-note">{feedback ? feedback.stages && !feedback.stages.records && feedback.unavailable.length
+          {sequence.slides.length > 0 && activeTab === 'ready' && !chosen.length && !locked && <button className="button quiet use-best" onClick={() => setMedia(sequence)}><Plus size={16} /> Use suggested sequence</button>}
+          {!libraryAssets.length && !photoBusy
+            ? <p className="research-note">{assets.length || feedback ? feedback?.stages && !feedback.stages.records && feedback.unavailable.length
               ? 'Some sources were unavailable. Retry, try a new direction or add a documented original.'
-              : 'No verified photos in this view. Try a different photo direction, original source or story angle.' : 'Verified photographs and reuse evidence will appear here.'}</p>
-            : <div className="photo-grid">{(tab === 'ready' ? ready : research).map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint}
+              : 'No verified photos in this view. Try a different photo direction or original source.' : 'Photographs appear here after research.'}</p>
+            : libraryAssets.length > 0 && <div className="photo-grid">{libraryAssets.map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint}
               locked={locked} selected={chosen.some(item => item.id === asset.id)} full={chosen.length >= 10}
               like={() => findPhotos(asset.id)} use={() => addPhoto(asset)} searching={photoBusy}
-              onPermission={request => action('permission', async () => {
-                receive(await api<Workspace>(endpoint + '/assets/' + asset.id + '/permission', { method: 'POST', body: request }));
-              })} />)}</div>}
+              onPermission={request => checkPermission(asset, request)} />)}</div>}
+          {leads.length > 0 && <details className="research-details photo-leads"><summary>Sources without previews <span>{leads.length}</span></summary>
+            <ul>{leads.map(asset => <li key={asset.id}>
+              {asset.source.startsWith('https://') ? <a href={asset.source} target="_blank" rel="noreferrer">{asset.title} <ExternalLink size={12} /></a> : <strong>{asset.title}</strong>}
+              <small>{asset.fileState === 'unavailable' ? 'File unavailable' : asset.relevance === 'rejected' ? 'Different subject'
+                : asset.relevance === 'uncertain' || asset.fileState === 'unverified' ? 'Uncertain match'
+                  : asset.fileState === 'verified' ? 'Preview unavailable' : 'Source lead'} · {asset.sourceName}</small>
+              <p>{asset.matchNote || asset.eligibility.reason}</p>
+              {!locked && asset.fileState === 'verified' && asset.relevance === 'exact' && asset.imageUrl
+                && <DocumentedPermission onPermission={request => checkPermission(asset, request)} />}
+            </li>)}</ul>
+          </details>}
         </section>
       </div>
       <div className="edit-column">
@@ -410,12 +503,44 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   </main>;
 }
 
+function AssetImage({ src, alt, lazy = false }: { src: string; alt: string; lazy?: boolean }) {
+  const [failed, setFailed] = useState('');
+  return failed === src ? <span className="image-unavailable"><Image size={17} /> Preview unavailable</span>
+    : <img src={src} alt={alt} loading={lazy ? 'lazy' : 'eager'} decoding="async" onError={() => setFailed(src)} />;
+}
+
 function PhotoCard({ asset, endpoint, locked, selected, full, searching, like, use, onPermission }: {
   asset: Asset; endpoint: string; locked: boolean; selected: boolean; full: boolean; searching: boolean;
-  like: () => void; use: () => void; onPermission: (input: { url: string; holder: string; grant: string }) => Promise<void>;
+  like: () => void; use: () => void; onPermission: (input: PermissionRequest) => Promise<void>;
 }) {
-  const preview = asset.hasImage && !['uncertain', 'rejected'].includes(asset.relevance);
-  const [permission, setPermission] = useState(false);
+  const canUse = asset.hasImage && ['exact', 'contextual'].includes(asset.relevance);
+  return <article className="photo-card">
+    {hasPreview(asset) && <div className={'photo-image' + (asset.fileState === 'small' ? ' small-original' : '')}>
+      <AssetImage src={photoPath(endpoint, asset)} alt={asset.title} lazy /></div>}
+    <div className="photo-info"><span className={'pill ' + asset.eligibility.status}>{asset.eligibility.label}</span>
+      <h3>{asset.title}</h3>
+      <p>{asset.source.startsWith('https://') ? <a className="original-source" href={asset.source} target="_blank" rel="noreferrer">{asset.sourceName} <ExternalLink size={11} /></a> : asset.sourceName}
+        {asset.date ? ' · ' + asset.date : ''}</p>
+      {asset.fileState === 'small' && <p>{asset.width} × {asset.height} · {asset.medium === 'digital-artifact' ? 'Native file' : 'Small original'}</p>}
+      {asset.eligibility.status !== 'ready' && asset.fileState !== 'small' && <p>{asset.eligibility.reason}</p>}
+      <div className="photo-actions">
+        {canUse && <button className="button quiet use-photo" disabled={locked || selected || full} onClick={use}>{selected ? <Check size={14} /> : <Plus size={14} />}
+          {selected ? 'In carousel' : asset.eligibility.status === 'ready' ? 'Use photo' : 'Preview in carousel'}</button>}
+        {hasPreview(asset) && !locked && <button className="button quiet" disabled={searching} onClick={like}><Sparkles size={13} /> More like this</button>}
+      </div>
+      <details className="sources photo-source"><summary>Evidence</summary>
+        <p><strong>{asset.creator || 'Creator unverified'}{asset.width ? ' · ' + asset.width + ' × ' + asset.height : ''}</strong><span>{asset.matchNote}</span></p>
+        {asset.rights.statement && <p>{asset.rights.url.startsWith('https://') ? <a href={asset.rights.url} target="_blank" rel="noreferrer">Reuse evidence <ExternalLink size={12} /></a> : <strong>Reuse evidence</strong>}
+          <span>{asset.rights.statement}</span><span>Checked {asset.rights.checkedAt.slice(0, 10)}</span></p>}
+        {canUse && asset.relevance === 'exact' && asset.imageUrl && asset.eligibility.status !== 'ready' && !locked
+          && <DocumentedPermission onPermission={onPermission} />}
+      </details>
+    </div>
+  </article>;
+}
+
+function DocumentedPermission({ onPermission }: { onPermission: (input: PermissionRequest) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   async function record(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -424,33 +549,20 @@ function PhotoCard({ asset, endpoint, locked, selected, full, searching, like, u
     try { await onPermission({ url: String(body.get('url')), holder: String(body.get('holder')), grant: String(body.get('grant')) }); }
     finally { setSubmitting(false); }
   }
-  return <article className="photo-card">
-    {preview && <div className="photo-image"><img src={photoPath(endpoint, asset)} alt={asset.title} loading="lazy" /></div>}
-    <div className="photo-info"><span className={'pill ' + asset.eligibility.status}>{asset.eligibility.label}</span>
-      <h3>{asset.title}</h3><p>{asset.sourceName}{asset.date ? ' · ' + asset.date : ''}</p>
-      {asset.eligibility.status !== 'ready' && <p>{asset.eligibility.reason}</p>}
-      {preview && <button className="button quiet use-photo" disabled={locked || selected || full} onClick={use}>{selected ? <Check size={14} /> : <Plus size={14} />}{selected ? 'In carousel' : asset.eligibility.status === 'ready' ? 'Use photo' : 'Preview in carousel'}</button>}
-      <details className="sources photo-source"><summary>Image evidence</summary>
-        <p><a href={asset.source} target="_blank" rel="noreferrer">Original record <ExternalLink size={12} /></a>
-          <span>{asset.creator || 'Creator unverified'}{asset.width ? ' · ' + asset.width + ' × ' + asset.height : ''}</span>
-          <span>{asset.relevance} · {asset.matchNote}</span></p>
-        {asset.rights.statement && <p><a href={asset.rights.url} target="_blank" rel="noreferrer">Reuse evidence <ExternalLink size={12} /></a><span>{asset.rights.statement}</span><span>Checked {asset.rights.checkedAt.slice(0, 10)}</span></p>}
-        {preview && <button className="button quiet" disabled={locked || searching} onClick={like}><Sparkles size={13} /> More like this</button>}
-        {preview && asset.relevance === 'exact' && asset.imageUrl && asset.eligibility.status !== 'ready' && !locked && <>
-          <button className="button quiet" onClick={() => setPermission(!permission)}>Add documented permission</button>
-          {permission && <form className="small-form" onSubmit={record}>
-            <label>Permission page<input name="url" type="url" required /></label>
-            <label>Rights holder<input name="holder" required maxLength={180} /></label>
-            <label>Exact grant language<textarea name="grant" rows={3} required minLength={40} maxLength={1100} /></label>
-            <button className="button" disabled={submitting}>Check permission</button>
-          </form>}
-        </>}
-      </details>
-    </div>
-  </article>;
+  return <div className="photo-permission">
+    <button className="button quiet" aria-expanded={open} onClick={() => setOpen(!open)}>Add documented permission</button>
+    {open && <form className="small-form" onSubmit={record}>
+      <label>Permission page<input name="url" type="url" required /></label>
+      <label>Rights holder<input name="holder" required maxLength={180} /></label>
+      <label>Exact grant language<textarea name="grant" rows={3} required minLength={40} maxLength={1100} /></label>
+      <button className="button" disabled={submitting}>Check permission</button>
+    </form>}
+  </div>;
 }
 
 function ManualPhoto({ disabled, close, onSubmit }: { disabled: boolean; close: () => void; onSubmit: (form: FormData) => Promise<void> }) {
+  const [local, setLocal] = useState(false);
+  const [owned, setOwned] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -458,19 +570,23 @@ function ManualPhoto({ disabled, close, onSubmit }: { disabled: boolean; close: 
     const result = new FormData();
     if (file instanceof File && file.size) result.set('file', file);
     result.set('metadata', JSON.stringify({
-      source: form.get('source'), title: form.get('title'), creator: form.get('creator'),
+      ...(form.get('source') ? { source: form.get('source') } : {}), title: form.get('title'), creator: form.get('creator'),
       date: form.get('date'), note: form.get('note'), exact: form.get('exact') === 'on',
       ...(form.get('imageUrl') ? { imageUrl: form.get('imageUrl') } : {}),
+      ...(local && owned ? { owned: true } : {}),
     }));
     await onSubmit(result);
   }
   return <form className="manual-form small-form" onSubmit={submit}>
-    <label>Original source page<input name="source" type="url" placeholder="https://…" required /></label>
     <div className="form-columns"><label>Direct image URL<input name="imageUrl" type="url" placeholder="https://…" /></label>
-      <label>Or upload a file<input type="file" name="file" accept="image/jpeg,image/png,image/webp" /></label></div>
-    <div className="form-columns"><label>Photo title<input name="title" required maxLength={230} /></label><label>Creator<input name="creator" maxLength={180} /></label></div>
+      <label>Or upload a file<input type="file" name="file" accept="image/jpeg,image/png,image/webp"
+        onChange={event => { setLocal(Boolean(event.target.files?.length)); setOwned(false); }} /></label></div>
+    {local && <label className="check"><input type="checkbox" checked={owned} onChange={event => setOwned(event.target.checked)} />
+      I own this photo and have the rights to edit and use it on our commercial social channels.</label>}
+    <label>Original source page {owned && <span className="note">optional</span>}<input name="source" type="url" placeholder="https://…" required={!owned} /></label>
+    <div className="form-columns"><label>Photo title<input name="title" required maxLength={230} /></label><label>Creator<input name="creator" maxLength={180} required={owned} /></label></div>
     <div className="form-columns"><label>Date<input name="date" maxLength={100} /></label><label>What the photo depicts<input name="note" maxLength={600} /></label></div>
-    <label className="check"><input type="checkbox" name="exact" /> I checked that this file depicts the exact subject.</label>
+    <label className="check"><input type="checkbox" name="exact" required={owned} /> I checked that this file depicts the exact subject.</label>
     <div className="button-row"><button className="button primary" disabled={disabled}>{disabled ? 'Checking source…' : 'Add photo'}</button><button type="button" className="button quiet" onClick={close}>Cancel</button></div>
   </form>;
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import React, { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Aperture, ArrowDownRight, ArrowLeft, ArrowRight, BarChart3, Compass, FolderOpen, Images, LogOut } from 'lucide-react';
 import '@fontsource-variable/inter';
@@ -10,6 +10,17 @@ import type { Bootstrap, Story } from '../shared/domain.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import { Discover } from './discover.tsx';
 import { Studio } from './studio.tsx';
+import { StoryThumbnail, storyPitch } from './story-preview.tsx';
+
+const currentLocation = () => window.location.pathname + window.location.search;
+
+function mergeStories(current: Story[], incoming: Story[]) {
+  const byId = new Map(current.map(story => [story.id, story]));
+  for (const story of incoming) {
+    if ((byId.get(story.id)?.revision ?? -1) <= story.revision) byId.set(story.id, story);
+  }
+  return [...byId.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
 
 export function Wordmark() {
   return <span className="wordmark"><Aperture size={23} strokeWidth={1.8} aria-hidden="true" />MILDINCIDENT<span className="wordmark-dot">.</span></span>;
@@ -44,60 +55,82 @@ function SignIn({ connected }: { connected: (data: Bootstrap) => void }) {
   </main>;
 }
 
-function NavLink({ to, active, onNavigate, children }: { to: string; active?: boolean; onNavigate: (path: string) => void; children: ReactNode }) {
-  return <a href={to} className={active ? 'active' : ''} aria-current={active ? 'page' : undefined}
-    onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) { event.preventDefault(); onNavigate(to); } }}>{children}</a>;
+function NavLink({ to, active, className = '', label, onNavigate, children }: {
+  to: string; active?: boolean; className?: string; label?: string; onNavigate: (path: string) => void; children: ReactNode;
+}) {
+  return <a href={to} className={active ? 'active ' + className : className} aria-current={active ? 'page' : undefined} aria-label={label}
+    onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); onNavigate(to); } }}>{children}</a>;
 }
 
-function Archive({ stories, navigate, pick, review }: { stories: Story[]; navigate: (path: string) => void; pick: (id: string) => void; review: (story: Story) => void }) {
-  return <main className="page secondary-page" id="main-content">
-    <div className="page-heading"><div><h1>Archive<span>.</span></h1><p>Stories and decisions from this workspace.</p></div><button className="button" onClick={() => navigate('/discover')}><Compass size={16} /> Discover stories</button></div>
-    {stories.length === 0 ? <section className="empty compact"><FolderOpen size={28} /><h2>Your archive is empty</h2><p>Stories appear here after the first discovery run.</p></section>
+function Archive({ stories, pending, loadError, retry, navigate }: {
+  stories: Story[]; pending: boolean; loadError: string; retry: () => void; navigate: (path: string) => void;
+}) {
+  return <main className="page secondary-page archive-page" id="main-content">
+    <div className="page-heading"><h1>Archive<span>.</span></h1><NavLink to="/discover" onNavigate={navigate}><Compass size={16} /> Discover stories</NavLink></div>
+    {loadError && <div className="error" role="alert">{loadError} <button className="button quiet" onClick={retry}>Reload archive</button></div>}
+    {pending && stories.length === 0 ? <p className="note" role="status">Loading stories…</p>
+      : stories.length === 0 && !loadError ? <section className="empty compact"><FolderOpen size={28} /><h2>Your archive is empty</h2><p>Stories appear here after your first discovery run.</p></section>
       : <section className="archive-list" aria-label="Stories">
         {stories.map(story => <article key={story.id} className="archive-row">
-          <div><span className="eyebrow">{story.idea.date} · {story.idea.place}</span><h2>{story.idea.title}</h2></div>
-          <span className={'pill ' + (story.status === 'approved' ? 'ready' : '')}>{story.status === 'approved' ? 'In Studio' : story.status === 'declined' ? 'Skipped' : story.creative.savedForLater ? 'Saved for later' : 'Idea'}</span>
-          {story.status === 'approved' ? <button className="button icon" aria-label={'Open ' + story.idea.title} onClick={() => pick(story.id)}><ArrowDownRight size={18} /></button> : story.status === 'candidate' ? <button className="button" onClick={() => review(story)}>Review idea <ArrowDownRight size={16} /></button> : <span />}
+          <StoryThumbnail story={story} className="archive-thumbnail" placeholder decorative />
+          <div className="archive-copy">
+            <div className="archive-meta"><span className="eyebrow">{story.preset.name}</span>
+              <span className={'pill ' + (story.status === 'approved' ? 'ready' : '')}>{story.status === 'approved' ? 'In Studio' : story.status === 'declined' ? 'Skipped' : story.creative.savedForLater ? 'Saved for later' : 'Idea'}</span></div>
+            <h2>{story.idea.title}</h2><p>{storyPitch(story.idea, 40)}</p>
+          </div>
+          {story.status === 'approved' ? <NavLink className="button archive-action" to={'/studio/' + story.id} label={'Open ' + story.idea.title + ' in Studio'}
+            onNavigate={navigate}>Open in Studio <ArrowDownRight size={15} /></NavLink>
+            : story.status === 'candidate' ? <NavLink className="button archive-action" label={'Review ' + story.idea.title}
+              to={'/discover?story=' + encodeURIComponent(story.id)} onNavigate={navigate}>Review idea <ArrowDownRight size={15} /></NavLink> : null}
         </article>)}
       </section>}
   </main>;
 }
 
 function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => void }) {
-  const [path, setPath] = useState(window.location.pathname);
+  const [location, setLocation] = useState(currentLocation);
   const [brand, setBrand] = useState(() => data.brands.some(brand => brand.id === localStorage.getItem('mi-brand')) ? localStorage.getItem('mi-brand')! : data.brands[0].id);
+  const activeBrand = useRef(brand);
   const [stories, setStories] = useState<Story[]>([]);
+  const [loadingStories, setLoadingStories] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const currentBrand = data.brands.find(item => item.id === brand)!;
+  const [path, search] = location.split('?');
   const active = path.split('/')[1] || 'discover';
   const id = path.split('/')[2];
-  const hasStudio = stories.some(item => item.status === 'approved');
 
   function navigate(next: string) {
-    if (next !== window.location.pathname) window.history.pushState({}, '', next);
-    setPath(next);
+    if (next !== currentLocation()) window.history.pushState({}, '', next);
+    setLocation(next);
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
-  const popstate = () => setPath(window.location.pathname);
   useEffect(() => {
+    const popstate = () => setLocation(currentLocation());
     window.addEventListener('popstate', popstate);
     return () => window.removeEventListener('popstate', popstate);
   }, []);
   useEffect(() => {
-    let alive = true;
+    const request = new AbortController();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(18000)]);
+    setLoadingStories(true);
     setLoadError('');
-    api<Story[]>(brandPath(brand) + '/stories').then(value => { if (alive) setStories(value); })
-      .catch(error => { if (alive) setLoadError(message(error)); });
-    return () => { alive = false; };
-  }, [brand]);
+    api<Story[]>(brandPath(brand) + '/stories', { signal }).then(value => {
+      if (!request.signal.aborted && activeBrand.current === brand) setStories(current => mergeStories(current, value));
+    }).catch(() => { if (!request.signal.aborted) setLoadError('Saved stories could not be loaded.'); })
+      .finally(() => { if (!request.signal.aborted) setLoadingStories(false); });
+    return () => request.abort();
+  }, [brand, loadAttempt]);
 
   const pick = (id: string) => navigate('/studio/' + id);
-  function updateStory(story: Story) {
-    setStories(current => current.some(item => item.id === story.id && item.revision > story.revision)
-      ? current : [story, ...current.filter(item => item.id !== story.id)]);
+  function updateStories(results: Story[]) {
+    setStories(current => mergeStories(current, results.filter(story => story.brandId === activeBrand.current)));
   }
+  const updateStory = (story: Story) => updateStories([story]);
+  const reloadStories = () => setLoadAttempt(attempt => attempt + 1);
   function switchBrand(id: string) {
     localStorage.setItem('mi-brand', id);
+    activeBrand.current = id;
     setStories([]);
     setBrand(id);
     navigate('/discover');
@@ -106,7 +139,8 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
     try { await api('/session', { method: 'DELETE' }); loggedOut(); }
     catch (error) { setLoadError(message(error)); }
   }
-  const studioLink = '/studio' + (hasStudio ? '/' + stories.find(item => item.status === 'approved')!.id : '');
+  const latestStudio = stories.find(item => item.status === 'approved');
+  const studioLink = '/studio' + (latestStudio ? '/' + latestStudio.id : '');
   return <>
     <a href="#main-content" className="skip">Skip to editor</a>
     <header className="topbar"><div className="topbar-inner">
@@ -125,14 +159,16 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
         <button className="button icon logout" onClick={logout} title="Sign out" aria-label="Sign out"><LogOut size={16} /></button>
       </div>
     </div></header>
-    {loadError && <p className="page error" role="alert">{loadError}</p>}
+    {loadError && active !== 'archive' && <div className="page error" role="alert">{loadError} <button className="button quiet" onClick={reloadStories}>Reload stories</button></div>}
     {active === 'discover' && <Discover key={brand} data={data} brand={brand} stories={stories}
-      onIdeas={results => setStories(current => [...results, ...current.filter(story => !results.some(item => item.id === story.id))])}
-      onUpdate={updateStory} onOpen={pick} />}
-    {active === 'studio' && id && <Studio key={brand + '/' + id} id={id} brand={currentBrand} data={data} onUpdate={updateStory} onBack={() => navigate('/discover')} />}
+      reviewing={new URLSearchParams(search).get('story')} onIdeas={updateStories}
+      onUpdate={updateStory} onOpen={id => { if (currentLocation() === location && activeBrand.current === brand) pick(id); }} />}
+    {active === 'studio' && id && <Studio key={brand + '/' + id} id={id} brand={currentBrand} data={data} onUpdate={updateStory}
+      onBack={reviewId => navigate('/discover' + (reviewId ? '?story=' + encodeURIComponent(reviewId) : ''))} />}
     {active === 'studio' && !id && <main className="page secondary-page" id="main-content"><div className="page-heading"><div><h1>Studio<span>.</span></h1><p>Compose the caption and carousel.</p></div></div>
       <section className="empty compact"><Images size={30} /><h2>Select a story to edit</h2><button className="button primary" onClick={() => navigate('/discover')}>Open Discover <ArrowRight size={16} /></button></section></main>}
-    {active === 'archive' && <Archive stories={stories} navigate={navigate} pick={pick} review={story => { localStorage.setItem('mi-discover-preset:' + brand, story.presetId); navigate('/discover'); }} />}
+    {active === 'archive' && <Archive stories={stories} pending={loadingStories} loadError={loadError} retry={reloadStories}
+      navigate={navigate} />}
     {active === 'insights' && <main className="page secondary-page" id="main-content"><div className="page-heading"><div><h1>Insights<span>.</span></h1></div></div>
       <section className="empty compact"><BarChart3 size={29} /><h2>No post observations yet</h2><p>This workspace tracks V2 stories. Published-post metrics are unavailable.</p></section></main>}
     {!['discover', 'studio', 'archive', 'insights'].includes(active) && <main className="page secondary-page" id="main-content">

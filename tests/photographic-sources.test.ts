@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { presets } from '../server/config.ts';
+import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
+import { PublicHttp } from '../server/providers/http.ts';
+import { identify, OriginalSources, orderPhotoCandidates, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
+import { canPreview, imageRights, ownedUploadRights } from '../server/rights.ts';
+
+const [idea] = fixtureIdeas(presets[0], '', []);
+const creator = 'Nina Ferreira';
+const source = 'https://studio.example.org/works/tela-da-noite';
+const deed = 'https://creativecommons.org/licenses/by/4.0/deed.pt-br';
+const script = (value: unknown) => '<script type="application/ld+json">' + JSON.stringify(value) + '</script>';
+
+test('original responsive image markup retrieves a bounded file and binds its own credit and terms', () => {
+  const photos = parseOriginalPage(
+    '<header class="site-header"><img src="/brand.svg" alt="Nina Studio"></header>' +
+    '<link rel="license" href="https://creativecommons.org/publicdomain/zero/1.0/">' +
+    '<figure itemscope itemtype="https://schema.org/ImageObject"><picture>' +
+    '<source media="(max-width: 400px)" srcset="/different-photo.webp 1200w">' +
+    '<img src="/loading.gif" alt="Tela da Noite" data-original="/four-thousand.jpg" ' +
+    'data-srcset="/big.jpg 3200w, /large.jpg 1600w, /small.jpg 700w"></picture>' +
+    '<figcaption><span itemprop="creator">Nina Ferreira</span><a itemprop="license" href="' + deed + '">CC BY 4.0</a></figcaption></figure>' +
+    '<figure><img src="/first.jpg" alt="First image"><img src="/second.jpg" alt="Second image">' +
+    '<figcaption><a rel="license" href="' + deed + '">CC BY 4.0</a></figcaption></figure>', source);
+  assert.deepEqual(photos.map(photo => photo.imageUrl), ['large.jpg', 'first.jpg', 'second.jpg'].map(file => new URL('/' + file, source).href));
+  const [candidate, ...others] = photos;
+  assert.equal(candidate.creator, creator);
+  assert.equal(candidate.rights.license, deed);
+  assert.equal(imageRights({ ...candidate, relevance: 'exact' }, true).status, 'ready');
+  assert.ok(others.every(record => record.rights.kind === 'lead'));
+});
+
+test('a small authentic digital artifact preserves its source and preview eligibility without implying publication size or reuse', () => {
+  const artifact = { ...idea, kind: 'object' as const, subject: 'Tela da Noite', title: 'An early mobile wallpaper passed between friends',
+    aliases: ['Tela da Noite'], date: '2002', place: 'Brasil', context: [], visuals: { ...idea.visuals, note: 'A mobile wallpaper' } };
+  const record = {
+    '@type': 'ImageObject', contentUrl: '/native-84x48.gif', name: artifact.subject, creator,
+    description: 'Papel de parede para celular · arquivo nativo 84 × 48 pixels',
+    usageInfo: 'You may display this image as a thumbnail for private research.',
+  };
+  const [original] = parseOriginalPage(script(record), source);
+  const match = identify(artifact, original);
+  assert.equal(match.relevance, 'exact');
+  assert.equal(original.medium, 'digital-artifact');
+  assert.equal(original.imageUrl, 'https://studio.example.org/native-84x48.gif');
+  const classified = { ...original, relevance: match.relevance, fileState: 'small' as const };
+  assert.equal(canPreview(classified), false);
+  assert.equal(canPreview({ ...classified, vision: true }), true);
+  assert.equal(imageRights({ ...classified, vision: true }, false).status, 'research');
+  assert.match(imageRights({ ...classified, vision: true, rights: { ...classified.rights, kind: 'image-object',
+    license: deed, statement: 'Exact image license' } }, true).reason, /native size/);
+  assert.equal(canPreview({ ...classified, vision: true, rights: { ...classified.rights, flags: ['Conflicting terms'] } }), false);
+  const queries = photoQueries(artifact, '', undefined, { ...presets[0], researchLanguages: ['pt-BR'] });
+  assert.ok(queries.some(query => query.includes('Tela da Noite') && query.includes('arquivo original captura de tela')));
+});
+
+test('automatic documented creator grants are scoped to the frame, language and applicable use', () => {
+  const record = {
+    '@type': 'ImageObject', contentUrl: '/exact.jpg', name: 'Tela da Noite', author: { name: creator },
+    usageInfo: 'Nina Ferreira autoriza a edição e distribuição desta imagem para uso comercial no Instagram.',
+  };
+  const photo = (value: unknown) => ({ ...parseOriginalPage(script(value), source)[0], relevance: 'exact' as const, vision: true });
+  const allowed = photo(record);
+  assert.equal(allowed.rights.kind, 'permission');
+  assert.equal(imageRights(allowed, true).status, 'ready');
+  assert.match(imageRights(allowed, true).credit, /Nina Ferreira/);
+  assert.equal(imageRights(photo({ ...record, usageInfo: record.usageInfo.replace('autoriza', 'não autoriza') }), true).status, 'research');
+  assert.equal(imageRights(photo({ ...record, usageInfo: record.usageInfo.replace('edição e ', '') }), true).status, 'research');
+  assert.equal(imageRights(photo({ ...record, usageInfo: record.usageInfo.replace(creator, 'Mario Ribeiro') }), true).status, 'research');
+  assert.equal(imageRights(photo([record, { ...record, author: undefined, usageInfo: undefined,
+    copyrightNotice: 'Todos os direitos reservados' }]), true).status, 'attention');
+});
+
+test('ownership is specific to an exact uploaded file with a real creator credit', () => {
+  const local = 'urn:mildincident:editor-upload';
+  const supplied = { ...fixturePhoto(idea, 0), imageUrl: null, source: local, rights: ownedUploadRights(local), creator };
+  assert.equal(imageRights(supplied, false).status, 'research');
+  assert.equal(imageRights({ ...supplied, creator: '' }, true).status, 'attention');
+  assert.equal(imageRights({ ...supplied, relevance: 'uncertain' }, true).status, 'research');
+  assert.equal(imageRights(supplied, true).status, 'ready');
+  assert.equal(imageRights(supplied, true).credit, supplied.title + ' · Nina Ferreira · Cropped and resized');
+});
+
+test('bounded creator search uses named title fields and retains only independently verifiable origin URLs', async t => {
+  const http = new PublicHttp(['api.openverse.org'], 'test');
+  const originals = new OriginalSources(http);
+  t.mock.method(http, 'json', async (url: URL) => {
+    assert.equal(url.searchParams.get('creator'), creator);
+    assert.equal(url.searchParams.get('title'), 'Tela da Noite');
+    assert.equal(url.searchParams.has('q'), false);
+    return { results: [
+      { foreign_landing_url: source, license_url: deed, url: 'https://listings.example.org/catalogue-thumb.jpg' },
+      { foreign_landing_url: 'https://commons.wikimedia.org/wiki/File:Wallpaper.jpg' },
+      { foreign_landing_url: null },
+    ] };
+  });
+  assert.deepEqual(await originals.searchIndex('Tela da Noite', 'Tela da Noite', creator), [source]);
+});
+
+test('research rankings keep exact documented frames first and vary equally strong originating sources', () => {
+  const photo = (name: string, origin: string) => {
+    const fixture = fixturePhoto(idea, 0);
+    return { ...fixture, sourceName: origin, title: name, rights: { ...fixture.rights, kind: 'lead' as const } };
+  };
+  const entries = [
+    photo('first archive frame', 'archive.example.org'),
+    photo('second archive frame', 'archive.example.org'),
+    photo('photographer portfolio frame', 'studio.example.org'),
+    { ...fixturePhoto(idea, 0), title: 'exact documented license' },
+  ].map(photo => ({ photo, subject: idea }));
+  assert.deepEqual(orderPhotoCandidates(entries).map(({ photo }) => photo.title), [
+    'exact documented license', 'first archive frame', 'photographer portfolio frame', 'second archive frame',
+  ]);
+});

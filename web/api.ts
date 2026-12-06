@@ -1,25 +1,27 @@
 export class RequestError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
-export async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
-  const { method = 'GET', body } = options;
+export async function api<T>(path: string, options: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+  const { method = 'GET', body, signal } = options;
   const form = body instanceof FormData;
   const file = body instanceof Blob;
   const headers: Record<string, string> = { 'X-MI-Action': '1' };
   if (body !== undefined && !form) headers['Content-Type'] = file ? body.type : 'application/json';
   const response = await fetch('/api' + path, {
     method, headers, body: form ? body : body === undefined ? undefined : JSON.stringify(body),
-    credentials: 'same-origin',
+    credentials: 'same-origin', signal,
   });
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
     if (response.status === 401 && path !== '/session') window.dispatchEvent(new Event('mi-session-expired'));
-    throw new RequestError(response.status, result.message || 'This request could not be completed.');
+    throw new RequestError(response.status, result.message || 'This request could not be completed.', result.error);
   }
   return response.status === 204 ? undefined as T : await response.json() as T;
 }

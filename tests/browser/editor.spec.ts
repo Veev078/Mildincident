@@ -36,11 +36,23 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await page.getByRole('button', { name: 'Find better photos' }).click();
   await page.getByLabel('Photo direction').fill('Contact sheets and different viewpoints');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Use suggested sequence' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Use suggested sequence' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('.photo-grid .photo-card')).toHaveCount(2, { timeout: 15_000 });
+  await expect.poll(() => page.locator('.photo-grid img').evaluateAll(images =>
+    images.every(image => {
+      const { naturalWidth } = image as HTMLImageElement;
+      return naturalWidth > 0 && naturalWidth <= 384;
+    }),
+  )).toBeTruthy();
   await page.getByRole('button', { name: 'Use suggested sequence' }).click();
   await page.getByRole('button', { name: 'Move slide 2 earlier' }).click();
   await page.getByRole('button', { name: 'Remove slide 2' }).click();
   await page.getByRole('button', { name: /^Research \d/ }).click();
+  await expect(page.locator('.photo-grid .photo-card')).toHaveCount(1);
+  await page.getByText('Sources without previews', { exact: false }).click();
+  await expect(page.locator('.photo-leads')).toContainText('The image record identifies a different exhibition.');
+  await expect(page.locator('.photo-leads img')).toHaveCount(0);
+  await screenshot('photo-research-fixture');
   await page.getByRole('button', { name: 'Preview in carousel' }).click();
   await expect(page.getByRole('button', { name: 'Approve & send draft' })).toBeDisabled();
   await page.getByRole('button', { name: 'Replace with a ready photo' }).click();

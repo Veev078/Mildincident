@@ -3,10 +3,13 @@ import { request } from 'node:https';
 import { isIP } from 'node:net';
 import ipaddr from 'ipaddr.js';
 import { AppError } from '../errors.ts';
+import { ImageBudget } from '../image-budget.ts';
 
 export const PHOTO_BYTES_MAX = 10 * 1024 * 1024;
 const publicError = () => new AppError(422, 'source_unavailable', 'The public original could not be verified. Try the original source page or a different image.');
 const unsafe = () => new AppError(400, 'unsafe_source', 'Use a public HTTPS source on a supported host.');
+const tooLarge = () => new AppError(413, 'image_size', 'The original exceeds the allowed download size.');
+const pageRequests = new ImageBudget(4, 40, 30_000);
 
 export function publicAddress(address: string) {
   return ipaddr.isValid(address) && ipaddr.process(address).range() === 'unicast';
@@ -23,22 +26,50 @@ export function publicUrl(input: string, base?: string) {
   return url;
 }
 
-async function limitedBody(response: Response, max: number) {
-  if (Number(response.headers.get('content-length') || 0) > max) {
-    await response.body?.cancel();
-    throw new AppError(413, 'image_size', 'The original exceeds the allowed download size.');
+class LimitedBody {
+  private size = 0;
+  private target: Buffer | null;
+  private readonly parts: Buffer[] = [];
+  private readonly max: number;
+
+  constructor(max: number, declared: number) {
+    if (declared > max) throw tooLarge();
+    this.max = max;
+    this.target = Number.isInteger(declared) && declared > 0 ? Buffer.allocUnsafe(declared) : null;
   }
+
+  append(part: Uint8Array) {
+    const next = this.size + part.length;
+    if (next > this.max) throw tooLarge();
+    if (this.target && this.target.length >= next) {
+      this.target.set(part, this.size);
+    } else {
+      if (this.target) {
+        this.parts.push(this.target.subarray(0, this.size));
+        this.target = null;
+      }
+      this.parts.push(Buffer.from(part.buffer, part.byteOffset, part.byteLength));
+    }
+    this.size = next;
+  }
+
+  read() {
+    if (this.target) return this.target.subarray(0, this.size);
+    if (this.parts.length === 1) return this.parts[0];
+    return Buffer.concat(this.parts, this.size);
+  }
+}
+
+async function limitedBody(response: Response, max: number) {
   const reader = response.body?.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
   if (!reader) return Buffer.alloc(0);
   try {
+    const declared = response.headers.get('content-encoding') ? 0 : Number(response.headers.get('content-length') || 0);
+    const body = new LimitedBody(max, declared);
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return Buffer.concat(chunks, size);
-      size += value.length;
-      if (size > max) throw new AppError(413, 'image_size', 'The original exceeds the allowed download size.');
-      chunks.push(value);
+      if (done) return body.read();
+      body.append(value);
     }
   } finally {
     await reader.cancel().catch(() => undefined);
@@ -60,7 +91,12 @@ export class PublicHttp {
     this.proxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
   }
 
-  async get(input: string, max: number, accept: string): Promise<{ url: string; contentType: string; bytes: Buffer }> {
+  get(input: string, max: number, accept: string) {
+    if (max === PHOTO_BYTES_MAX) return this.download(input, max, accept);
+    return pageRequests.run('page', () => this.download(input, max, accept));
+  }
+
+  private async download(input: string, max: number, accept: string): Promise<{ url: string; contentType: string; bytes: Buffer }> {
     let url = publicUrl(input);
     const signal = AbortSignal.timeout(12_000);
     for (let hop = 0; hop < 4; hop++) {
@@ -91,22 +127,22 @@ export class PublicHttp {
               lookup: (_hostname, _options, callback) => callback(null, target.address, target.family),
             }, response => {
               const status = response.statusCode ?? 0;
-              const parts: Buffer[] = [];
-              let size = 0;
               if (status < 200 || status >= 300) {
                 response.destroy();
                 resolve({ status, redirect: response.headers.location, contentType: '', bytes: Buffer.alloc(0) });
                 return;
               }
+              response.on('error', reject);
+              let body: LimitedBody;
+              try { body = new LimitedBody(max, Number(response.headers['content-length'] || 0)); }
+              catch (error) { response.destroy(); reject(error); return; }
               response.on('data', (part: Buffer) => {
-                size += part.length;
-                if (size > max) response.destroy(new AppError(413, 'image_size', 'The original exceeds the allowed download size.'));
-                else parts.push(part);
+                try { body.append(part); }
+                catch (error) { response.destroy(); reject(error); }
               });
               response.on('end', () => resolve({
-                status, contentType: response.headers['content-type'] || '', bytes: Buffer.concat(parts, size),
+                status, contentType: response.headers['content-type'] || '', bytes: body.read(),
               }));
-              response.on('error', reject);
             });
             req.on('error', reject);
             req.end();

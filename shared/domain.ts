@@ -26,12 +26,13 @@ export const editorialPillars = [
   'everyday-life', 'sport', 'technology', 'performance',
 ] as const;
 export const editorialEras = ['historical', 'contemporary', 'emerging', 'evergreen'] as const;
+export const editorialGrains = ['object', 'incident', 'ritual', 'creative-decision', 'project', 'specific-connection', 'person-in-a-moment'] as const;
 export const editorialSketchSchema = z.object({
   pillar: z.enum(editorialPillars),
   era: z.enum(editorialEras),
   timely: z.boolean(),
   subjectFamily: text(110),
-  grain: z.enum(['object', 'incident', 'ritual', 'creative-decision', 'project', 'specific-connection', 'person-in-a-moment']),
+  grain: z.enum(editorialGrains),
   familiarEntry: text(170),
   revelation: text(280),
   relevance: text(220),
@@ -97,10 +98,12 @@ export type CreativeReference = z.infer<typeof creativeReference> & { revision: 
 export type CreativeGuidance = Pick<CreativeReference, 'revision' | 'audience' | 'hypothesis' | 'confidence' | 'experiment'>;
 export type DiscoveryRequest = {
   preset: Preset; direction: string; previous: string[]; format?: StoryFormat; guidance?: CreativeGuidance;
+  referenceGuidance?: CreativeGuidance[];
   history?: DiscoveryHistory[];
 };
 export type DiscoveryHistory = {
   subject: string; title?: string; aliases?: string[]; family?: string; source?: string; declined?: boolean;
+  pillar?: string; era?: string; approved?: boolean;
 };
 export const captionBasisSchema = z.enum(['provisional', 'photos', 'manual']);
 export type CaptionBasis = z.infer<typeof captionBasisSchema>;
@@ -128,6 +131,7 @@ export type PresetInput = z.infer<typeof presetInput>;
 export type Preset = PresetInput & { id: string; revision: number };
 export type CaptionOptions = {
   selection?: string; direction?: string; length?: typeof captionLengths[number]; guidance?: CreativeGuidance; mode?: 'draft' | 'rewrite' | 'hook';
+  referenceGuidance?: CreativeGuidance[];
   current?: string; photos?: Asset[];
 };
 export type MusicTrack = {
@@ -153,7 +157,7 @@ export const emptyCreative = (): Creative => ({
 });
 export type Brand = { id: string; name: string };
 export type RightsEvidence = {
-  kind: 'item-record' | 'image-object' | 'permission' | 'lead';
+  kind: 'item-record' | 'image-object' | 'permission' | 'owned-upload' | 'lead';
   url: string;
   license: string;
   statement: string;
@@ -172,6 +176,9 @@ export type PhotoEvidence = {
   matchNote: string;
   itemSubject?: string;
   pageContextOnly?: boolean;
+  medium?: 'digital-artifact';
+  fileState?: 'unavailable' | 'unverified' | 'small' | 'verified';
+  previewAllowed?: boolean;
   vision: boolean;
   visualScore: number;
   viewpoint: string;
@@ -189,6 +196,7 @@ export type Asset = PhotoEvidence & {
   width: number;
   height: number;
   hasImage: boolean;
+  hasPreview?: boolean;
   eligibility: Rights;
 };
 export type Story = {
@@ -220,6 +228,10 @@ export type Workspace = {
   assets: Asset[];
   receipt: Receipt | null;
   approvedCaption: string | null;
+  photoResearch?: PhotoResearchProgress;
+};
+export type PhotoResearchProgress = {
+  state: 'running' | 'interrupted' | 'complete'; completed: number; total?: number; message: string; feedback?: ResearchFeedback;
 };
 export type Bootstrap = {
   fixture: boolean;
@@ -233,5 +245,5 @@ export type ResearchFeedback = {
   duplicates: number;
   unavailable: string[];
   stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
-    visionChecks: number; visionFailures: number; exact: number; ready: number };
+    visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number };
 };
