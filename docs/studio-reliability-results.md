@@ -15,3 +15,19 @@ The application build, 62 automated tests and six Chromium browser tests passed.
 [Discover](screenshots/reliability-discover-fixture.jpg) · [Studio and photo research](screenshots/reliability-photo-research-fixture.jpg) · [Mobile Archive](screenshots/reliability-archive-mobile-fixture.jpg) · [Source review](screenshots/reliability-quick-source-fixture.jpg) · [Creative reference](screenshots/reliability-reference-fixture.jpg)
 
 The live check uses authenticated routes in the Render Node process with a temporary workspace. It measures process RSS, external allocations, buffers and cgroup memory where available. Its coverage includes repeated photo searches, concurrent activity, approval replay, archive navigation, source intake and post preparation. The check's Buffer transport is disabled.
+
+## First live run on December 6
+
+Commit `6bd6abb` generated four reviewed ideas across Brazil (Portuguese), Forgotten Pop Culture and Art & Design. Each opened in Studio and could be read back after an approval replay. The Mobile Mania reproduction also opened. Four real photo searches completed, including two concurrent searches. The four searches decoded 14 files. None met publication eligibility, and none had permission to serve a verified Studio thumbnail. A separate, documented Met control yielded one usable public-domain image, a rendered preview and a saved photo-aware caption. Automatic music selection did not complete for that package.
+
+| Memory measurement | Incident, December 5 | First release check, December 6 |
+| --- | ---: | ---: |
+| Render limit | 512 MiB | 512 MiB |
+| Highest one-minute Render sample | 412.3 MiB before termination | 281.0 MiB |
+| Kernel cgroup peak | Unavailable | 300.7 MiB |
+| Kernel process RSS peak | Unavailable | 329.9 MiB |
+| Highest observed V8 external allocations | Unavailable | 23.8 MiB |
+
+Render reported no restart or out-of-memory event during the check. The highest cgroup use during the concurrent photo stage was 273.5 MiB. The release was exercised through authenticated API routes because the Cloud workspace's proxy rejected a direct request to the hosted URL.
+
+The Brazil and Forgotten Pop Culture discovery runs returned one idea each. Art & Design returned two. The initial run also exposed a `422 intake_evidence` in quick source intake. The follow-up selects a numbered evidence passage from the actual source, keeps eligible editorial alternatives available across a widening pass, and inspects format-appropriate digital image candidates within the existing image budget.

@@ -50,6 +50,27 @@ test('broad discovery constrains actual project profiles and research origins af
   assert.equal(seek.mock.callCount(), 2);
 });
 
+test('widening can make an earlier reviewed pitch the better thematic fit', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const film = entry('The empty cinema balcony', 'film-example.org', { pillar: 'film', era: 'historical' }).idea;
+  const fashion = entry('The jacket men borrowed', 'fashion-example.org', { pillar: 'fashion', era: 'historical' }).idea;
+  const current = entry('Sunday screenings in a garage', 'theatre-example.org', { pillar: 'film', era: 'contemporary' }).idea;
+  t.mock.method(live.model, 'discover', async (...[, , widen]: Parameters<OpenAIEditorial['discover']>) => widen ? [current] : [film, fashion]);
+  t.mock.method(live.sources, 'support', async () => 'The original source supports the named local scene.');
+  t.mock.method(live.model, 'review', async (candidates: ReviewCandidate[]) => candidates.map(candidate => {
+    const { pillar, era, grain } = candidate.idea.commission.sketch;
+    const result = assessment(candidate.id, candidate.evidence[0].url, { classification: { pillar, era, grain } });
+    if (candidate.idea === film) result.scores.emotionalResonance = 3;
+    return result;
+  }));
+  const checked: string[] = [];
+  t.mock.method(live.sources, 'originals', async (url: string) => { checked.push(url); return []; });
+  t.mock.method(live.sources, 'searchArchive', async () => []);
+  const result = await live.discover({ preset: brazil, direction: '', previous: [] });
+  assert.deepEqual(new Set(result.map(idea => idea.subject)), new Set([fashion.subject, current.subject]));
+  assert.deepEqual(checked, [film, current, fashion].map(idea => idea.sources[0].url));
+});
+
 test('broad and scoped briefs treat composition differently without weakening individual taste gates', () => {
   const pool = [
     entry('Yellow concert flyers', 'example-poster.org', { pillar: 'music', grain: 'project' }),

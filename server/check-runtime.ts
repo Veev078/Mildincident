@@ -384,6 +384,7 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
             return {
               preparation: story.creative.preparation?.steps && Object.fromEntries(
                 Object.entries(story.creative.preparation.steps).map(([key, value]) => [key, value.status])),
+              musicResult: story.creative.preparation?.steps.music.message,
               headline: story.idea.title, caption: caption.slice(0, 520), captionBasis: story.creative.captionBasis, preparationControl,
               captionEdited: Boolean(edit && reread?.story.caption === edit), previewBytes, selected: photos.length,
               track: story.creative.music.kind === 'track' ? story.creative.music.track.artist + ' — ' + story.creative.music.track.title : undefined,

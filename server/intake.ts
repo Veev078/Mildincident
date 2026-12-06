@@ -73,10 +73,14 @@ export async function sourcedDraft(live: IntakeProvider, input: IntakeInput, pre
     }
   }
   if (!page && !provided) throw missingSource();
-  const proposal = await live.model.draftSourcedStory({ page, suppliedExcerpt: input.excerpt, direction: input.direction,
-    topic: source ? '' : input.input, attachedScreenshot: Boolean(jpeg) }, preset, jpeg);
   const proof = page?.excerpt || input.excerpt;
-  if (proof && !jpeg && !plain(proof).includes(plain(proposal.evidence))) {
+  const passages = [...new Set(proof.split(/\r?\n|(?<=[.!?])\s+/).map(value => plain(value).slice(0, 600)).filter(Boolean))].slice(0, 18);
+  const { evidenceIndex, ...proposal } = await live.model.draftSourcedStory({ page, direction: input.direction,
+    passages: passages.map((excerpt, index) => ({ index: index + 1, excerpt })),
+    topic: source ? '' : input.input, attachedScreenshot: Boolean(jpeg) }, preset, jpeg);
+  const evidence = evidenceIndex !== null ? passages[evidenceIndex - 1]
+    : jpeg || plain(proof).includes(plain(proposal.evidence)) ? proposal.evidence : undefined;
+  if (!evidence) {
     throw new AppError(422, 'intake_evidence', 'The draft did not identify a detail in the available evidence. Try a more specific source or paste the relevant passage.');
   }
   const verifiedField = (value: string | null) => {
@@ -84,7 +88,7 @@ export async function sourcedDraft(live: IntakeProvider, input: IntakeInput, pre
     return plain(proof).toLowerCase().includes(plain(value).toLowerCase()) ? value : null;
   };
   const link = proposal.photoSource && page?.links.find(candidate => candidate.url === proposal.photoSource)?.url;
-  return { ...proposal, date: verifiedField(proposal.date), place: verifiedField(proposal.place),
+  return { ...proposal, evidence, date: verifiedField(proposal.date), place: verifiedField(proposal.place),
     source: page?.url || source, sourceTitle: page?.title || (source ? new URL(source).hostname : 'Editor-supplied material'),
     photoSource: link || null, basis: page ? 'public page' : 'supplied material' };
 }

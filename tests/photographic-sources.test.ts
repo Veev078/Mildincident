@@ -55,6 +55,18 @@ test('a small authentic digital artifact preserves its source and preview eligib
   assert.ok(queries.some(query => query.includes('Tela da Noite') && query.includes('arquivo original captura de tela')));
 });
 
+test('a named collection and separately credited maker identify a frame without conferring reuse', () => {
+  const collection = { ...idea, aliases: [], context: [], kind: 'collection' as const,
+    subject: 'Tela da Noite by Nina Ferreira', date: '2003', place: 'Recife' };
+  const [original] = parseOriginalPage(script({
+    '@type': 'ImageObject', contentUrl: '/native.png', name: 'Tela da Noite wallpaper', creator,
+  }), source);
+  assert.equal(identify(collection, original).relevance, 'exact');
+  assert.equal(identify(collection, { ...original, creator: 'Other artist' }).relevance, 'uncertain');
+  assert.equal(identify(collection, { ...original, date: '2018' }).relevance, 'rejected');
+  assert.equal(imageRights({ ...original, relevance: 'exact' }, true).status, 'research');
+});
+
 test('automatic documented creator grants are scoped to the frame, language and applicable use', () => {
   const record = {
     '@type': 'ImageObject', contentUrl: '/exact.jpg', name: 'Tela da Noite', author: { name: creator },

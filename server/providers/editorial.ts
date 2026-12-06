@@ -9,7 +9,7 @@ import {
 import { editorialResolution, imageWork, inspectImage, thumbnail, visionImage } from '../images.ts';
 import { originalHost, PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
 import { OpenAIEditorial } from './openai.ts';
-import { confirmSparseRecord, identify, normalized, orderPhotoCandidates, OriginalSources, photoQueries, subjectsFor } from './sources.ts';
+import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, OriginalSources, photoQueries, subjectsFor } from './sources.ts';
 import type { EditorialProvider, PhotoRunOptions } from './types.ts';
 import { MusicBrainz } from './music.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../rights.ts';
@@ -128,6 +128,17 @@ export class LiveEditorial implements EditorialProvider {
     const report: DiscoveryReport = { version: reviewVersion, broad, widened: false, grounded: 0, duplicates: 0,
       assessed: 0, passed: 0, held: 0, rejected: 0, excerpts: 0, independentlyVerified: 0, originalsChecked: 0, coverFiles: 0, coverVision: 0, confirmedCovers: 0, eligibleCovers: 0, excellent: 0, elapsedMs: 0 };
     const pool: ReviewedIdea[] = [];
+    const checkedCovers = new Set<ReviewedIdea>();
+    const assessCovers = async (entries: ReviewedIdea[]) => {
+      const pending = entries.filter(entry => !checkedCovers.has(entry));
+      for (let index = 0; index < pending.length; index += 2) {
+        await Promise.all(pending.slice(index, index + 2).map(async entry => {
+          entry.idea = await this.assessCover(entry.idea, preset, report);
+          checkedCovers.add(entry);
+          report.originalsChecked++;
+        }));
+      }
+    };
     const run = async (widen?: Widening) => {
       const seen = [...pool.map(({ idea }) => historyForIdea(idea)), ...history];
       const pitches = await this.model.discover({
@@ -172,21 +183,17 @@ export class LiveEditorial implements EditorialProvider {
           const { idea } = candidate;
           const hingeSources = [...new Set([result.source, ...idea.commission.sketch.hingeSources])].slice(0, 2);
           const sketch = { ...idea.commission.sketch, ...assessment?.classification, hingeSources };
-          accepted.push({ idea: { ...idea, commission: { ...idea.commission, sketch } }, score: result.score, standout: result.standout });
+          const { note, leads } = idea.visuals;
+          accepted.push({ idea: { ...idea, commission: { ...idea.commission, sketch }, visuals: { note, leads, strength: 'limited' } },
+            score: result.score, standout: result.standout });
         } else if (result.decision === 'HOLD') report.held++;
         else report.rejected++;
       }
       // The cheap editorial and diversity checks run before original image retrieval.
       const proposed = selectIdeas([...pool, ...accepted], history, broad).filter(entry => accepted.includes(entry));
       const backups = selectIdeas(accepted, seen, broad);
-      const shortlist = [...new Set([...proposed, ...backups])].slice(0, widen ? 3 : shortlistSize);
-      for (let index = 0; index < shortlist.length; index += 2) {
-        const entries = await Promise.all(shortlist.slice(index, index + 2).map(async entry => ({
-          ...entry, idea: await this.assessCover(entry.idea, preset, report),
-        })));
-        pool.push(...entries);
-        report.originalsChecked += entries.length;
-      }
+      pool.push(...accepted);
+      await assessCovers([...new Set([...proposed, ...backups])].slice(0, widen ? 3 : shortlistSize));
     };
 
     try {
@@ -209,6 +216,8 @@ export class LiveEditorial implements EditorialProvider {
         }
         throw new AppError(422, 'editorial_no_pass', 'No pitch passed editorial review. Try a more specific subject with an accessible original source and a clear visual angle.');
       }
+      // The widened source mix can make an earlier reviewed pitch a better fit.
+      await assessCovers(selected);
       return selected.map(({ idea }) => idea);
     } finally {
       report.elapsedMs = Math.round(performance.now() - start);
@@ -284,7 +293,8 @@ export class LiveEditorial implements EditorialProvider {
     const verified = new Set(known || []);
     const classified = orderPhotoCandidates([...originals.values()].filter(({ photo }) => !verified.has(photo.imageUrl!)), story.idea.visuals.coverSource);
     const identifiable = classified.filter(({ photo }) => photo.relevance === 'exact' || photo.relevance === 'contextual');
-    const sparse = classified.filter(({ photo }) => photo.relevance === 'uncertain').slice(0, Math.min(2, imageLimit - 1));
+    const sparseLimit = identifiable.length ? Math.min(2, Math.max(0, imageLimit - 1)) : Math.min(4, imageLimit);
+    const sparse = classified.filter(({ photo }) => photo.relevance === 'uncertain').slice(0, sparseLimit);
     const perItem = subjects.length > 1 ? subjects.flatMap(subject => identifiable.find(candidate => candidate.subject.subject === subject.subject) || []) : [];
     const candidates = [...new Set([...perItem, ...identifiable])].slice(0, imageLimit - sparse.length).concat(sparse);
     onProgress?.(0, candidates.length);
@@ -297,7 +307,7 @@ export class LiveEditorial implements EditorialProvider {
         stages.downloaded++;
         const small = !editorialResolution(image.width, image.height);
         if (small) stages.undersized++;
-        if (this.vision && image.bytes && (!small || photo.medium || photo.previewAllowed || imageRights(photo, true).status === 'ready')) {
+        if (this.vision && image.bytes && (!small || photo.medium || concernsDigitalArtifact(subject) || photo.previewAllowed || imageRights(photo, true).status === 'ready')) {
           try {
             const jpeg = await visionImage(image.bytes);
             const result = await this.model.inspect(subject, image.evidence, jpeg);

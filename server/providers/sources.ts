@@ -27,6 +27,7 @@ export function normalized(text: string) {
 const contains = (hay: string, needle: string) => needle.length > 2 && (' ' + hay + ' ').includes(' ' + needle + ' ');
 const rasterFile = /\.(?:jpeg|jpg|png|webp|gif)$/i;
 const digitalArtifact = (value: string) => /\b(screenshots?|screen captures?|capturas? de tela|capturas? de pantalla|captures? d ecran|pixel sprites?|game sprites?|mobile (?:phone )?wallpapers?|(?:cell ?phone|handset|desktop|phone) backgrounds?|phone wallpapers?|(?:papeis|papel) de parede (?:de|para) celular|fondos? de pantalla|fonds? d ecran)\b/.test(normalized(value));
+export const concernsDigitalArtifact = (idea: Idea) => digitalArtifact([idea.title, idea.subject, ...idea.aliases, ...idea.context, idea.visuals.note].join(' '));
 
 const months = [
   'jan january janeiro enero janvier', 'feb february fevereiro febrero fevrier', 'mar march marco marzo mars',
@@ -50,7 +51,10 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   const wording = normalized(photo.title + ' ' + photo.description);
   const recordDate = normalized(photo.date + ' ' + photo.description);
   const names = [idea.subject, ...idea.aliases].map(normalized).filter(name => name.length >= 5);
-  const hits = names.some(name => contains(wording, name));
+  const byline = ['artwork', 'collection', 'object'].includes(idea.kind) && idea.subject.match(/^(.+?)\s+by\s+(.+)$/i);
+  const workAndMaker = Boolean(byline && contains(wording, normalized(byline[1])) &&
+    contains(wording + ' ' + normalized(photo.creator), normalized(byline[2])));
+  const hits = workAndMaker || names.some(name => contains(wording, name));
   const years = [...idea.date.matchAll(/\b(?:1[0-9]{3}|20[0-9]{2})\b/g)].map(match => match[0]);
   const recordYears = [...photo.date.matchAll(/\b(?:1[0-9]{3}|20[0-9]{2})\b/g)].map(match => match[0]);
   const places = [idea.place, ...idea.place.split(/[,/]/).slice(0, 1)].map(normalized).filter(label => label.length >= 4);
@@ -75,7 +79,7 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   if (idea.kind === 'event' && (!when || !where)) {
     return { relevance: 'contextual', matchNote: 'The record names the subject but lacks confirming date or location evidence.' } as const;
   }
-  if (idea.kind === 'collection' && !when && !where && !names.some(name => name.split(' ').length >= 3 && contains(wording, name))) {
+  if (idea.kind === 'collection' && !when && !where && !workAndMaker && !names.some(name => name.split(' ').length >= 3 && contains(wording, name))) {
     return { relevance: 'contextual', matchNote: 'The record does not establish the specific collection or edition.' } as const;
   }
   if (photo.pageContextOnly) {
@@ -145,7 +149,7 @@ export function photoQueries(idea: Idea, direction: string, example?: PhotoEvide
   });
   const maker = idea.commission?.sketch?.imageMaker;
   const byline = maker ? '"' + maker.replace(/"/g, '') + '" "' + name + '" ' + year : '';
-  const artifact = digitalArtifact([idea.title, idea.subject, ...idea.aliases, ...idea.context, idea.visuals.note].join(' '));
+  const artifact = concernsDigitalArtifact(idea);
   const nativeFiles = artifact ? '"' + name + '" ' + files[languages[0]] : '';
   const alias = idea.aliases[0] ? '"' + idea.aliases[0].replace(/"/g, '') + '" ' + year : exact;
   const frame = example ? [alias, example.viewpoint, example.source.startsWith('https://') ? new URL(example.source).hostname : ''].filter(Boolean).join(' ') : '';

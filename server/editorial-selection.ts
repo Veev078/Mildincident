@@ -152,7 +152,7 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
   const pool = reviewed.map(entry => {
     const { idea, score } = entry;
     const identity = historyForIdea(idea);
-    const rank = score + (idea.visuals.check ? coverage[idea.visuals.check] : 0) + (idea.visuals.coverQuality || 0) / 5 -
+    const rank = score + coverage[idea.visuals.check ?? 'limited'] + (idea.visuals.coverQuality || 0) / 5 -
       (identity.source && recent.has(identity.source) ? 2 : 0);
     return { entry, identity, sketch: idea.commission.sketch, format: idea.commission.format, project: projectLed(idea), rank };
   }).sort((a, b) => b.rank - a.rank);
