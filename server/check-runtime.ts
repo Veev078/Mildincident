@@ -371,6 +371,23 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
             if (result.status === 'rejected') failures++;
           }
         }
+        if (!config.fixture && !galleries.some(gallery => gallery.story.id !== reproduction?.id && summarizePhotos(gallery).ready)) {
+          const brief = checkedPresets[2];
+          const ideas = await step('discover_from_open_collection', () => call<Story[]>(brand + '/discover', 'POST', {
+            ...brief, direction: 'Start from an open-access item record for a specific, surprising design solution that is visible in the original image. Find a concise cultural story around the design choice. Research public collection and creator records. Look for an explicit item-level reuse grant and cite the actual item.',
+          }, photoTimeout), ideas => ({ ideas: ideas.map(({ idea }) => ({ title: idea.title, visual: idea.visuals.check,
+            source: safeSource(idea.commission?.sketch?.hingeSources[0]), cover: safeSource(idea.visuals.coverSource) })) }));
+          if (ideas?.length) {
+            discoveredCount += ideas.length;
+            const selected = ideas.find(story => story.idea.visuals.check === 'ready') || ideas[0];
+            const story = await step('open_from_open_collection', () => open(selected), () => ({ opened: 1 }));
+            if (story) {
+              openedCount++;
+              const gallery = await step('photos_from_open_collection', () => search(story), summarizePhotos);
+              if (gallery) galleries.push(gallery);
+            }
+          }
+        }
         const organic = galleries.filter(gallery => gallery.story.id !== reproduction?.id);
         const candidate = organic.slice().sort((a, b) => summarizePhotos(b).ready - summarizePhotos(a).ready)[0]?.story ?? opened[0];
         let prepared: { previewBytes: number; captionEdited: boolean; draftReady: boolean } | null = null;

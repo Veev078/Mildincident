@@ -34,7 +34,7 @@ export type ReviewCandidate = {
 };
 export type ReviewedIdea = { idea: PitchedIdea; score: number; standout?: boolean };
 export type Widening = {
-  pillars: string[]; eras: string[]; avoidSources: string[]; alreadyHasProject: boolean;
+  pillars: string[]; eras: string[]; avoidSources: string[]; alreadyHasProject: boolean; needsReusableCover: boolean;
 };
 
 const wordsToIgnore = new Set([
@@ -211,7 +211,8 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
 export function wideningFor(selected: ReviewedIdea[], broad: boolean): Widening | null {
   const pillars = new Set(selected.map(({ idea }) => idea.commission.sketch.pillar));
   const eras = new Set(selected.map(({ idea }) => idea.commission.sketch.era));
-  const sufficient = selected.length >= 3 && selected.some(hasPhoto) &&
+  const hasReusableCover = selected.some(({ idea }) => idea.visuals.check === 'ready');
+  const sufficient = selected.length >= 3 && (broad ? hasReusableCover : selected.some(hasPhoto)) &&
     (!broad || (pillars.size >= 3 && eras.size >= 2 && selected.some(excellent)));
   if (sufficient) return null;
   return {
@@ -219,5 +220,6 @@ export function wideningFor(selected: ReviewedIdea[], broad: boolean): Widening 
     eras: broad ? editorialEras.filter(era => !eras.has(era)) : [],
     avoidSources: [...new Set(selected.flatMap(({ idea }) => historyForIdea(idea).source || []))],
     alreadyHasProject: broad && selected.some(({ idea }) => projectLed(idea)),
+    needsReusableCover: !hasReusableCover,
   };
 }

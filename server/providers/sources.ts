@@ -598,11 +598,15 @@ export class OriginalSources {
       const secondary: string[] = [];
       const sources = Openverse.parse(await this.http.json(url)).results.flatMap(result => {
         const normalizedUrl = clean(result.foreign_landing_url, url.href);
-        if (normalizedUrl && commonsFile(new URL(normalizedUrl)) && contains(normalized(decodeURIComponent(new URL(normalizedUrl).pathname)), normalized(subject))) {
-          secondary.push(normalizedUrl);
+        if (!normalizedUrl) return [];
+        const original = new URL(normalizedUrl);
+        if (commonsFile(original)) {
+          let title = '';
+          try { title = decodeURIComponent(original.pathname); } catch { return []; }
+          if (contains(normalized(title), normalized(subject))) secondary.push(normalizedUrl);
           return [];
         }
-        return normalizedUrl && originalHost(normalizedUrl, subject) ? [normalizedUrl] : [];
+        return originalHost(normalizedUrl, subject) ? [normalizedUrl] : [];
       });
       return [...sources, ...secondary.slice(0, 1)];
     });

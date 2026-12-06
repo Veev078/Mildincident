@@ -16,7 +16,7 @@ test('grounded discovery retains only returned research URLs and original photo 
   const idea = pitched({
     ...fixture,
     sources: [
-      { title: 'Original record', url: record, evidence: 'The institution identifies the exact exhibit.' },
+      { title: 'Original record', url: record, evidence: 'The institution identifies the exact exhibit. '.repeat(8).trim() },
       { title: 'Ungrounded source', url: ungrounded, evidence: 'This URL did not come from search.' },
     ],
     visuals: { ...fixture.visuals, leads: [
@@ -104,6 +104,8 @@ test('caption and music requests use the saved Brazilian voice, live selection o
     assert.equal(request.temporaryDirection, 'Cinema de rua');
     assert.deepEqual(request.selectedPhotos.map((photo: { viewpoint: string }) => photo.viewpoint), ['detail', 'establishing view']);
     if (action === 'caption') {
+      assert.equal(request.idea.visuals, undefined);
+      assert.ok(request.idea.sources.length);
       assert.equal(request.direction, 'Escreva com menos adjetivos.');
       assert.equal(request.current, 'Um novo começo.');
       assert.equal(request.mode, 'rewrite');
