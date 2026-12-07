@@ -62,30 +62,68 @@ function NavLink({ to, active, className = '', label, onNavigate, children }: {
     onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); onNavigate(to); } }}>{children}</a>;
 }
 
-function StoryList({ mode, stories, pending, loadError, retry, navigate, onUpdate }: {
+type TrashPlan = { count: number; blocked: number; token: string };
+
+function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, onUpdate, onRemove }: {
   mode: 'archive' | 'studio'; stories: Story[]; pending: boolean; loadError: string; retry: () => void;
-  navigate: (path: string) => void; onUpdate: (story: Story) => void;
+  brand: string; navigate: (path: string) => void; onUpdate: (story: Story) => void; onRemove: (brand: string, ids: string[]) => void;
 }) {
   const [trash, setTrash] = useState(false);
   const [confirmation, confirm] = useState<string>();
+  const [purgeConfirmation, confirmPurge] = useState<string>();
+  const [plan, setPlan] = useState<TrashPlan>();
+  const [keepPass, setKeepPass] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const archive = mode === 'archive';
   const list = stories.filter(story => archive ? Boolean(story.trashedAt) === trash :
     !story.trashedAt && story.status === 'approved' && story.handoffState !== 'verified');
   const trashCount = stories.filter(story => story.trashedAt).length;
+  const brandRoute = brandPath(brand);
+  function resetConfirmation() {
+    confirm(undefined);
+    confirmPurge(undefined);
+    setPlan(undefined);
+    setKeepPass(false);
+  }
   async function move(story: Story, action: 'trash' | 'restore' | 'return') {
-    setBusy(story.id); setError('');
+    setBusy(story.id); setError(''); setNotice('');
     const route = brandPath(story.brandId) + '/stories/' + story.id;
     try {
       const updated = await api<Story>(route + '/lifecycle', { method: 'POST', body: { revision: story.revision, action } });
       onUpdate(updated);
-      confirm(undefined);
+      resetConfirmation();
     } catch (problem) {
       setError(message(problem));
       if (problem instanceof RequestError && problem.status === 409) retry();
     } finally { setBusy(undefined); }
   }
+  async function reviewTrash() {
+    setBusy('@trash'); setError(''); setNotice(''); resetConfirmation();
+    try { setPlan(await api<TrashPlan>(brandRoute + '/trash/purge')); }
+    catch (problem) { setError(message(problem)); }
+    finally { setBusy(undefined); }
+  }
+  async function purge(story?: Story) {
+    setBusy(story?.id ?? '@trash'); setError(''); setNotice('');
+    try {
+      const input = story ? { revision: story.revision } : { token: plan?.token };
+      const route = story ? '/stories/' + story.id + '/purge' : '/trash/purge';
+      const { ids } = await api<{ ids: string[] }>(brandRoute + route, { method: 'POST', body: { ...input, confirm: true, keepPass } });
+      onRemove(brand, ids);
+      setNotice(ids.length === 1 ? 'Story permanently deleted.' : `${ids.length} stories permanently deleted.`);
+      resetConfirmation();
+    } catch (problem) {
+      setError(message(problem));
+      if (problem instanceof RequestError && problem.status === 409) {
+        resetConfirmation();
+        retry();
+      }
+    } finally { setBusy(undefined); }
+  }
+  const passOption = <label className="check"><input type="checkbox" checked={keepPass} onChange={event => setKeepPass(event.target.checked)} />
+    Keep a private count of existing Not for me feedback</label>;
   const status = (story: Story) => {
     if (story.handoffState === 'verified') return 'Buffer draft verified';
     if (story.handoffState && story.handoffState !== 'rejected') return 'Buffer verification pending';
@@ -100,10 +138,20 @@ function StoryList({ mode, stories, pending, loadError, retry, navigate, onUpdat
     <div className="page-heading"><h1>{archive ? 'Archive' : 'Studio'}<span>.</span></h1>
       <NavLink to="/discover" onNavigate={navigate}><Compass size={16} /> Discover stories</NavLink></div>
     {archive && (trash || trashCount > 0) && <div className="tab-list archive-tabs" aria-label="Archive filter">
-      <button aria-pressed={!trash} onClick={() => { setTrash(false); confirm(undefined); }}>Stories</button>
-      <button aria-pressed={trash} onClick={() => { setTrash(true); confirm(undefined); }}>Trash {trashCount}</button>
+      <button aria-pressed={!trash} disabled={Boolean(busy)} onClick={() => { setTrash(false); resetConfirmation(); }}>Stories</button>
+      <button aria-pressed={trash} disabled={Boolean(busy)} onClick={() => { setTrash(true); resetConfirmation(); }}>Trash {trashCount}</button>
     </div>}
     {(error || loadError) && <div className="error" role="alert">{error || loadError} <button className="button quiet" onClick={retry}>Reload stories</button></div>}
+    {notice && <p className="note" role="status">{notice}</p>}
+    {archive && trash && trashCount > 0 && <div className="archive-purge">
+      <button className="button quiet" disabled={Boolean(busy)} onClick={reviewTrash}>Empty Trash</button>
+      {plan && <div className="archive-confirm" role="group" aria-label="Confirm Empty Trash">
+        {plan.count > 0 && <p>Permanently delete {plan.count === 1 ? '1 story' : `${plan.count} stories`} and their local images and drafts? This cannot be undone.</p>}
+        {plan.blocked > 0 && <p>{plan.blocked === 1 ? 'One story will stay' : `${plan.blocked} stories will stay`} in Trash until Studio or Buffer verification is complete.</p>}
+        {plan.count > 0 && <>{passOption}<button className="button" disabled={Boolean(busy)} onClick={() => purge()}>Confirm permanent deletion</button></>}
+        <button className="button quiet" disabled={Boolean(busy)} onClick={resetConfirmation}>Cancel</button>
+      </div>}
+    </div>}
     {pending && list.length === 0 ? <p className="note" role="status">Loading stories…</p>
       : list.length === 0 && !loadError ? <section className="empty compact"><FolderOpen size={28} />
         <h2>{archive ? trash ? 'Trash is empty' : 'Your archive is empty' : 'No posts in production'}</h2>
@@ -116,12 +164,14 @@ function StoryList({ mode, stories, pending, loadError, retry, navigate, onUpdat
             <h2>{story.idea.title}</h2><p>{storyPitch(story.idea, 40)}</p>
           </div>
           <div className="archive-action button-row">
-            {story.trashedAt ? <button className="button" disabled={busy === story.id} onClick={() => move(story, 'restore')}>Restore</button>
+            {story.trashedAt ? <button className="button" disabled={Boolean(busy)} onClick={() => move(story, 'restore')}>Restore</button>
               : story.status === 'approved' ? <NavLink className="button" to={'/studio/' + story.id} label={'Open ' + story.idea.title + ' in Studio'}
                 onNavigate={navigate}>{archive ? 'Open in Studio' : 'Continue'} <ArrowDownRight size={15} /></NavLink>
               : story.status === 'candidate' ? <NavLink className="button" label={'Review ' + story.idea.title}
                 to={'/discover?story=' + encodeURIComponent(story.id)} onNavigate={navigate}>Review idea <ArrowDownRight size={15} /></NavLink> : null}
-            {archive && !story.trashedAt && <button className="button quiet" onClick={() => confirm(story.id)}>Move to Trash</button>}
+            {archive && !story.trashedAt && <button className="button quiet" disabled={Boolean(busy)} onClick={() => { resetConfirmation(); confirm(story.id); }}>Move to Trash</button>}
+            {archive && story.trashedAt && (!story.handoffState || ['verified', 'rejected'].includes(story.handoffState)) &&
+              <button className="button quiet" disabled={Boolean(busy)} onClick={() => { resetConfirmation(); confirmPurge(story.id); }}>Delete permanently</button>}
             {!archive && (!story.handoffState || story.handoffState === 'rejected') && <button className="button quiet" disabled={busy === story.id || preparationActive(story.creative.preparation)}
               onClick={() => move(story, 'return')}>Return to Discover</button>}
           </div>
@@ -129,6 +179,13 @@ function StoryList({ mode, stories, pending, loadError, retry, navigate, onUpdat
             <p>Move this story to Trash? You can restore it here.</p>
             <button className="button" disabled={busy === story.id} onClick={() => move(story, 'trash')}>Confirm move</button>
             <button className="button quiet" disabled={busy === story.id} onClick={() => confirm(undefined)}>Cancel</button>
+          </div>}
+          {purgeConfirmation === story.id && <div className="archive-confirm" role="group" aria-label="Confirm permanent deletion">
+            <p>Permanently delete this story and its local images and draft? This cannot be undone.</p>
+            {story.handoffState === 'verified' && <p>The verified receipt will be kept.</p>}
+            {story.feedback?.reaction === 'pass' && passOption}
+            <button className="button" disabled={Boolean(busy)} onClick={() => purge(story)}>Confirm permanent deletion</button>
+            <button className="button quiet" disabled={Boolean(busy)} onClick={resetConfirmation}>Cancel</button>
           </div>}
         </article>)}
       </section>}
@@ -143,6 +200,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
   const [loadingStories, setLoadingStories] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const removed = useRef(new Set<string>());
   const currentBrand = data.brands.find(item => item.id === brand)!;
   const [path, search] = location.split('?');
   const active = path.split('/')[1] || 'discover';
@@ -160,11 +218,16 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
   }, []);
   useEffect(() => {
     const request = new AbortController();
+    const known = new Set(stories.map(story => story.id));
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(18000)]);
     setLoadingStories(true);
     setLoadError('');
     api<Story[]>(brandPath(brand) + '/stories', { signal }).then(value => {
-      if (!request.signal.aborted && activeBrand.current === brand) setStories(current => mergeStories(current, value));
+      if (!request.signal.aborted && activeBrand.current === brand) {
+        const currentIds = new Set(value.map(story => story.id));
+        setStories(current => mergeStories(current.filter(story => currentIds.has(story.id) || !known.has(story.id)),
+          value.filter(story => !removed.current.has(brand + '/' + story.id))));
+      }
     }).catch(() => { if (!request.signal.aborted) setLoadError('Saved stories could not be loaded.'); })
       .finally(() => { if (!request.signal.aborted) setLoadingStories(false); });
     return () => request.abort();
@@ -172,9 +235,19 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
 
   const pick = (id: string) => navigate('/studio/' + id);
   function updateStories(results: Story[]) {
-    setStories(current => mergeStories(current, results.filter(story => story.brandId === activeBrand.current)));
+    setStories(current => mergeStories(current, results.filter(story => story.brandId === activeBrand.current &&
+      !removed.current.has(story.brandId + '/' + story.id))));
   }
   const updateStory = (story: Story) => updateStories([story]);
+  function removeStories(brand: string, ids: string[]) {
+    const deleted = new Set(ids);
+    for (const id of ids) {
+      const key = brand + '/' + id;
+      removed.current.add(key);
+      try { sessionStorage.removeItem('mi-studio-edits:' + key); } catch { /* Browser storage is optional. */ }
+    }
+    if (activeBrand.current === brand) setStories(current => current.filter(story => !deleted.has(story.id)));
+  }
   const reloadStories = () => setLoadAttempt(attempt => attempt + 1);
   function switchBrand(id: string) {
     localStorage.setItem('mi-brand', id);
@@ -212,7 +285,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
     {active === 'studio' && id && <Studio key={brand + '/' + id} id={id} brand={currentBrand} data={data} onUpdate={updateStory}
       onBack={reviewId => navigate('/discover' + (reviewId ? '?story=' + encodeURIComponent(reviewId) : ''))} />}
     {(active === 'archive' || active === 'studio' && !id) && <StoryList key={active + '/' + brand} mode={active === 'archive' ? 'archive' : 'studio'}
-      stories={stories} pending={loadingStories} loadError={loadError} retry={reloadStories} navigate={navigate} onUpdate={updateStory} />}
+      brand={brand} stories={stories} pending={loadingStories} loadError={loadError} retry={reloadStories} navigate={navigate} onUpdate={updateStory} onRemove={removeStories} />}
     {active === 'insights' && <main className="page secondary-page" id="main-content"><div className="page-heading"><div><h1>Insights<span>.</span></h1></div></div>
       <section className="empty compact"><BarChart3 size={29} /><h2>No post observations yet</h2><p>This workspace tracks V2 stories. Published-post metrics are unavailable.</p></section></main>}
     {!['discover', 'studio', 'archive', 'insights'].includes(active) && <main className="page secondary-page" id="main-content">

@@ -88,18 +88,20 @@ test('settled creative profile can be edited, paused and restored', async ({ pag
   await page.getByText('Creative reference', { exact: true }).click();
   await page.getByText('Creative profile', { exact: true }).click();
   await page.getByLabel('Guidance scope').selectOption('universal');
+  const existing = await page.request.get('/api/brands/mildincident/taste?scope=universal&presetId=art-design');
+  const base: number = (await existing.json()).profile.revision;
   await page.getByRole('textbox', { name: 'Story taste' }).fill('Open on a familiar object and give away one documented surprise.');
   await page.getByLabel('Apply this profile').check();
   await page.getByRole('button', { name: 'Save profile' }).click();
   await expect(page.getByText('Creative profile applied.', { exact: true })).toBeVisible();
   await page.getByLabel('Apply this profile').uncheck();
   await page.getByRole('button', { name: 'Save profile' }).click();
-  await expect(page.getByText(/Revision 2 · Paused/)).toBeVisible();
+  await expect(page.getByText(new RegExp('Revision ' + (base + 2) + ' · Paused'))).toBeVisible();
   await page.getByText('Previous revisions', { exact: true }).click();
-  await page.getByRole('button', { name: 'Review revision 1' }).click();
+  await page.getByRole('button', { name: 'Review revision ' + (base + 1), exact: true }).click();
   await expect(page.getByLabel('Apply this profile')).toBeChecked();
   await page.getByRole('button', { name: 'Save profile' }).click();
-  await expect(page.getByText(/Revision 3 · Applied/)).toBeVisible();
+  await expect(page.getByText(new RegExp('Revision ' + (base + 3) + ' · Applied'))).toBeVisible();
   const capture = process.env.MI_CAPTURE_DIR;
   if (capture) {
     await mkdir(capture, { recursive: true });

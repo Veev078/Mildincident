@@ -79,7 +79,9 @@ export class TasteStore {
     const history = this.db.prepare(`SELECT json_extract(value,'$.reaction') AS reaction, json_extract(value,'$.note') AS note,
       json_extract(idea,'$.commission.format') AS format, json_extract(idea,'$.commission.sketch.grain') AS grain
       FROM stories JOIN workspace_meta ON key='taste-reaction/' || brand_id || '/' || id
-      WHERE brand_id=? AND trashed_at IS NULL AND (? IS NULL OR preset_id=?)`).all(brand, presetId, presetId);
+      WHERE brand_id=? AND trashed_at IS NULL AND (? IS NULL OR preset_id=?)
+      UNION ALL SELECT 'pass', '', json_extract(feedback,'$.format'), json_extract(feedback,'$.grain') FROM purged_stories
+      WHERE brand_id=? AND feedback IS NOT NULL AND (? IS NULL OR preset_id=?)`).all(brand, presetId, presetId, brand, presetId, presetId);
     const formats = new Map<string, number>();
     const advisory = new Map<string, number>();
     const add = (map: Map<string, number>, key: string, amount: number) => map.set(key, (map.get(key) || 0) + amount);

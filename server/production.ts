@@ -53,7 +53,7 @@ export class StudioProduction {
           });
           return 'duplicate';
         }
-        if (prior.rights.kind === 'permission' && !refreshed.rights.flags.length) refreshed.rights = prior.rights;
+        if (['permission', 'private-grant'].includes(prior.rights.kind) && !refreshed.rights.flags.length) refreshed.rights = prior.rights;
         if (!prior.hasImage && !duplicate && (photo.bytes || (photo.preview && !prior.hasPreview) || (photo.checksum && !prior.checksum))) {
           this.store.resolvePhotoLead(current, prior.id, photo);
           return 'added';

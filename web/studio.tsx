@@ -3,7 +3,7 @@ import {
   ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, Image, Layers,
   LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Upload, X,
 } from 'lucide-react';
-import { contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type CaptionBasis, type CaptionOptions, type Media, type StepName, type Story, type Workspace } from '../shared/domain.ts';
+import { contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
 import { suggestedSequence } from '../shared/production.ts';
 import { prepareCaption } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
@@ -18,7 +18,7 @@ type StudioProps = {
 type Suggestion = { text: string; method: string; basis: CaptionBasis; range?: [number, number]; base: string; mode: CaptionOptions['mode'] };
 type Edit<T> = { value: T; base: T };
 type SavedStudioEdits = { caption: (Edit<string> & { basis: CaptionBasis }) | null; media: Edit<Media> | null };
-type PermissionRequest = { url: string; holder: string; grant: string };
+type PermissionRequest = PermissionInput | PrivatePermissionInput;
 const initMedia: Media = { frame: 'portrait', slides: [] };
 const sameMedia = (a: Media, b: Media) => JSON.stringify(a) === JSON.stringify(b);
 const stepLabels: Record<StepName, string> = { photos: 'Photography', caption: 'Caption', music: 'Music' };
@@ -430,7 +430,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
             ? <p className="research-note">{assets.length || feedback ? feedback?.stages && !feedback.stages.records && feedback.unavailable.length
               ? 'Some sources were unavailable. Retry, try a new direction or add a documented original.'
               : 'No verified photos in this view. Try a different photo direction or original source.' : 'Photographs appear here after research.'}</p>
-            : libraryAssets.length > 0 && <div className="photo-grid">{libraryAssets.map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint}
+            : libraryAssets.length > 0 && <div className="photo-grid">{libraryAssets.map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint} brand={brand.name}
               locked={locked} selected={chosen.some(item => item.id === asset.id)} full={chosen.length >= 10}
               like={() => findPhotos(asset.id)} use={() => addPhoto(asset)} searching={photoBusy}
               onPermission={request => checkPermission(asset, request)} />)}</div>}
@@ -442,7 +442,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
                   : asset.fileState === 'verified' ? 'Preview unavailable' : 'Source lead'} · {asset.sourceName}</small>
               <p>{asset.matchNote || asset.eligibility.reason}</p>
               {!locked && asset.fileState === 'verified' && asset.relevance === 'exact' && asset.imageUrl
-                && <DocumentedPermission onPermission={request => checkPermission(asset, request)} />}
+                && <DocumentedPermission asset={asset} brand={brand.name} onPermission={request => checkPermission(asset, request)} />}
             </li>)}</ul>
           </details>}
         </section>
@@ -525,8 +525,8 @@ function AssetImage({ src, alt, lazy = false }: { src: string; alt: string; lazy
     : <img src={src} alt={alt} loading={lazy ? 'lazy' : 'eager'} decoding="async" onError={() => setFailed(src)} />;
 }
 
-function PhotoCard({ asset, endpoint, locked, selected, full, searching, like, use, onPermission }: {
-  asset: Asset; endpoint: string; locked: boolean; selected: boolean; full: boolean; searching: boolean;
+function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, like, use, onPermission }: {
+  asset: Asset; endpoint: string; brand: string; locked: boolean; selected: boolean; full: boolean; searching: boolean;
   like: () => void; use: () => void; onPermission: (input: PermissionRequest) => Promise<void>;
 }) {
   const canUse = asset.hasImage && ['exact', 'contextual'].includes(asset.relevance);
@@ -536,6 +536,7 @@ function PhotoCard({ asset, endpoint, locked, selected, full, searching, like, u
     <div className="photo-info"><span className={'pill ' + asset.eligibility.status}>{asset.eligibility.label}</span>
       <h3>{asset.title}</h3>
       {asset.verifiedContext && <p>Context from {asset.verifiedContext}</p>}
+      {asset.medium === 'concept-render' && <p>Concept render</p>}
       <p>{asset.source.startsWith('https://') ? <a className="original-source" href={asset.source} target="_blank" rel="noreferrer">{asset.sourceName} <ExternalLink size={11} /></a> : asset.sourceName}
         {asset.date ? ' · ' + asset.date : ''}</p>
       {asset.fileState === 'small' && <p>{asset.width} × {asset.height} · {asset.medium === 'digital-artifact' ? 'Native file' : 'Small original'}</p>}
@@ -547,32 +548,57 @@ function PhotoCard({ asset, endpoint, locked, selected, full, searching, like, u
       </div>
       <details className="sources photo-source"><summary>Evidence</summary>
         <p><strong>{asset.creator || 'Creator unverified'}{asset.width ? ' · ' + asset.width + ' × ' + asset.height : ''}</strong><span>{asset.matchNote}</span></p>
+        {asset.rights.privateGrant && <p><strong>Private {asset.rights.privateGrant.channel === 'email' ? 'email' : 'message'} grant</strong>
+          <span>{asset.rights.privateGrant.use === 'organic' ? 'Organic Instagram use' : 'Organic and paid Instagram use'} · {asset.rights.privateGrant.holder}
+            {asset.rights.privateGrant.expiresOn ? ' · Expires ' + asset.rights.privateGrant.expiresOn : ''}</span></p>}
         {asset.rights.statement && <p>{asset.rights.url.startsWith('https://') ? <a href={asset.rights.url} target="_blank" rel="noreferrer">Reuse evidence <ExternalLink size={12} /></a> : <strong>Reuse evidence</strong>}
           <span>{asset.rights.statement}</span><span>Checked {asset.rights.checkedAt.slice(0, 10)}</span></p>}
-        {canUse && asset.relevance === 'exact' && asset.imageUrl && asset.eligibility.status !== 'ready' && !locked
-          && <DocumentedPermission onPermission={onPermission} />}
+        {canUse && asset.relevance === 'exact' && !asset.pageContextOnly && asset.eligibility.status !== 'ready' && !locked
+          && <DocumentedPermission asset={asset} brand={brand} onPermission={onPermission} />}
       </details>
     </div>
   </article>;
 }
 
-function DocumentedPermission({ onPermission }: { onPermission: (input: PermissionRequest) => Promise<void> }) {
+function DocumentedPermission({ asset, brand, onPermission }: { asset: Asset; brand: string; onPermission: (input: PermissionRequest) => Promise<void> }) {
   const [open, setOpen] = useState(false);
+  const [source, setSource] = useState(asset.imageUrl ? 'public' : 'email');
   const [submitting, setSubmitting] = useState(false);
+  const draft = `Hello, could you grant ${brand} permission to crop and publish “${asset.title}” (${asset.imageUrl || asset.source}) in an organic Instagram post? Please confirm you hold the rights to this exact image, the public credit you want, and any expiry date. If you also permit paid Instagram promotion, please state that separately.`;
   async function record(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const body = new FormData(event.currentTarget);
     setSubmitting(true);
-    try { await onPermission({ url: String(body.get('url')), holder: String(body.get('holder')), grant: String(body.get('grant')) }); }
+    const holder = String(body.get('holder'));
+    const grant = String(body.get('grant'));
+    try {
+      if (source === 'public') await onPermission({ url: String(body.get('url')), holder, grant });
+      else await onPermission({ kind: 'private', channel: source === 'email' ? 'email' : 'direct-message', holder, grant,
+        attribution: String(body.get('attribution')), use: body.get('paid') ? 'organic-and-paid' : 'organic',
+        receivedOn: String(body.get('receivedOn')), expiresOn: String(body.get('expiresOn') || '') || null, verifiedSender: true });
+    }
     finally { setSubmitting(false); }
   }
   return <div className="photo-permission">
     <button className="button quiet" aria-expanded={open} onClick={() => setOpen(!open)}>Add documented permission</button>
     {open && <form className="small-form" onSubmit={record}>
-      <label>Permission page<input name="url" type="url" required /></label>
-      <label>Rights holder<input name="holder" required maxLength={180} /></label>
-      <label>Exact grant language<textarea name="grant" rows={3} required minLength={40} maxLength={1100} /></label>
+      <label>Permission source<select value={source} onChange={event => setSource(event.target.value)}>
+        {asset.imageUrl && <option value="public">Public page</option>}<option value="email">Private email</option><option value="direct-message">Private message</option>
+      </select></label>
+      {source === 'public' && <label>Permission page<input name="url" type="url" required /></label>}
+      <label>Rights holder<input name="holder" defaultValue={asset.creator} required maxLength={180} /></label>
+      <label>Exact grant language<textarea name="grant" rows={3} required minLength={40} maxLength={source === 'public' ? 1100 : 3000} /></label>
+      {source !== 'public' && <>
+        <p className="note">Paste the rights holder’s reply naming this image, the brand and permitted use. The reply stays in Studio.</p>
+        <label>Public credit<input name="attribution" required maxLength={230} /></label>
+        <div className="form-columns"><label>Received<input name="receivedOn" type="date" required /></label>
+          <label>Expires <span className="note">if applicable</span><input name="expiresOn" type="date" /></label></div>
+        <label className="check"><input name="paid" type="checkbox" /> The grant expressly includes paid Instagram promotion</label>
+        <label className="check"><input name="verifiedSender" type="checkbox" required /> I confirmed the sender controls the rights to this exact image.</label>
+      </>}
       <button className="button" disabled={submitting}>Check permission</button>
+      <details className="sources"><summary>Draft a permission request</summary>
+        <label>Request to send yourself<textarea readOnly rows={4} value={draft} /></label></details>
     </form>}
   </div>;
 }

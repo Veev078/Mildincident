@@ -13,6 +13,7 @@ import { Store } from '../server/db.ts';
 import { FixtureDrafts, FixtureEditorial, fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { inspectImage } from '../server/images.ts';
 import { AppError } from '../server/errors.ts';
+import { imageRights, prepareCaption } from '../server/rights.ts';
 import type { PhotoRunOptions } from '../server/providers/types.ts';
 import type { BufferMedia } from '../server/providers/buffer.ts';
 import type { Target } from '../server/config.ts';
@@ -549,12 +550,12 @@ test('the selection-first migration upgrades untouched defaults and preserves ed
   const [story] = original.addIdeas('mildincident', oldBrazil, '', fixtureIdeas(oldBrazil, '', []).slice(0, 1));
   const saved = original.edit('mildincident', story.id, story.revision, { decision: 'approved' });
   original.edit('mildincident', saved.id, saved.revision, { caption: 'The editor’s saved caption.' });
-  original.db.exec('ALTER TABLE assets DROP COLUMN preview; ALTER TABLE stories DROP COLUMN trashed_at; PRAGMA user_version = 2');
+  original.db.exec('DROP TABLE purged_stories; ALTER TABLE assets DROP COLUMN preview; ALTER TABLE stories DROP COLUMN trashed_at; PRAGMA user_version = 2');
   original.db.close();
 
   const reopened = new Store(path, false, brands);
   t.after(() => reopened.db.close());
-  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 5);
+  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 6);
   assert.deepEqual(reopened.preset('mildincident', 'brazil'), { ...presets.find(item => item.id === 'brazil'), revision: 2 });
   assert.deepEqual(reopened.preset('separate', 'brazil'), { ...oldBrazil, revision: 2 });
   assert.equal(reopened.preset('mildincident', 'art-design').visual, 'Use the independent photographer’s notes.');
@@ -620,4 +621,88 @@ test('return and reversible trash preserve edits and duplicate protection', asyn
   assert.equal(restored.trashedAt, undefined);
   assert.equal(restored.caption, edited.story.caption);
   assert.equal((await call('/brands/separate/stories/' + idea.id + '/lifecycle', 'POST', { revision: restored.revision, action: 'trash' })).status, 404);
+});
+
+test('permanent trash cleanup keeps verified receipts and duplicate protection while removing private local material', async t => {
+  const { checked, call, login, store, drafts } = await setup(t);
+  const queuePath = brand + '/trash/purge';
+  assert.equal((await call(queuePath)).status, 401);
+  await login();
+  const [idea, another] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + idea.id;
+  const second = brand + '/stories/' + another.id;
+  const isolation = '/brands/separate/stories/' + idea.id;
+  assert.equal((await call(path + '/purge', 'POST', { confirm: true, revision: idea.revision })).status, 409);
+  assert.equal((await call(isolation + '/purge', 'POST', { confirm: true, revision: idea.revision })).status, 404);
+  let workspace = await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: idea.revision });
+  workspace = await checked<Workspace>(path + '/photos', 'POST', { direction: '' });
+  const selected = workspace.assets.find(asset => asset.eligibility.status === 'ready')!;
+  const privateCaption = 'Unique private writing that must be gone after purge.';
+  workspace = await checked<Workspace>(path, 'PATCH', { revision: workspace.story.revision, caption: privateCaption,
+    media: { frame: 'square', slides: [{ id: selected.id, x: 50, y: 50 }] } });
+  await checked<Story>(path + '/feedback', 'PUT', { reaction: 'pass', note: 'Private note to discard.' });
+  workspace = await checked<Workspace>(path + '/draft', 'POST', { approve: true, revision: workspace.story.revision });
+  assert.equal(workspace.receipt?.state, 'verified');
+  const trashed = await checked<Story>(path + '/lifecycle', 'POST', { revision: workspace.story.revision, action: 'trash' });
+  const before = await checked<{ token: string; count: number }>(queuePath);
+  assert.equal(before.count, 1);
+  const otherTrash = await checked<Story>(second + '/lifecycle', 'POST', { revision: another.revision, action: 'trash' });
+  assert.equal((await call(queuePath, 'POST', { token: before.token, confirm: true })).status, 409);
+  assert.equal((await call(path + '/purge', 'POST', { confirm: false, revision: trashed.revision })).status, 400);
+  assert.equal((await call(path + '/purge', 'POST', { confirm: true, revision: trashed.revision - 1 })).status, 409);
+  assert.deepEqual(await checked(path + '/purge', 'POST', { confirm: true, revision: trashed.revision, keepPass: true }), { ids: [idea.id] });
+  assert.deepEqual(await checked(path + '/purge', 'POST', { confirm: true, revision: trashed.revision, keepPass: true }), { ids: [idea.id] });
+  assert.equal((await call(path)).status, 404);
+  assert.equal((await call(path + '/assets/' + selected.id + '/preview')).status, 404);
+  for (const table of ['assets', 'publication_receipts', 'preference_events']) {
+    assert.equal(store.db.prepare('SELECT 1 FROM ' + table + ' WHERE story_id=?').get(idea.id), undefined);
+  }
+  assert.equal(store.photoResearch(idea.id), undefined);
+  assert.deepEqual(store.addIdeas('mildincident', idea.preset, '', [idea.idea]), []);
+  assert.equal(store.tasteContext('mildincident', idea.presetId).observed.passes, 1);
+  const retained = store.db.prepare('SELECT receipt,feedback FROM purged_stories WHERE story_id=?').get(idea.id);
+  assert.equal(JSON.parse(String(retained?.receipt)).postId, workspace.receipt?.postId);
+  assert.doesNotMatch(String(retained?.receipt), /Unique private writing/);
+  assert.doesNotMatch(String(retained?.feedback), /Private note to discard/);
+  assert.equal(drafts.creates, 1);
+  assert.equal(drafts.posts.size, 1);
+
+  const remainder = await checked<{ token: string; count: number }>(queuePath);
+  assert.equal(remainder.count, 1);
+  assert.deepEqual(await checked(queuePath, 'POST', { token: remainder.token, confirm: true }), { ids: [otherTrash.id] });
+  assert.equal((await checked<{ count: number }>(queuePath)).count, 0);
+});
+
+test('a private creator grant binds the exact image and keeps the transcript out of the fixture caption', async t => {
+  const { checked, call, login, store, drafts } = await setup(t);
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + idea.id;
+  const workspace = await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: idea.revision });
+  const photos = await checked<Workspace>(path + '/photos', 'POST', { direction: '' });
+  const photo = photos.assets.find(asset => asset.relevance === 'exact' && asset.hasImage && asset.eligibility.status === 'research')!;
+  assert.ok(photo.imageUrl && photo.creator);
+  const permission = path + '/assets/' + photo.id + '/permission';
+  const grant = { kind: 'private', channel: 'email', holder: photo.creator, receivedOn: '2026-01-01', expiresOn: null,
+    attribution: 'Photo by ' + photo.creator, use: 'organic', verifiedSender: true,
+    grant: `I authorize MILDINCIDENT to crop and publish ${photo.imageUrl} in an organic Instagram post. No paid promotion. Keep this approval thread private.` };
+  assert.equal((await call(permission, 'POST', { ...grant, verifiedSender: false })).status, 400);
+  assert.equal((await call(permission, 'POST', { ...grant, holder: 'Someone Else' })).status, 422);
+  assert.equal((await call(permission, 'POST', { ...grant, use: 'organic-and-paid' })).status, 422);
+  assert.equal((await call(permission, 'POST', { ...grant, expiresOn: '2001-01-01' })).status, 422);
+  assert.equal((await call(permission, 'POST', { ...grant, grant: grant.grant.replace(photo.imageUrl, 'https://example.org/unrelated.jpg') })).status, 422);
+  assert.equal((await call(permission, 'POST', { ...grant, grant: grant.grant.replace('I authorize', 'May') })).status, 422);
+  const documented = await checked<Workspace>(permission, 'POST', grant);
+  const ready = documented.assets.find(asset => asset.id === photo.id)!;
+  assert.equal(ready.eligibility.status, 'ready');
+  assert.equal(ready.rights.privateGrant?.use, 'organic');
+  assert.equal(ready.rights.privateGrant?.assetHash, store.asset(idea.id, photo.id, false).checksum);
+  assert.equal(imageRights(ready, true, 'paid').status, 'attention');
+  assert.equal(imageRights({ ...ready, rights: { ...ready.rights, privateGrant: { ...ready.rights.privateGrant!, expiresOn: '2001-01-01' } } }, true).status, 'attention');
+  assert.match(prepareCaption('Caption', [ready.eligibility.credit]), /Photo by/);
+  assert.doesNotMatch(prepareCaption('Caption', [ready.eligibility.credit]), /approval thread|No paid promotion/);
+  const edited = await checked<Workspace>(path, 'PATCH', { revision: workspace.story.revision, caption: 'An editorial use.', media: { frame: 'square', slides: [{ id: ready.id, x: 50, y: 50 }] } });
+  const sent = await checked<Workspace>(path + '/draft', 'POST', { approve: true, revision: edited.story.revision });
+  assert.equal(sent.receipt?.state, 'verified');
+  assert.doesNotMatch(drafts.posts.get(sent.receipt?.postId || '')?.text || '', /approval thread|No paid promotion/);
 });

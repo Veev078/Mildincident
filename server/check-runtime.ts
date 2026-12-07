@@ -6,7 +6,7 @@ import { createServer, request, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { preparationActive, type ResearchFeedback, type Story, type Workspace } from '../shared/domain.ts';
+import { preparationActive, type Preset, type PresetInput, type ResearchFeedback, type Story, type StoryFormat, type Workspace } from '../shared/domain.ts';
 import type { ReferenceDraft, ReferenceEntry, SourceDraft } from '../shared/intake.ts';
 import type { TasteRevision, TasteSignals } from '../shared/taste.ts';
 import { createApp } from './app.ts';
@@ -16,18 +16,38 @@ import { measureOpenAI } from './providers/openai.ts';
 import { BufferDrafts } from './providers/buffer.ts';
 import { AppError } from './errors.ts';
 import { prepareCaption } from './rights.ts';
+import { estimatedOpenAICost } from './openai-usage.ts';
+import type { DiscoveryReport } from './providers/editorial.ts';
 
 const MiB = 1024 * 1024;
 const photoTimeout = 180_000;
+const discoveryTimeout = 235_000;
+const verificationBudget = { requests: 150, searchRequests: 280, inputTokens: 1_800_000, outputTokens: 180_000, durationMs: 20 * 60_000 };
 const checkedPresets = [
-  { presetId: 'brazil', language: 'pt-BR' },
-  { presetId: 'forgotten-pop-culture', language: 'en' },
-  { presetId: 'art-design', language: 'en' },
+  { name: 'brazil_en', presetId: 'brazil', language: 'en' },
+  { name: 'brazil_pt', presetId: 'brazil', language: 'pt-BR' },
+  { name: 'forgotten', presetId: 'forgotten-pop-culture', language: 'en' },
+  { name: 'art_design', presetId: 'art-design', language: 'en' },
+  { name: 'strange_history', presetId: 'strange-history', language: 'en' },
 ] as const;
-const brand = '/api/brands/runtime-check';
-const storyPath = (story: Story) => brand + '/stories/' + story.id;
+const verificationPreset: PresetInput = {
+  name: 'Neighborhood cinemas', niche: 'Small independent cinemas in Mexico City and the physical choices that shape the experience of going there',
+  audience: 'Readers who care about local film culture and remember the ritual of going out to the movies',
+  topics: ['ticketing, signs and printed programs', 'cinema projection and sound', 'neighborhood audiences'],
+  exclusions: ['Hollywood trivia', 'studio release roundups', 'generic architecture tours'], geography: 'Mexico City', era: '2000 to the present',
+  tone: 'Concrete and curious. Open on an object or a choice a person can picture.',
+  storytelling: 'Find the actual choice someone made to change an experience in one specific cinema.',
+  visual: 'Find the makers, venue photographers and local documentation. Search for a frame of the actual object or screening.',
+  music: 'Local or regional recordings whose texture belongs with the imagery.', musicEra: '', language: 'en', researchLanguages: ['es', 'en'],
+};
+const verificationBrand = 'runtime-check';
+const controlBrand = 'runtime-control';
+const brandPath = (id: string) => '/api/brands/' + id;
+const brand = brandPath(verificationBrand);
+const storyPath = (story: Story) => brandPath(story.brandId) + '/stories/' + story.id;
 type Log = (event: Record<string, unknown>) => void;
-type Gallery = Workspace & { feedback: ResearchFeedback };
+type Brief = { name: string; presetId: string; language: Preset['language']; direction?: string; format?: StoryFormat };
+type Gallery = Workspace & { feedback: ResearchFeedback; brief: string };
 
 class CheckError extends Error {
   readonly code: string;
@@ -90,12 +110,17 @@ function monitorMemory() {
   };
 }
 
-function privateClient(socketPath: string, shutdown?: AbortSignal) {
+function privateClient(socketPath: string, expiresAt: number, shutdown?: AbortSignal) {
   let cookie = '';
   function call<T>(path: string, method = 'GET', body?: unknown, timeout = 15_000, binary = false) {
     return new Promise<T>((resolve, reject) => {
-      const deadline = AbortSignal.timeout(timeout);
-      const req = request({ socketPath, path, method, signal: shutdown ? AbortSignal.any([deadline, shutdown]) : deadline, agent: false,
+      const remaining = Math.ceil(expiresAt - performance.now());
+      if (remaining <= 0) {
+        reject(new CheckError('verification_time_budget'));
+        return;
+      }
+      const timeoutSignal = AbortSignal.timeout(Math.min(timeout, remaining));
+      const req = request({ socketPath, path, method, signal: shutdown ? AbortSignal.any([timeoutSignal, shutdown]) : timeoutSignal, agent: false,
         headers: { cookie, 'x-mi-action': '1', 'content-type': 'application/json' } }, res => {
         const chunks: Buffer[] = [];
         let bytes = 0;
@@ -143,14 +168,19 @@ function safeSource(value?: string) {
 
 function summarizePhotos(workspace: Gallery) {
   const visuallyAvailable = workspace.assets.filter(asset => asset.hasPreview || asset.hasImage);
+  const verified = workspace.assets.filter(asset => asset.vision && ['verified', 'small'].includes(asset.fileState || ''));
   return {
+    brief: workspace.brief, headline: workspace.story.idea.title,
     records: workspace.assets.length,
     exact: workspace.assets.filter(asset => asset.relevance === 'exact').length,
-    exactWithImage: visuallyAvailable.filter(asset => asset.relevance === 'exact').length,
-    ready: workspace.assets.filter(asset => asset.eligibility.status === 'ready').length,
+    exactWithImage: verified.filter(asset => asset.relevance === 'exact').length,
+    contextualWithImage: verified.filter(asset => asset.relevance === 'contextual').length,
+    ready: workspace.assets.filter(asset => asset.hasImage && asset.eligibility.status === 'ready').length,
     withImage: visuallyAvailable.length,
     referenceOnly: visuallyAvailable.filter(asset => asset.eligibility.status === 'research').length,
+    verifiedRightsBlocked: verified.filter(asset => asset.fileState === 'verified' && asset.eligibility.status !== 'ready').length,
     uncertain: workspace.assets.filter(asset => asset.relevance === 'uncertain').length,
+    rejected: workspace.assets.filter(asset => asset.relevance === 'rejected').length,
     unavailable: workspace.assets.filter(asset => asset.fileState === 'unavailable').length,
     metadataOnly: workspace.assets.length - visuallyAvailable.length,
     sources: [...new Set(workspace.assets.map(asset => safeSource(asset.source)?.split('/')[2]).filter(Boolean))].slice(0, 10),
@@ -162,42 +192,70 @@ function summarizePhotos(workspace: Gallery) {
   };
 }
 
+function summarizeIdeas(ideas: Story[]) {
+  const rows = ideas.map(({ idea }) => ({
+    title: idea.title, pitch: idea.commission?.pitch?.slice(0, 260), format: idea.commission?.format,
+    pillar: idea.commission?.sketch?.pillar, era: idea.commission?.sketch?.era, visual: idea.visuals.check,
+    cover: idea.visuals.hasPreview || false, visualLeads: [...new Set(idea.visuals.leads.map(lead => safeSource(lead.url)))].filter(Boolean).length,
+    source: safeSource(idea.commission?.sketch?.hingeSources[0] || idea.sources[0]?.url),
+  }));
+  return { ideaCount: ideas.length, pillars: new Set(rows.map(row => row.pillar).filter(Boolean)).size,
+    eras: new Set(rows.map(row => row.era).filter(Boolean)).size,
+    sourceHosts: new Set(rows.map(row => row.source?.split('/')[2]).filter(Boolean)).size,
+    objectOrVisualLed: rows.filter(row => row.format === 'object' || row.format === 'visual-mystery').length,
+    ideas: rows };
+}
+
 export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?: AbortSignal) {
   const work = await mkdtemp(join(tmpdir(), 'mi-runtime-'));
   const socketPath = join(work, 'studio.sock');
   const password = randomBytes(25).toString('hex');
   const scratch: Configuration = {
     ...config, databasePath: join(work, 'studio.sqlite'), password, sessionKey: randomBytes(40).toString('hex'),
-    brands: [{ id: 'runtime-check', name: 'Runtime verification' }], allowBuffer: false, bufferToken: undefined, targets: new Map(),
+    brands: [{ id: verificationBrand, name: 'Runtime verification' }, { id: controlBrand, name: 'Runtime control' }],
+    allowBuffer: false, bufferToken: undefined, targets: new Map(),
   };
   const monitor = monitorMemory();
   let deferredCleanup = false;
+  const started = performance.now();
+  const deadline = started + verificationBudget.durationMs;
   try {
-    return await measureOpenAI(72, async usage => {
-      const { app, store, isIdle } = createApp(scratch);
+    return await measureOpenAI(verificationBudget.requests, async usage => {
+      const discoveryObservations = new Map<string, { report?: DiscoveryReport; universalGuidance?: string; historySize: number }>();
+      const observationKey = (brandId: string, presetId: string, language: Preset['language']) => [brandId, presetId, language].join('/');
+      const { app, store, isIdle } = createApp(scratch, { observeDiscovery: (brandId, request, report) => {
+        discoveryObservations.set(observationKey(brandId, request.preset.id, request.preset.language), {
+          report, universalGuidance: request.taste?.directions.find(entry => entry.scope === 'universal')?.guidance.commissioning,
+          historySize: request.history?.length || 0,
+        });
+      } });
       const handler: RequestListener = (req, res) => app(req, res);
       const server = createServer(AsyncResource.bind(handler));
-      const call = privateClient(socketPath, shutdown);
-      const started = performance.now();
+      const call = privateClient(socketPath, deadline, shutdown);
       const throughout = (stage: string, status: string, extra: Record<string, unknown> = {}) =>
         log({ stage, status, ...extra });
       let failures = 0;
       async function step<T>(stage: string, run: () => Promise<T>, summarize?: (result: T) => Record<string, unknown>) {
         const start = performance.now();
+        const requestsBefore = usage.requests;
+        const searchesBefore = usage.searchRequests;
+        const modelUsage = () => ({
+          requests: usage.requests - requestsBefore, searchRequests: usage.searchRequests - searchesBefore,
+        });
         try {
           if (shutdown?.aborted) throw new CheckError('service_shutdown');
-          if (start - started >= 15 * 60_000) throw new CheckError('verification_time_budget');
+          if (start >= deadline) throw new CheckError('verification_time_budget');
           const before = monitor.begin();
           throughout(stage, 'running', { memory: before });
           const result = await run();
-          throughout(stage, 'completed', { ms: Math.round(performance.now() - start), memory: monitor.end(), ...summarize?.(result) });
+          throughout(stage, 'completed', { ms: Math.round(performance.now() - start), memory: monitor.end(), modelUsage: modelUsage(), ...summarize?.(result) });
           return result;
         } catch (error) {
           failures++;
-          const code = error instanceof CheckError ? error.code : 'unexpected';
-          throughout(stage, ['memory_headroom', 'verification_time_budget', 'service_shutdown'].includes(code) ? 'skipped' : 'failed', {
+          const code = error instanceof CheckError || error instanceof AppError ? error.code : 'unexpected';
+          throughout(stage, ['memory_headroom', 'verification_time_budget', 'service_shutdown', 'openai_smoke_budget'].includes(code) ? 'skipped' : 'failed', {
             code, httpStatus: error instanceof CheckError ? error.status : undefined,
-            ms: Math.round(performance.now() - start), memory: monitor.end(),
+            ms: Math.round(performance.now() - start), memory: monitor.end(), modelUsage: modelUsage(),
           });
           return null;
         }
@@ -213,14 +271,14 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
             retry.story.id !== story.id || retry.story.revision !== restored.story.revision) throw new CheckError('workspace_reconciliation');
         return restored.story;
       };
-      const search = async (story: Story, direction = ''): Promise<Gallery> => {
-        let current = await call<Workspace>(storyPath(story) + '/photos', 'POST', { direction, background: true });
-        const deadline = performance.now() + photoTimeout;
+      const search = async (story: Story, brief: string): Promise<Gallery> => {
+        let current = await call<Workspace>(storyPath(story) + '/photos', 'POST', { direction: '', background: true });
+        const photoDeadline = Math.min(deadline, performance.now() + photoTimeout);
         for (;;) {
           const progress = current.photoResearch;
-          if (progress?.state === 'complete' && progress.feedback) return { ...current, feedback: progress.feedback };
+          if (progress?.state === 'complete' && progress.feedback) return { ...current, feedback: progress.feedback, brief };
           if (progress?.state !== 'running') throw new CheckError('photo_research_interrupted');
-          if (performance.now() >= deadline) throw new CheckError('photo_research_timeout');
+          if (performance.now() >= photoDeadline) throw new CheckError('photo_research_timeout');
           await delay(config.fixture ? 35 : 1500);
           current = await readStory(story);
         }
@@ -255,90 +313,58 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           }
           return { enabled: config.allowBuffer, hasToken: Boolean(config.bufferToken), bindings: config.targets.size, results };
         }, result => result);
-        const opened: Story[] = [];
-        const galleries: Gallery[] = [];
-        let replay: Story | null = null;
-        if (!config.fixture) {
-          // Previously discovered by the live image-first commissioning route. Replay it to check the original-file fix.
-          const source = 'https://www.rijksmuseum.nl/en/collection/object/Design-for-a-Cake-Server--40714125105e6bf4e04b02c98071e380';
-          const story = await step('reopen_discovered_cake_server', async () => {
-            const idea = await call<Story>(brand + '/sourced-story', 'POST', {
-              ...checkedPresets[2], direction: '', title: 'A cake server drawn like a geometry problem',
-              subject: 'Design for a Cake Server', kind: 'artwork', date: '1913', place: 'Netherlands',
-              angle: 'Mathieu Lauweriks used a triangle, smaller circles and triangles to lay out a cake server in two life-size views.',
-              sourceTitle: 'Rijksmuseum item record', source, photoSource: source,
-              evidence: 'The museum describes how a triangle contained smaller circles and triangles that fixed the proportions of the object.',
+        const discoveries: Array<{
+          brief: Brief; group: 'control' | 'guided'; ideas: Story[]; report?: DiscoveryReport; guidanceApplied: boolean;
+        }> = [];
+        let activeGuidance = '';
+        let activeRevision = 0;
+        async function discover(brief: Brief, group: 'control' | 'guided') {
+          const brandId = group === 'control' ? controlBrand : verificationBrand;
+          const { name: _name, ...input } = brief;
+          const ideas = await step('discover_' + group + '_' + brief.name, () => call<Story[]>(brandPath(brandId) + '/discover', 'POST', {
+            ...input, direction: input.direction || '',
+          }, discoveryTimeout),
+          result => ({ language: brief.language, ...summarizeIdeas(result) }));
+          const observed = discoveryObservations.get(observationKey(brandId, brief.presetId, brief.language));
+          const guidanceApplied = Boolean(activeGuidance && observed?.universalGuidance === activeGuidance);
+          throughout('discovery_metrics', ideas?.length ? 'completed' : ideas ? 'empty' : 'failed', {
+            brief: brief.name, group, language: brief.language, shortlisted: ideas?.length || 0,
+            shortlistTargetMet: Boolean(observed?.report?.broad && ideas && ideas.length >= 4 && ideas.length <= 6),
+            historySize: observed?.historySize, profileRevision: guidanceApplied ? activeRevision : 0,
+            guidanceApplied, report: observed?.report,
+          });
+          discoveries.push({ brief, group, ideas: ideas || [], report: observed?.report, guidanceApplied });
+          return ideas || [];
+        }
+
+        await step('taste_learning', async () => {
+          const taste = '/taste?scope=universal&presetId=brazil';
+          const previous = await call<{ profile: TasteRevision; signals: TasteSignals }>(brand + taste);
+          const controls = await call<{ profile: TasteRevision; signals: TasteSignals }>(brandPath(controlBrand) + taste);
+          const entries = brand + '/creative-reference/entries';
+          for (const [index, hypothesis] of [
+            'Open on a recognizable object or action. Let an unexpected, documented physical detail carry the creative reveal.',
+            'Look for a frame that makes the same detail legible, then use a wider context only if it adds something specific.',
+          ].entries()) {
+            await call<ReferenceEntry>(entries, 'POST', {
+              source: 'Release check observation ' + index, audience: 'Contemporary culture readers', observation: hypothesis,
+              hypothesis, experiment: 'Compare opening frame and factual payoff on unrelated stories.',
+              confidence: 'low', observedOn: null, metrics: '', basis: 'editor note', active: true, presetId: null,
             });
-            return open(idea);
-          }, () => ({ opened: 1 }));
-          replay = story;
-          if (story) {
-            const gallery = await step('photos_discovered_cake_server_replay', () => search(story), summarizePhotos);
-            if (gallery) galleries.push(gallery);
           }
-        }
-        let openedCount = 0;
-        let discoveredCount = 0;
-        let batches = 0;
-        for (const brief of checkedPresets) {
-          const ideas = await step('discover_' + brief.presetId, () =>
-            call<Story[]>(brand + '/discover', 'POST', { ...brief, direction: '' }, photoTimeout),
-            ideas => ({ ideaCount: ideas.length, language: brief.language, ideas: ideas.map(({ idea }) => ({
-              title: idea.title, pitch: idea.commission?.pitch?.slice(0, 250), pillar: idea.commission?.sketch?.pillar,
-              era: idea.commission?.sketch?.era, visual: idea.visuals.check, cover: idea.visuals.hasPreview || false,
-              source: safeSource(idea.commission?.sketch?.hingeSources[0] || idea.sources[0]?.url),
-            })) }));
-          if (!ideas?.length) continue;
-          batches++;
-          discoveredCount += ideas.length;
-          const next = await step('open_' + brief.presetId, async () => {
-            const inStudio = [];
-            for (const story of ideas.slice(0, 2)) inStudio.push(await open(story));
-            const archive = await call<Story[]>(brand + '/stories');
-            if (!ideas.every(story => archive.some(saved => saved.id === story.id))) throw new CheckError('missing_archived_idea');
-            const withCover = archive.find(story => story.presetId === brief.presetId && story.idea.visuals.hasPreview);
-            const coverBytes = withCover ? await call<number>(storyPath(withCover) + '/cover', 'GET', undefined, 10_000, true) : 0;
-            return { inStudio, archiveCount: archive.length, coverBytes };
-          }, result => ({ opened: result.inStudio.length, archiveCount: result.archiveCount, coverBytes: result.coverBytes }));
-          if (next?.inStudio[0]) {
-            openedCount += next.inStudio.length;
-            const story = next.inStudio.find(item => item.idea.visuals.check === 'ready') || next.inStudio[0];
-            opened.push(story);
-            if (!config.fixture && (opened.length === 1 || story.idea.visuals.check === 'ready')) {
-              const found = await step('organic_photos_' + brief.presetId, () => search(story), summarizePhotos);
-              if (found) galleries.push(found);
-            }
-            if (opened.length === 1) await step('taste_learning', async () => {
-              const taste = brand + '/taste?scope=universal&presetId=' + brief.presetId;
-              const previous = await call<{ profile: TasteRevision; signals: TasteSignals }>(taste);
-              await call<Story>(storyPath(story) + '/feedback', 'PUT', { reaction: 'like', note: 'An unexpected detail about an everyday object is a strong opening.' });
-              const entries = brand + '/creative-reference/entries';
-              for (const [index, hypothesis] of [
-                'Use a recognizable everyday object to open a story about an unexpected detail.',
-                'Give the first frame one clear physical detail. Use a second frame to show the setting.',
-              ].entries()) {
-                await call<ReferenceEntry>(entries, 'POST', {
-                  source: 'Release check observation ' + index, audience: 'Contemporary culture readers', observation: hypothesis,
-                  hypothesis, experiment: 'Compare opening frame and factual payoff on unrelated stories.',
-                  confidence: 'low', observedOn: null, metrics: '', basis: 'editor note', active: true, presetId: null,
-                });
-              }
-              const draft = await call<Omit<TasteRevision, 'savedAt'>>(brand + '/taste/draft?scope=universal&presetId=' + brief.presetId, 'POST', undefined, 45_000);
-              const latest = await call<TasteRevision>(taste, 'PUT', { ...draft, active: true });
-              const reloaded = await call<{ profile: TasteRevision; signals: TasteSignals }>(taste);
-              if (!reloaded.profile.active || reloaded.profile.revision !== latest.revision || latest.references.length !== 2 ||
-                  reloaded.signals.likes !== 1 || !latest.directions.commissioning) throw new CheckError('taste_not_applied');
-              return { before: previous.profile.revision, revision: reloaded.profile.revision, references: latest.references.length,
-                likes: reloaded.signals.likes, storyGuidance: latest.directions.commissioning };
-            }, result => result);
+          const draft = await call<Omit<TasteRevision, 'savedAt'>>(brand + '/taste/draft?scope=universal&presetId=brazil', 'POST', undefined, 45_000);
+          const latest = await call<TasteRevision>(brand + taste, 'PUT', { ...draft, active: true });
+          const reloaded = await call<{ profile: TasteRevision; signals: TasteSignals }>(brand + taste);
+          const opposite = await call<{ profile: TasteRevision; signals: TasteSignals }>(brandPath(controlBrand) + taste);
+          if (!reloaded.profile.active || reloaded.profile.revision !== latest.revision || latest.references.length !== 2 ||
+              reloaded.signals.likes !== 0 || !latest.directions.commissioning || controls.profile.revision !== opposite.profile.revision) {
+            throw new CheckError('taste_not_applied');
           }
-        }
-        const source = 'https://www.itsnicethat.com/features/ra-bear-adam-griffiths-mobile-mania-graphic-design-publication-210721';
-        const evidence = 'The creator interview identifies Mobile Mania as Adam Griffiths’s archive and publication of more than 150 early phone graphics.';
-        const context = { presetId: 'forgotten-pop-culture', language: 'en' };
-        const researched = await step('source_quick_draft', () => call<SourceDraft>(brand + '/sourced-story/draft', 'POST',
-          { ...context, input: source, excerpt: evidence, direction: 'Focus on actual graphics or views of the book.' }, 90_000),
-          draft => ({ basis: draft.basis, sourced: Boolean(draft.source), visualLead: Boolean(draft.photoSource) }));
+          activeGuidance = latest.directions.commissioning;
+          activeRevision = latest.revision;
+          return { before: previous.profile.revision, revision: activeRevision, references: latest.references.length, controlUnchanged: true };
+        }, result => result);
+
         const reference = await step('reference_quick_draft', () => call<ReferenceDraft>(brand + '/creative-reference/draft', 'POST', {
           presetId: 'brazil', input: 'The cover made me look twice because a detail was isolated before the next slide pulled back. I have no performance data.',
           direction: 'Translate the visual choice into a cover experiment for Brazil.',
@@ -358,67 +384,90 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
             return { active: true, scope: 'preset' };
           }, result => result);
         }
-        const reproduction = await step('source_mobile_wallpapers', async () => {
-          const idea = await call<Story>(brand + '/sourced-story', 'POST', {
-            ...context, direction: '', title: 'Before Instagram, there were tiny phone wallpapers',
-            subject: 'Mobile Mania by Adam Griffiths', kind: 'collection', date: '2000s graphics, collected in 2021', place: 'Manchester, United Kingdom',
-            angle: researched?.angle || 'Follow the tiny graphics made for early mobile screens into the Mobile Mania publication. Use views of actual wallpapers or the book.',
-            sourceTitle: 'Adam Griffiths on collecting early phone wallpapers', source, evidence,
-            photoSource: 'https://unitom.co.uk/collections/all/products/mobile-mania',
-          }, 20_000);
-          return open(idea);
-        }, () => ({ opened: 1 }));
-        if (reproduction) {
-          const gallery = await step('photos_mobile_wallpapers', () => search(reproduction), summarizePhotos);
+
+        const custom = await step('custom_preset', () => call<Preset>(brand + '/presets', 'POST', verificationPreset),
+          preset => ({ name: preset.name, topics: preset.topics.length, language: preset.language }));
+        const briefs: Brief[] = [...checkedPresets];
+        if (custom) briefs.push({
+          name: 'narrow_cinemas', presetId: custom.id, language: config.fixture ? 'pt-BR' : 'en',
+          ...(config.fixture ? { format: 'object' } : {}),
+          direction: 'Find a specific documented design decision, object or practice from one local audience or venue, with a verifiable creator image path.',
+        });
+        const opened: Array<{ story: Story; brief: string }> = [];
+        let discoveredCount = 0;
+        let batches = 0;
+        for (const brief of briefs) {
+          const ideas = await discover(brief, 'guided');
+          if (!ideas.length) continue;
+          batches++;
+          discoveredCount += ideas.length;
+          const entries = await step('open_' + brief.name, async () => {
+            // Discover has already ranked the ideas. Keep its order within equal visual statuses.
+            const strongest = [...ideas].sort((a, b) => Number(b.idea.visuals.check === 'ready') - Number(a.idea.visuals.check === 'ready'));
+            const inStudio = [];
+            for (const story of strongest.slice(0, 2)) inStudio.push(await open(story));
+            const archive = await call<Story[]>(brand + '/stories');
+            if (!ideas.every(story => archive.some(saved => saved.id === story.id))) throw new CheckError('missing_archived_idea');
+            const withCover = ideas.find(story => story.idea.visuals.hasPreview);
+            const coverBytes = withCover ? await call<number>(storyPath(withCover) + '/cover', 'GET', undefined, 10_000, true) : 0;
+            return { inStudio, coverBytes };
+          }, result => ({ opened: result.inStudio.length, coverBytes: result.coverBytes }));
+          for (const story of entries?.inStudio || []) opened.push({ story, brief: brief.name });
+        }
+
+        const galleries: Gallery[] = [];
+        const firstByBrief = new Map<string, Story>();
+        for (const { story, brief } of opened) if (!firstByBrief.has(brief)) firstByBrief.set(brief, story);
+        const firstStories = [...firstByBrief];
+        // Confirm sequential behavior before running a bounded concurrent photo workload.
+        const first = firstStories.shift();
+        if (first) {
+          const gallery = await step('photos_sequential', () => search(first[1], first[0]), summarizePhotos);
           if (gallery) galleries.push(gallery);
         }
-        if (opened[0] && (config.fixture || !galleries.some(gallery => gallery.story.id === opened[0].id))) {
-          const gallery = await step('photos_sequential', () => search(opened[0]), summarizePhotos);
-          if (gallery) galleries.push(gallery);
-        }
-        const concurrent = opened.slice(1).concat(opened[0] ? [opened[0]] : []).slice(0, 2);
-        if (concurrent.length === 2) {
-          const galleriesBefore = galleries.find(gallery => gallery.assets.some(asset => asset.hasPreview));
-          const report = await step('photos_concurrent', async () => {
-            const requests: Array<Promise<Gallery | { previewBytes: number }>> = concurrent.map(story => search(story));
-            if (galleriesBefore) requests.push(fetchPreview(galleriesBefore).then(bytes => ({ previewBytes: bytes })));
-            return Promise.allSettled(requests);
-          }, results => ({ requests: results.map(result => result.status === 'fulfilled'
+        for (let index = 0; index < firstStories.length; index += 2) {
+          const entries = firstStories.slice(index, index + 2);
+          const preview = galleries.find(gallery => gallery.assets.some(asset => asset.hasPreview));
+          const results = await step('photos_concurrent', async () => {
+            const pending: Array<Promise<Gallery | { previewBytes: number }>> = entries.map(([brief, story]) => search(story, brief));
+            if (preview && index === 0) pending.push(fetchPreview(preview).then(bytes => ({ previewBytes: bytes })));
+            return Promise.allSettled(pending);
+          }, results => ({ briefs: entries.map(([brief]) => brief), requests: results.map(result => result.status === 'fulfilled'
             ? 'previewBytes' in result.value ? result.value : summarizePhotos(result.value)
             : { error: result.reason instanceof CheckError ? result.reason.code : 'unexpected' }) }));
-          for (const result of report || []) {
+          for (const result of results || []) {
             if (result.status === 'fulfilled' && !('previewBytes' in result.value)) galleries.push(result.value);
             if (result.status === 'rejected') failures++;
           }
         }
-        if (!config.fixture && !galleries.some(gallery => gallery.story.id !== reproduction?.id && gallery.story.id !== replay?.id && summarizePhotos(gallery).ready)) {
-          const brief = checkedPresets[2];
-          const ideas = await step('discover_from_open_collection', () => call<Story[]>(brand + '/discover', 'POST', {
-            ...brief, direction: 'Start from an open-access item record for a specific, surprising design solution visible in the original image. Find a concise cultural story around the design choice. Look for an explicit item-level reuse grant and cite the actual item. Consider original creator collections, the Rijksmuseum, the Met or Art Institute of Chicago. Choose a different designer or type of object from previous stories.',
-          }, photoTimeout), ideas => ({ ideas: ideas.map(({ idea }) => ({ title: idea.title, visual: idea.visuals.check,
-            source: safeSource(idea.commission?.sketch?.hingeSources[0]), cover: safeSource(idea.visuals.coverSource) })) }));
-          if (ideas?.length) {
-            discoveredCount += ideas.length;
-            const selected = ideas.find(story => story.idea.visuals.check === 'ready') || ideas[0];
-            const story = await step('open_from_open_collection', () => open(selected), () => ({ opened: 1 }));
-            if (story) {
-              openedCount++;
-              const gallery = await step('photos_from_open_collection', () => search(story), summarizePhotos);
-              if (gallery) galleries.push(gallery);
-            }
-          }
+
+        const readyTerritories = () => new Set(galleries.filter(gallery => summarizePhotos(gallery).ready > 0).map(gallery => gallery.story.presetId));
+        // Try a few additional genuinely discovered candidates where the first search missed, without introducing a fallback subject.
+        const alternates = opened.filter(({ story }) => ![...firstByBrief.values()].some(candidate => candidate.id === story.id));
+        alternates.sort((a, b) => Number(b.story.idea.visuals.check === 'ready') - Number(a.story.idea.visuals.check === 'ready'));
+        for (const { story, brief } of alternates.slice(0, 3)) {
+          if (readyTerritories().size >= 3 || usage.requests + 14 >= verificationBudget.requests ||
+              performance.now() + 60_000 >= deadline) break;
+          if (readyTerritories().has(story.presetId)) continue;
+          const gallery = await step('photos_alternate_' + brief, () => search(story, brief), summarizePhotos);
+          if (gallery) galleries.push(gallery);
         }
-        const organic = galleries.filter(gallery => gallery.story.id !== reproduction?.id && gallery.story.id !== replay?.id);
-        const priorDiscovery = galleries.find(gallery => gallery.story.id === replay?.id && summarizePhotos(gallery).ready);
-        const best = organic.slice().sort((a, b) => summarizePhotos(b).ready - summarizePhotos(a).ready)[0];
-        const candidate = (best && summarizePhotos(best).ready ? best : priorDiscovery || best)?.story ?? opened[0];
-        let prepared: { previewBytes: number; captionEdited: boolean; draftReady: boolean } | null = null;
-        if (candidate) {
-          prepared = await step('prepare_post', async () => {
-            const path = storyPath(candidate);
-            const current = await readStory(candidate);
+
+        const readyGalleries: Gallery[] = [];
+        const venues = new Set<string>();
+        for (const gallery of galleries) {
+          if (summarizePhotos(gallery).ready === 0 || venues.has(gallery.story.presetId)) continue;
+          readyGalleries.push(gallery);
+          venues.add(gallery.story.presetId);
+        }
+        const prepared: Array<{ brief: string; draftReady: boolean; completePackage: boolean; captionEdited: boolean;
+          pillar?: string; era?: string }> = [];
+        for (const gallery of readyGalleries.slice(0, 3)) {
+          const outcome = await step('prepare_post', async () => {
+            const path = storyPath(gallery.story);
+            const current = await readStory(gallery.story);
             await call<Workspace>(path + '/prepare', 'POST', { revision: current.story.revision });
-            const workspace = await finishPreparation(path, performance.now() + (config.fixture ? 12_000 : 240_000));
+            const workspace = await finishPreparation(path, Math.min(deadline, performance.now() + (config.fixture ? 12_000 : 120_000)));
             const { story } = workspace;
             const caption = story.caption;
             const previewBytes = await fetchPreview(workspace, true);
@@ -427,31 +476,93 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
             const saved = edit ? await call<Workspace>(path, 'PATCH', { revision: story.revision, caption: edit }) : null;
             const reread = saved ? await readStory(story) : null;
             const photos = story.media.slides.flatMap(slide => workspace.assets.find(asset => asset.id === slide.id) || []);
+            const captionEdited = Boolean(edit && reread?.story.caption === edit);
             const credits = prepareCaption(caption, photos.map(asset => asset.eligibility.credit), story.preset.language);
+            const draftReady = Boolean(previewBytes && caption.trim() && captionEdited && story.creative.captionBasis === 'photos' &&
+              Array.from(credits).length <= 2200 && photos.length && photos.length === story.media.slides.length &&
+              photos.every(asset => asset.hasImage && asset.eligibility.status === 'ready') && !workspace.receipt);
+            const track = story.creative.music.kind === 'track' ? story.creative.music.track : null;
             return {
-              preparation: story.creative.preparation?.steps && Object.fromEntries(
+              brief: gallery.brief, preparation: story.creative.preparation?.steps && Object.fromEntries(
                 Object.entries(story.creative.preparation.steps).map(([key, value]) => [key, value.status])),
               musicResult: story.creative.preparation?.steps.music.message,
-              headline: story.idea.title, caption: caption.slice(0, 520), captionBasis: story.creative.captionBasis, replay: story.id === replay?.id,
-              captionEdited: Boolean(edit && reread?.story.caption === edit), previewBytes, selected: photos.length,
-              track: story.creative.music.kind === 'track' ? story.creative.music.track.artist + ' — ' + story.creative.music.track.title : undefined,
-              draftReady: Boolean(previewBytes && caption.trim() && Array.from(credits).length <= 2200 &&
-                photos.length === story.media.slides.length && photos.every(asset => asset.eligibility.status === 'ready')),
+              headline: story.idea.title, pillar: story.idea.commission?.sketch?.pillar, era: story.idea.commission?.sketch?.era,
+              caption: caption.slice(0, 520), captionBasis: story.creative.captionBasis,
+              captionEdited, previewBytes, selected: photos.length,
+              selectedSources: photos.map(asset => ({ item: asset.itemSubject || asset.title, date: asset.date,
+                source: safeSource(asset.source), license: safeSource(asset.rights.license), credit: asset.eligibility.credit })),
+              track: track ? track.artist + ' — ' + track.title : undefined, trackSource: track?.source,
+              draftReady, completePackage: Boolean(draftReady && track && (config.fixture || track.source === 'musicbrainz' || track.source === 'apple')),
             };
           }, result => result);
+          if (outcome) prepared.push(outcome);
         }
-        const another = opened.find(story => story.id !== candidate?.id);
-        if (another) {
-          await step('caption_' + another.presetId, () =>
-            call<{ text: string; method: string; basis: string }>(storyPath(another) + '/caption', 'POST', { mode: 'draft', length: 'adaptive' }, 90_000),
-            suggestion => ({ language: another.preset.language, headline: another.idea.title, caption: suggestion.text.slice(0, 520),
+
+        const captionChecks = opened.filter(({ brief }) => brief === 'brazil_en' || brief === 'brazil_pt');
+        for (const language of ['en', 'pt-BR'] as const) {
+          const candidate = captionChecks.find(({ story }) => story.preset.language === language);
+          if (!candidate) continue;
+          await step('caption_brazil_' + language, () =>
+            call<{ text: string; method: string; basis: string }>(storyPath(candidate.story) + '/caption', 'POST', { mode: 'draft', length: 'adaptive' }, 90_000),
+            suggestion => ({ language, headline: candidate.story.idea.title, caption: suggestion.text.slice(0, 520),
               method: suggestion.method, basis: suggestion.basis }));
         }
-        const passed = batches >= 2 && openedCount >= 2 && galleries.length >= 2 && prepared?.captionEdited && !failures;
-        const partial = discoveredCount > 0 || galleries.length > 0 || Boolean(prepared);
+        const dynamicSource = opened.find(entry => entry.story.idea.sources.length)?.story;
+        if (dynamicSource) {
+          const evidence = dynamicSource.idea.sources[0];
+          await step('source_quick_draft', () => call<SourceDraft>(brand + '/sourced-story/draft', 'POST', {
+            presetId: dynamicSource.presetId, language: dynamicSource.preset.language,
+            input: config.fixture ? dynamicSource.idea.subject : evidence.url,
+            excerpt: evidence.evidence.slice(0, 500), direction: 'Retain the documented detail and identify the exact source image when available.',
+          }, 90_000), draft => ({ basis: draft.basis, sourced: Boolean(draft.source), visualLead: Boolean(draft.photoSource) }));
+        }
+
+        // Output comparisons are stochastic and secondary to checking the six main briefs and their organic packages.
+        const paired = [checkedPresets[0], checkedPresets[2]];
+        for (const brief of paired) {
+          if (!config.fixture && (usage.requests + 16 >= verificationBudget.requests ||
+            performance.now() + 130_000 >= deadline)) break;
+          await discover(brief, 'control');
+        }
+        const learningPairs = paired.map(brief => {
+          const control = discoveries.find(entry => entry.brief.name === brief.name && entry.group === 'control');
+          const guided = discoveries.find(entry => entry.brief.name === brief.name && entry.group === 'guided');
+          const sample = (entry: typeof control) => {
+            if (!entry) return null;
+            const summary = summarizeIdeas(entry.ideas);
+            return { shortlist: summary.ideaCount, rawLeads: entry.report?.rawLeads,
+              objectOrVisualLed: summary.objectOrVisualLed, titles: summary.ideas.map(idea => idea.title) };
+          };
+          return { brief: brief.name, guidanceApplied: Boolean(guided?.guidanceApplied),
+            control: sample(control), guided: sample(guided) };
+        });
+        const learningObserved = learningPairs.every(pair => pair.guidanceApplied && pair.guided?.shortlist);
+        const comparisonComplete = learningPairs.every(pair => pair.control?.shortlist && pair.guided?.shortlist);
+        throughout('taste_comparison', comparisonComplete ? 'completed' : 'partial', { pairs: learningPairs, learningObserved });
+        const briefResults = discoveries.filter(entry => entry.group === 'guided');
+        const broadResults = briefResults.filter(entry => entry.report?.broad);
+        const readyPackages = prepared.filter(item => item.draftReady).length;
+        const complete = prepared.filter(item => item.completePackage);
+        const packagePillars = new Set(complete.flatMap(item => item.pillar || [])).size;
+        const contemporaryPackages = complete.filter(item => item.era === 'contemporary' || item.era === 'emerging').length;
+        const packageBreadthMet = config.fixture || (packagePillars >= 2 && contemporaryPackages > 0);
+        const passed = batches === 6 && galleries.length >= 6 && learningObserved && complete.length >= 2 && packageBreadthMet && !failures;
+        const partial = discoveredCount > 0 || galleries.length > 0 || Boolean(prepared.length);
+        const galleriesMeasured = galleries.flatMap(gallery => gallery.feedback.stages || []);
+        const photoTotal = (field: keyof NonNullable<ResearchFeedback['stages']>) =>
+          galleriesMeasured.reduce((total, stage) => total + (stage[field] || 0), 0);
         const result = { status: passed ? 'completed' : partial ? 'partial' : 'failed', fixture: config.fixture,
-          batches, discoveredCount, openedCount, photoRuns: galleries.length, readyPhotoRecords: galleries.reduce((sum, gallery) => sum + summarizePhotos(gallery).ready, 0),
-          draftReady: prepared?.draftReady ?? false, failures, usage, images: imageMetrics(),
+          batches, discoveredCount, openedCount: opened.length, photoRuns: galleries.length,
+          readyPhotoRecords: galleries.reduce((sum, gallery) => sum + summarizePhotos(gallery).ready, 0),
+          draftReady: readyPackages > 0, readyPackages, completePackages: complete.length,
+          packagePillars, contemporaryPackages, learningObserved, comparisonComplete,
+          broadBatches: broadResults.length, broadShortlistTargetsMet: broadResults.filter(entry => entry.ideas.length >= 4 && entry.ideas.length <= 6).length,
+          photoFunnel: galleriesMeasured.length ? { measuredRuns: galleriesMeasured.length,
+            originalRecords: photoTotal('records'), downloaded: photoTotal('downloaded'), inspected: photoTotal('visionChecks'),
+            exact: photoTotal('exact'), contextual: photoTotal('contextual'), undersized: photoTotal('undersized'),
+            reuseBlocked: photoTotal('reuseBlocked'), imageFailures: photoTotal('imageFailures'), pageFailures: photoTotal('pageFailures') } : null,
+          discovery: briefResults.map(entry => ({ brief: entry.brief.name, shortlisted: entry.ideas.length, report: entry.report })),
+          failures, usage, cost: estimatedOpenAICost(usage), budget: verificationBudget, images: imageMetrics(),
           ms: Math.round(performance.now() - started), memory: monitor.report() };
         log({ stage: 'summary', ...result });
         return result;
@@ -470,7 +581,8 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           }, 1000).unref();
         }
       }
-    });
+    }, { deadline, searchRequests: verificationBudget.searchRequests, inputTokens: verificationBudget.inputTokens,
+      outputTokens: verificationBudget.outputTokens });
   } finally {
     monitor.stop();
     if (!deferredCleanup) await rm(work, { recursive: true, force: true });

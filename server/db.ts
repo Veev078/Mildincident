@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { emptyCreative, presetInput, type CaptionBasis, type CreativeReference, type CreativeGuidance, type Asset, type Brand, type Creative, type DiscoveryHistory, type Idea, type Media, type MusicChoice, type PhotoEvidence, type PhotoResearchProgress, type Preset, type PresetInput, type Receipt, type ReceiptState, type Story } from '../shared/domain.ts';
 import { presets, previousPresets, type Target } from './config.ts';
@@ -29,10 +29,14 @@ export const now = () => new Date().toISOString();
 const defaultMedia: Media = { frame: 'portrait', slides: [] };
 const applicationId = 0x4d495632;
 const identityPart = (value: string) => value.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const digest = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const subjectKeys = (idea: Idea) => [...new Set([idea.subject, ...idea.aliases].map(identityPart).filter(Boolean))]
+  .map(name => digest([name, identityPart(idea.date), identityPart(idea.place)]));
+const publicationPending = (state: Story['handoffState']) => state === 'preparing' || state === 'sending' || state === 'unknown';
 const assetColumns = 'id,evidence,width,height,checksum,perceptual_hash,(bytes IS NOT NULL) AS has_image,(preview IS NOT NULL) AS has_preview';
 const bufferView = (value: Uint8Array) => Buffer.from(value.buffer, value.byteOffset, value.byteLength);
 const verifiedThumbnail = `assets.story_id=stories.id AND assets.preview IS NOT NULL
-  AND permitted_thumbnail(assets.evidence, assets.bytes IS NOT NULL)`;
+  AND permitted_thumbnail(assets.evidence, assets.bytes IS NOT NULL, assets.checksum)`;
 const storyProjection = `
   id, brand_id, preset_id, preset_snapshot, direction, status,
   json_remove(idea, '$.visuals.preview', '$.visuals.hasPreview') AS idea,
@@ -68,6 +72,9 @@ function storyFrom(row: Row): Story {
 
 function assetFrom(row: Row): StoredAsset {
   const evidence = JSON.parse(String(row.evidence)) as PhotoEvidence;
+  if (evidence.rights.kind === 'private-grant' && evidence.rights.privateGrant?.assetHash !== row.checksum) {
+    evidence.rights.flags = ['The private grant is for a different version of this image.'];
+  }
   const bytes = row.bytes instanceof Uint8Array ? bufferView(row.bytes) : null;
   const hasImage = Boolean(bytes) || row.has_image === 1;
   const eligibility = imageRights(evidence, hasImage);
@@ -102,18 +109,22 @@ export class Store {
     this.taste = new TasteStore(this.db);
     this.fixture = fixture;
     try {
-      this.db.function('permitted_thumbnail', (value, hasImage) => {
+      this.db.function('permitted_thumbnail', (value, hasImage, checksum) => {
         const evidence = JSON.parse(String(value)) as PhotoEvidence;
         if (!Array.isArray(evidence.rights?.flags) || typeof evidence.rights.license !== 'string') return 0;
+        if (evidence.rights.kind === 'private-grant' && evidence.rights.privateGrant?.assetHash !== checksum) return 0;
         return Number(imageRights(evidence, hasImage === 1).status === 'ready' || canPreview(evidence));
       });
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -4096;');
+      if (!this.db.prepare('PRAGMA user_version').get()?.user_version && !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
+        this.db.exec('PRAGMA auto_vacuum = INCREMENTAL');
+      }
       this.transaction(() => {
         const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
         const id = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
         const occupied = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get();
         if ((occupied || version || id) && id !== applicationId) throw new Error('Choose a fresh MILDINCIDENT V2 database path.');
-        if (version > 5) throw new Error('This database needs a newer version of MILDINCIDENT.');
+        if (version > 6) throw new Error('This database needs a newer version of MILDINCIDENT.');
         if (version === 0) {
           this.db.exec(readFileSync(new URL('./migrations/001-initial.sql', import.meta.url), 'utf8'));
           this.db.prepare('INSERT INTO workspace_meta VALUES (?, ?)').run('mode', fixture ? 'fixture' : 'editorial');
@@ -161,6 +172,10 @@ export class Store {
         if (version < 5) {
           this.db.exec(readFileSync(new URL('./migrations/004-story-lifecycle.sql', import.meta.url), 'utf8'));
           this.db.exec('PRAGMA user_version = 5');
+        }
+        if (version < 6) {
+          this.db.exec(readFileSync(new URL('./migrations/005-archive-purge.sql', import.meta.url), 'utf8'));
+          this.db.exec('PRAGMA user_version = 6');
         }
         const addBrand = this.db.prepare('INSERT INTO brands VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name');
         const addPreset = this.db.prepare('INSERT OR IGNORE INTO editorial_presets (brand_id,id,profile) VALUES (?,?,?)');
@@ -364,6 +379,7 @@ export class Store {
       if (openingId) {
         const existing = this.db.prepare('SELECT id FROM stories WHERE brand_id=? AND id=?').get(brand, openingId);
         if (existing) return [this.get(brand, openingId)];
+        if (this.db.prepare('SELECT 1 FROM purged_stories WHERE brand_id=? AND story_id=?').get(brand, openingId)) return [];
       }
       const insert = this.db.prepare(
         'INSERT OR IGNORE INTO stories (id, brand_id, preset_id, direction, identity, status, idea, media, created_at, updated_at, preset_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -373,7 +389,10 @@ export class Store {
       const history = this.db.prepare(`SELECT json_extract(idea, '$.subject') AS subject, json_extract(idea, '$.date') AS date,
         json_extract(idea, '$.place') AS place, json_extract(idea, '$.aliases') AS aliases FROM stories WHERE brand_id=?`)
         .all(brand).map(row => ({ subject: String(row.subject), date: String(row.date), place: String(row.place), aliases: JSON.parse(String(row.aliases)) as string[] }));
+      const purged = new Set(this.db.prepare('SELECT value FROM purged_stories, json_each(subject_keys) WHERE brand_id=?')
+        .all(brand).map(row => String(row.value)));
       for (const idea of ideas) {
+        if (subjectKeys(idea).some(key => purged.has(key))) continue;
         const names = new Set([idea.subject, ...idea.aliases].map(identityPart));
         if (history.some(previous => identityPart(previous.date) === identityPart(idea.date)
           && identityPart(previous.place) === identityPart(idea.place)
@@ -477,6 +496,70 @@ export class Store {
       }
       return this.get(brand, id);
     });
+  }
+
+  trashPlan(brand: string, busy: (id: string) => boolean) {
+    const rows = this.db.prepare(`SELECT stories.id, stories.revision, state FROM stories LEFT JOIN publication_receipts ON stories.id=publication_receipts.story_id
+      WHERE brand_id=? AND trashed_at IS NOT NULL ORDER BY id`).all(brand);
+    const candidates = rows.filter(row => !publicationPending(row.state as Story['handoffState']) && !busy(String(row.id)))
+      .map(row => ({ id: String(row.id), revision: Number(row.revision) }));
+    return { candidates, token: digest(candidates), blocked: rows.length - candidates.length };
+  }
+
+  purgeStory(brand: string, id: string, revision: number, keepPass: boolean) {
+    return this.transaction(() => {
+      const alreadyPurged = this.db.prepare('SELECT 1 FROM purged_stories WHERE story_id=? AND brand_id=?').get(id, brand);
+      if (alreadyPurged) return [id];
+      const story = this.get(brand, id);
+      if (story.revision !== revision) throw new AppError(409, 'revision_conflict', 'The story changed. Reload it before deleting.');
+      this.removeTrashed(story, keepPass);
+      return [id];
+    });
+  }
+
+  emptyTrash(brand: string, token: string, keepPass: boolean, busy: (id: string) => boolean) {
+    return this.transaction(() => {
+      const plan = this.trashPlan(brand, busy);
+      if (plan.token !== token) throw new AppError(409, 'trash_changed', 'Trash changed. Review it before deleting permanently.');
+      for (const candidate of plan.candidates) this.removeTrashed(this.get(brand, candidate.id), keepPass);
+      return plan.candidates.map(candidate => candidate.id);
+    });
+  }
+
+  private removeTrashed(story: Story, keepPass: boolean) {
+    if (!story.trashedAt) throw new AppError(409, 'story_not_trashed', 'Move this story to Trash before deleting permanently.');
+    if (publicationPending(story.handoffState)) {
+      throw new AppError(409, 'handoff_locked', 'Restore this story and resolve its Buffer handoff before deleting.');
+    }
+    const attempt = this.attempt(story.id);
+    const receipt = attempt?.state === 'verified' ? JSON.stringify({ postId: attempt.postId, attemptId: attempt.attemptId,
+      state: attempt.state, checkedAt: attempt.checkedAt, fingerprint: attempt.fingerprint, expectedRevision: attempt.expectedRevision,
+      channelId: attempt.snapshot.target.channelId, mediaIds: attempt.mediaIds }) : null;
+    const commission = story.idea.commission;
+    const feedback = keepPass && story.feedback?.reaction === 'pass'
+      ? JSON.stringify({ format: commission?.format ?? null, grain: commission?.sketch?.grain ?? null }) : null;
+    const { id, brandId, presetId } = story;
+    this.db.prepare('INSERT INTO purged_stories VALUES (?,?,?,?,?,?,?)')
+      .run(id, brandId, presetId, JSON.stringify(subjectKeys(story.idea)), receipt, feedback, now());
+    this.db.prepare('DELETE FROM assets WHERE story_id=?').run(id);
+    this.db.prepare('DELETE FROM preference_events WHERE story_id=?').run(id);
+    this.db.prepare('DELETE FROM publication_receipts WHERE story_id=?').run(id);
+    const observations = 'taste-observation/' + brandId + '/' + id + '/';
+    this.db.prepare('DELETE FROM workspace_meta WHERE key IN (?,?) OR (key>=? AND key<?)')
+      .run('photo-research/' + id, 'taste-reaction/' + brandId + '/' + id, observations, observations + '\uffff');
+    this.db.prepare('DELETE FROM stories WHERE id=? AND brand_id=?').run(id, brandId);
+  }
+
+  reclaimTrash() {
+    // Existing stores can reuse freed pages without a full-file rewrite. A store
+    // with incremental vacuum can also release a bounded number of pages.
+    this.db.exec('PRAGMA busy_timeout = 0;');
+    try {
+      if (Number(this.db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum) === 2) this.db.exec('PRAGMA incremental_vacuum(128)');
+      this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    } finally {
+      this.db.exec('PRAGMA busy_timeout = 5000;');
+    }
   }
 
   updateCreative(brand: string, id: string, change: (state: Creative) => Creative) {

@@ -42,15 +42,22 @@ test('runtime check uses ordinary authenticated routes and leaves the configured
   const events: Array<Record<string, unknown>> = [];
   const result = await runRuntimeCheck(config, event => { events.push(event); });
   assert.equal(result.fixture, true);
-  assert.equal(result.batches, 3);
-  assert.equal(result.openedCount, 6);
-  assert.equal(result.photoRuns, 4);
+  assert.equal(result.batches, 6);
+  assert.equal(result.openedCount, 12);
+  assert.equal(result.photoRuns, 6);
   assert.equal(result.draftReady, true);
+  assert.equal(result.completePackages, 3);
+  assert.equal(result.learningObserved, true);
+  assert.equal(result.comparisonComplete, true);
   assert.equal(result.status, 'completed', JSON.stringify(events.filter(event => event.status === 'failed')));
   assert.equal(result.usage.requests, 0);
+  assert.equal(result.cost.estimatedUsd, 0);
   assert.equal(await readFile(databasePath, 'utf8'), existing);
-  assert.equal(events.some(event => event.stage === 'photos_concurrent' && event.status === 'completed'), true);
+  assert.deepEqual(result.discovery.map(entry => entry.brief), ['brazil_en', 'brazil_pt', 'forgotten', 'art_design', 'strange_history', 'narrow_cinemas']);
+  assert.ok(events.some(event => event.stage === 'photos_concurrent' && event.status === 'completed' &&
+    Array.isArray(event.briefs) && event.briefs.length === 2));
   assert.equal(events.some(event => event.stage === 'reference_scoped_review' && event.scope === 'preset'), true);
   assert.equal(events.some(event => event.stage === 'prepare_post' && event.captionEdited === true), true);
+  assert.equal(events.some(event => event.stage === 'buffer_binding_read'), false);
   assert.equal(events.some(event => Object.values(event).includes(config.password)), false);
 });

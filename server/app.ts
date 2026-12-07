@@ -4,10 +4,11 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import {
   captionBasisSchema, captionLengths, captionSchema, creativeReference, storyFormat, directionSchema, focusSchema, frameSchema, httpsUrl, identifier, languageSchema, mediaSchema,
-  permissionSchema, presetInput, text, type Bootstrap, type MusicChoice, type Workspace,
+  permissionSchema, privatePermissionSchema, presetInput, text, type Bootstrap, type DiscoveryRequest, type MusicChoice, type Workspace,
 } from '../shared/domain.ts';
 import { authentication } from './auth.ts';
 import { presets, type Configuration } from './config.ts';
+import { recordCreatorGrant } from './creator-rights.ts';
 import { publicAsset, publicReceipt, Store } from './db.ts';
 import { AppError } from './errors.ts';
 import { editorialResolution, imageUploadAdmission, imageWork, readImageUpload, releaseImageUpload, renderSlide, thumbnail } from './images.ts';
@@ -15,7 +16,7 @@ import { registerIntake } from './intake.ts';
 import { registerTaste } from './taste-routes.ts';
 import { reactionInput } from '../shared/taste.ts';
 import { BufferDrafts, type DraftProvider } from './providers/buffer.ts';
-import { LiveEditorial } from './providers/editorial.ts';
+import { LiveEditorial, type DiscoveryReport } from './providers/editorial.ts';
 import { FixtureDrafts, FixtureEditorial } from './providers/fixtures.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
 import { Publication } from './publication.ts';
@@ -52,7 +53,12 @@ function sendImage(res: Response, bytes: Buffer) {
   });
 }
 
-export function createApp(config: Configuration, overrides: { editorial?: EditorialProvider; drafts?: DraftProvider } = {}) {
+type AppOverrides = {
+  editorial?: EditorialProvider; drafts?: DraftProvider;
+  observeDiscovery?: (brand: string, request: DiscoveryRequest, report?: DiscoveryReport) => void;
+};
+
+export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   const app = express();
   const auth = authentication(config);
   const store = new Store(config.databasePath, config.fixture, config.brands);
@@ -154,8 +160,13 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
     await production.once(brand + '/discovery', async () => {
       const history = store.discoveryHistory(brand);
       const previous = history.map(story => story.subject);
-      const ideas = await editorial.discover({ preset, direction: body.direction, previous, history,
-        format: body.format, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id) });
+      const discovery = { preset, direction: body.direction, previous, history,
+        format: body.format, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id) };
+      const observe = overrides.observeDiscovery;
+      observe?.(brand, discovery);
+      const ideas = observe && editorial instanceof LiveEditorial
+        ? await editorial.discover(discovery, report => observe(brand, discovery, report))
+        : await editorial.discover(discovery);
       res.status(201).json(store.addIdeas(brand, preset, body.direction, ideas));
     });
   });
@@ -177,6 +188,30 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
     const input = z.object({ revision, action: z.enum(['trash', 'restore', 'return']) }).strict().parse(req.body);
     if (production.storyBusy(story.id)) throw new AppError(409, 'story_busy', 'Wait for the current Studio work to finish before moving this story.');
     res.json(store.transition(story.brandId, story.id, input.revision, input.action));
+  });
+  const purgeInput = { confirm: z.literal(true), keepPass: z.boolean().default(false) };
+  const storyBusy = (id: string) => production.storyBusy(id);
+  function finishPurge(res: Response, ids: string[]) {
+    res.json({ ids });
+    if (ids.length) setImmediate(() => {
+      try { store.reclaimTrash(); }
+      catch { console.warn(JSON.stringify({ event: 'archive_reclamation_deferred' })); }
+    }).unref();
+  }
+  app.post(storyRoute + '/purge', (req, res) => {
+    const brand = getBrand(req);
+    const id = identifier.parse(req.params.id);
+    const input = z.object({ ...purgeInput, revision }).strict().parse(req.body);
+    if (storyBusy(id)) throw new AppError(409, 'story_busy', 'Wait for the current Studio work to finish before deleting this story.');
+    finishPurge(res, store.purgeStory(brand, id, input.revision, input.keepPass));
+  });
+  app.get(brandRoute + '/trash/purge', (req, res) => {
+    const plan = store.trashPlan(getBrand(req), storyBusy);
+    res.json({ count: plan.candidates.length, blocked: plan.blocked, token: plan.token });
+  });
+  app.post(brandRoute + '/trash/purge', (req, res) => {
+    const input = z.object({ ...purgeInput, token: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(req.body);
+    finishPurge(res, store.emptyTrash(getBrand(req), input.token, input.keepPass, storyBusy));
   });
   app.patch(storyRoute, (req, res) => {
     const story = getStory(req);
@@ -311,17 +346,21 @@ export function createApp(config: Configuration, overrides: { editorial?: Editor
     const story = studioStory(req);
     store.assertWritable(story);
     const asset = store.asset(story.id, identifier.parse(req.params.asset), false);
-    const request = permissionSchema.parse(req.body);
-    const evidence = await live.sources.permission(publicAsset(asset), request);
-    const original = asset.hasImage ? null : await live.permittedOriginal(evidence, asset.checksum);
-    store.transaction(() => {
-      const currentStory = getStory(req);
-      const currentAsset = store.asset(story.id, asset.id, false);
-      if (currentAsset.rights.checkedAt !== asset.rights.checkedAt) {
-        throw new AppError(409, 'photo_changed', 'The original record changed while permission was checked. Review the latest evidence.');
-      }
-      if (original) store.resolvePhotoLead(currentStory, asset.id, original);
-      else store.updateEvidence(currentStory, asset.id, evidence);
+    const evidenceAsset = publicAsset(asset);
+    await production.once(story.id + '/permission', async () => {
+      const evidence = req.body?.kind === 'private'
+        ? recordCreatorGrant(evidenceAsset, asset.checksum, privatePermissionSchema.parse(req.body), config.brands.find(brand => brand.id === story.brandId)!.name)
+        : await live.sources.permission(evidenceAsset, permissionSchema.parse(req.body));
+      const original = asset.hasImage ? null : await live.permittedOriginal(evidence, asset.checksum);
+      store.transaction(() => {
+        const currentStory = studioStory(req);
+        const currentAsset = store.asset(story.id, asset.id, false);
+        if (currentAsset.rights.checkedAt !== asset.rights.checkedAt || currentAsset.checksum !== asset.checksum || currentAsset.imageUrl !== asset.imageUrl) {
+          throw new AppError(409, 'photo_changed', 'The original record changed while permission was checked. Review the latest evidence.');
+        }
+        if (original) store.resolvePhotoLead(currentStory, asset.id, original);
+        else store.updateEvidence(currentStory, asset.id, evidence);
+      });
     });
     res.json(workspace(req));
   });

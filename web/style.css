@@ -402,6 +402,8 @@ button:disabled:not(.quiet) { opacity: .55; }
 .archive-action { justify-content: flex-end; }
 .archive-confirm { grid-column: 2 / -1; padding: 8px 0 4px; }
 .archive-confirm p { margin: 0 0 8px; }
+.archive-purge { padding: 4px 0; }
+.archive-confirm .check { display: flex; align-items: center; gap: 6px; width: fit-content; margin: 6px 0 10px; }
 .creative-feedback { margin-top: 8px; }
 .creative-feedback [aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
 .creative-feedback .sources { margin-top: 4px; }

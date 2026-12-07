@@ -4,6 +4,7 @@ const cropCredit = 'Cropped and resized';
 const supportedLicense = /^https?:\/\/creativecommons\.org\/(?:(publicdomain)\/(zero|mark)\/1\.0|(licenses)\/(by)\/(1\.0|2\.0|2\.5|3\.0|4\.0))(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
 const ownedUploadLicense = 'Creator-owned file';
 const ownedUploadStatement = 'The editor confirmed ownership and the rights to edit and use this upload on commercial social channels.';
+export const privateGrantLicense = 'Creator permission';
 const creditText = {
   en: { heading: 'Image credits', crop: cropCredit },
   'pt-BR': { heading: 'Créditos das imagens', crop: 'Imagem recortada e redimensionada' },
@@ -23,14 +24,16 @@ const currentEvidence = (rights: RightsEvidence) => {
 
 export function canPreview(photo: PhotoEvidence) {
   const { rights } = photo;
-  if (!photo.vision || !['exact', 'contextual'].includes(photo.relevance) || rights.flags.length || !currentEvidence(rights)) return false;
+  if (!photo.vision || !['exact', 'contextual'].includes(photo.relevance) || rights.flags.length) return false;
+  if (rights.kind === 'private-grant') return imageRights(photo, true).status === 'ready';
+  if (!currentEvidence(rights)) return false;
   if (photo.previewAllowed) return true;
   if (rights.kind === 'lead' || !rights.statement) return false;
   const cc = rights.license.match(supportedLicense);
   return Boolean((cc && (!cc[4] || photo.creator)) || (rights.kind === 'permission' && photo.creator && rights.license === 'Documented social reuse'));
 }
 
-export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
+export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organic' | 'paid' = 'organic'): Rights {
   const { rights } = photo;
   const result = (status: Rights['status'], label: string, reason: string, credit = '', edits = false): Rights =>
     ({ status, label, reason, credit, edits });
@@ -46,6 +49,22 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean): Rights {
   }
   if (rights.flags.length) {
     return result('attention', 'Needs attention', rights.flags[0]);
+  }
+  if (rights.kind === 'private-grant') {
+    const grant = rights.privateGrant;
+    if (!grant || rights.license !== privateGrantLicense || !rights.statement || !grant.attribution || !grant.assetHash || !grant.holder || !grant.recipient ||
+        !['organic', 'organic-and-paid'].includes(grant.use)) {
+      return result('attention', 'Needs attention', 'The private permission record is incomplete.');
+    }
+    if (grant.expiresOn && grant.expiresOn < new Date().toISOString().slice(0, 10)) {
+      return result('attention', 'Needs attention', 'The creator permission expired. Record a current grant before using the image.');
+    }
+    if (use === 'paid' && grant.use !== 'organic-and-paid') {
+      return result('attention', 'Needs attention', 'The creator permitted organic Instagram use. Paid promotion requires separate permission.');
+    }
+    if (!hasImage) return result('research', 'Research only', 'Retrieve the verified original before using the creator permission.');
+    return result('ready', 'Ready to use', grant.use === 'organic' ? 'Creator permission for organic Instagram posts.' : 'Creator permission for organic and paid Instagram use.',
+      [grant.attribution, cropCredit].join(' · '), true);
   }
   if (rights.kind === 'owned-upload' && rights.license === ownedUploadLicense && rights.statement === ownedUploadStatement) {
     if (!hasImage) return result('research', 'Research only', 'The original upload is unavailable.');
