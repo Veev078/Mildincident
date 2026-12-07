@@ -1,10 +1,11 @@
 import React, { useState, type FormEvent } from 'react';
 import { ArrowRight, X } from 'lucide-react';
 import { contentLanguages, presetInput, type Preset, type PresetInput } from '../shared/domain.ts';
+import type { PublicationProfile } from '../shared/publications.ts';
 import { api, message } from './api.ts';
 
-export function PresetEditor({ endpoint, preset, close, saved }: {
-  endpoint: string; preset?: Preset; close: () => void; saved: (preset: Preset) => void;
+export function PresetEditor({ endpoint, preset, publication, close, saved }: {
+  endpoint: string; preset?: Preset; publication?: PublicationProfile; close: () => void; saved: (preset: Preset) => void;
 }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -39,25 +40,25 @@ export function PresetEditor({ endpoint, preset, close, saved }: {
         <label>Niche<input name="niche" maxLength={220} required defaultValue={preset?.niche} /></label></div>
       <div className="form-columns"><label>Topics <span className="note">One per line</span>
         <textarea name="topics" rows={3} required defaultValue={preset?.topics.join('\n')} /></label>
-        <label>Editorial voice<textarea name="tone" rows={3} maxLength={300} required defaultValue={preset?.tone}
+        <label>Editorial voice<textarea name="tone" rows={3} maxLength={300} required defaultValue={preset?.tone ?? publication?.identity.slice(0, 300)}
           placeholder="Curious, restrained, precise…" /></label></div>
-      <label>Default writing language<select name="language" defaultValue={preset?.language || 'en'}>
+      <label>Default writing language<select name="language" defaultValue={preset?.language ?? publication?.language ?? 'en'}>
         {Object.entries(contentLanguages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
       </select></label>
       <details className="sources advanced-preset"><summary>Advanced editorial settings</summary>
         <div className="small-form">
-          <div className="form-columns"><label>Audience<input name="audience" maxLength={220} defaultValue={preset?.audience} /></label>
+          <div className="form-columns"><label>Audience<input name="audience" maxLength={220} defaultValue={preset?.audience ?? publication?.audience.slice(0, 220)} /></label>
             <label>Excluded angles<textarea name="exclusions" rows={2} defaultValue={preset?.exclusions.join('\n')} /></label></div>
           <div className="form-columns"><label>Geography<input name="geography" maxLength={140} defaultValue={preset?.geography} /></label>
             <label>Era<input name="era" maxLength={140} defaultValue={preset?.era} /></label></div>
           <div className="form-columns"><label>Storytelling style<textarea name="storytelling" rows={2} maxLength={360} defaultValue={preset?.storytelling} /></label>
             <label>Visual direction<textarea name="visual" rows={2} maxLength={420} defaultValue={preset?.visual} /></label></div>
-          <div className="form-columns"><label>Music direction<textarea aria-label="Music direction" name="music" rows={2} maxLength={280} defaultValue={preset?.music} /></label>
+          <div className="form-columns"><label>Music direction<textarea aria-label="Music direction" name="music" rows={2} maxLength={280} defaultValue={preset?.music ?? publication?.music.slice(0, 280)} /></label>
             <label>Music era<input name="musicEra" maxLength={140} defaultValue={preset?.musicEra} /></label></div>
           <fieldset className="research-languages"><legend>Research languages</legend>
             <p className="note">Leave unchecked to choose automatically from the subject and place.</p>
             <div>{Object.entries(contentLanguages).map(([code, label]) => <label className="check" key={code}>
-              <input type="checkbox" name="researchLanguage" value={code} defaultChecked={preset?.researchLanguages.includes(code as PresetInput['language'])} /> {label}
+              <input type="checkbox" name="researchLanguage" value={code} defaultChecked={(preset?.researchLanguages ?? publication?.researchLanguages)?.includes(code as PresetInput['language'])} /> {label}
             </label>)}</div>
           </fieldset>
         </div>

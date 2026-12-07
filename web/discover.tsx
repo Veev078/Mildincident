@@ -130,7 +130,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
           {working ? 'Researching stories' : ideas.length ? 'Generate more ideas' : 'Find stories'} <ArrowRight size={17} className="trailing" /></button>
       </form>
     </section>
-    {editor && <PresetEditor key={editor === 'new' ? 'new' : editor.id} endpoint={presetsEndpoint} preset={editor === 'new' ? undefined : editor}
+    {editor && <PresetEditor key={editor === 'new' ? 'new' : editor.id} endpoint={presetsEndpoint} preset={editor === 'new' ? undefined : editor} publication={publication?.settings}
       close={() => setEditor(null)} saved={savedPreset} />}
     {error && <div className="error" role="alert">{error}</div>}
     {!data.providers.research && !error && <div className="inline-note" role="status">AI discovery needs an OpenAI connection. You can start with an original source below.</div>}

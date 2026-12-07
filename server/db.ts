@@ -243,9 +243,9 @@ export class Store {
       save.run('managed-publication/' + id, '1');
       save.run('publication-profile/' + id, JSON.stringify(settings));
       const { id: _id, revision: _revision, ...base } = presets[0];
-      const preset = { ...base, name: profile.language === 'pt-BR' ? 'Cultura visual' : 'Culture and design',
-        audience: profile.audience || base.audience, tone: profile.identity || base.tone,
-        language: profile.language, researchLanguages: profile.researchLanguages, music: profile.music || base.music };
+      const preset = presetInput.parse({ ...base, name: profile.language === 'pt-BR' ? 'Cultura visual' : 'Culture and design',
+        audience: profile.audience.slice(0, 220) || base.audience, tone: profile.identity.slice(0, 300) || base.tone,
+        language: profile.language, researchLanguages: profile.researchLanguages, music: profile.music.slice(0, 280) || base.music });
       this.db.prepare('INSERT INTO editorial_presets (brand_id,id,profile) VALUES (?,?,?)').run(id, 'editorial', JSON.stringify(preset));
       return { id, name: settings.name, settings, draftTarget: null };
     });

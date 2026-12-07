@@ -141,6 +141,7 @@ function PublicationEditor({ initial, endpoint, close, saved, lockedName }: {
     <h2>{initial ? 'Publication settings' : 'New publication'}</h2>
     <form className="small-form" onSubmit={submit}>
       <label>Workspace name<input required readOnly={lockedName} value={form.name} maxLength={70} onChange={e => set('name', e.target.value)} /></label>
+      <p className="note">Defaults apply when you create a preset.</p>
       <div className="form-columns">
         <label>Writing language<select value={form.language} onChange={e => set('language', e.target.value as PublicationProfile['language'])}>
           {Object.entries(contentLanguages).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>

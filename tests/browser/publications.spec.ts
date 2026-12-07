@@ -11,6 +11,9 @@ test('switches to a Portuguese-first publication and creates an independent edit
   await picker.selectOption('mildincident-brasil');
   await expect(page.getByRole('button', { name: 'Cultura brasileira' })).toBeVisible();
   await expect(page.getByLabel('Writing language')).toHaveValue('pt-BR');
+  await page.getByRole('button', { name: 'New preset', exact: true }).click();
+  await expect(page.getByLabel('Default writing language')).toHaveValue('pt-BR');
+  await page.getByRole('button', { name: 'Close preset editor' }).click();
   await page.getByRole('link', { name: 'Intelligence' }).click();
   await expect(page.getByText('No publishing destination')).toBeVisible();
   await expect(page.getByText('Português de dentro da cena')).toBeVisible();
