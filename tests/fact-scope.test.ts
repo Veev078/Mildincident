@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { unsupportedClaims } from '../server/fact-scope.ts';
+import { cleanAudienceCopy, unsupportedClaims } from '../server/fact-scope.ts';
 
 test('a ceremonial term never establishes a religious officiant, and design geometry does not establish intent', () => {
   const fireService = 'Caminhões de bombeiro usaram jatos de água para o batismo tradicional do avião.';
@@ -9,4 +9,9 @@ test('a ceremonial term never establishes a religious officiant, and design geom
   assert.deepEqual(unsupportedClaims('The phone was deliberately designed to make typing difficult.', [
     'The handset uses an asymmetric case and keys set on either side of the screen.',
   ]), ['specific creator intent']);
+});
+
+test('source citations stay out of audience copy while descriptive link labels survive as prose', () => {
+  assert.equal(cleanAudienceCopy('A moeda virou um pingente. ([jornal.com.br](https://jornal.com.br/a?utm_source=openai))'), 'A moeda virou um pingente.');
+  assert.equal(cleanAudienceCopy('The original [club flyer](https://archive.example.org/flyer) names both acts.'), 'The original club flyer names both acts.');
 });

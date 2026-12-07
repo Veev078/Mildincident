@@ -18,3 +18,11 @@ export function unsupportedClaims(copy: string, evidence: string[]) {
   const sources = normalized(evidence.join(' '));
   return riskyClaims.filter(item => item.claim.test(text) && !item.support.test(sources)).map(item => item.label);
 }
+
+export function cleanAudienceCopy(copy: string) {
+  return copy
+    .replace(/\s*\(\s*\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)\s*\)/gi, '')
+    .replace(/\s*\[(?:source|fonte|fuente|[^\]\s]+\.[a-z]{2,})\]\(https?:\/\/[^\s)]+\)/gi, '')
+    .replace(/\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/gi, '$1')
+    .trim();
+}
