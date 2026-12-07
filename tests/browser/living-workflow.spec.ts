@@ -62,13 +62,14 @@ test('a private research PDF becomes reviewable guidance for multiple presets', 
   await page.getByLabel('Guidance scope').selectOption('universal');
   const file = { name: 'Frame study.pdf', mimeType: 'application/pdf', buffer: reportPdf(excerpt) };
   await page.getByLabel('Distill a research PDF').setInputFiles(file);
-  await expect(page.getByRole('status')).toContainText('Review the PDF findings');
+  await expect(page.getByRole('status').filter({ hasText: 'Review the PDF findings' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'PDF import · No OpenAI requests' })).toBeVisible();
   await page.getByText('Research summaries', { exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Frame study.pdf 1 page' })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Story taste' })).toHaveValue(new RegExp('first frame isolates'));
   await page.getByLabel('Apply this profile').check();
   await page.getByRole('button', { name: 'Save profile' }).click();
-  await expect(page.getByRole('status')).toContainText('Creative profile applied');
+  await expect(page.getByRole('status').filter({ hasText: 'Creative profile applied' })).toBeVisible();
   const result = await page.request.get('/api/brands/mildincident/taste?scope=universal&presetId=art-design');
   expect((await result.json()).profile.reports.at(-1)).toMatchObject({ name: 'Frame study.pdf', pages: 1 });
   const capture = process.env.MI_CAPTURE_DIR;
