@@ -42,6 +42,7 @@ test('broad discovery constrains actual project profiles and research origins af
   }));
   const originals = t.mock.method(live.sources, 'originals', async () => []);
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   const result = await live.discover({ preset: brazil, direction: '', previous: [] });
   assert.equal(result.length, 3);
   assert.equal(result.filter(projectLed).length, 1);
@@ -51,7 +52,7 @@ test('broad discovery constrains actual project profiles and research origins af
   assert.equal(seek.mock.callCount(), 2);
 });
 
-test('widening can make an earlier reviewed pitch the better thematic fit', async t => {
+test('widening keeps distinct independently approved pitches that share a broad era', async t => {
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
   t.mock.method(live.model, 'scout', async () => ({ raw: 0, leads: [] }));
   const film = entry('The empty cinema balcony', 'film-example.org', { pillar: 'film', era: 'historical' }).idea;
@@ -68,9 +69,10 @@ test('widening can make an earlier reviewed pitch the better thematic fit', asyn
   const checked: string[] = [];
   t.mock.method(live.sources, 'originals', async (url: string) => { checked.push(url); return []; });
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   const result = await live.discover({ preset: brazil, direction: '', previous: [] });
-  assert.deepEqual(new Set(result.map(idea => idea.subject)), new Set([fashion.subject, current.subject]));
-  assert.deepEqual(checked, [film, current, fashion].map(idea => idea.sources[0].url));
+  assert.deepEqual(new Set(result.map(idea => idea.subject)), new Set([film.subject, fashion.subject, current.subject]));
+  assert.deepEqual(new Set(checked), new Set([film, current, fashion].map(idea => idea.sources[0].url)));
 });
 
 test('broad and scoped briefs treat composition differently without weakening individual taste gates', () => {
@@ -111,12 +113,12 @@ test('a thirty-lead broad intake deduplicates before grounding and independently
   const formats = ['object', 'visual-mystery', 'hidden-detail'] as const;
   const introduced: ScoutLead[] = [];
   t.mock.method(live.model, 'scout', async (_request: unknown, plan: ScoutPlan) => {
-    assert.equal(plan.limit, 10);
-    const group = introduced.length / 10;
+    assert.equal(plan.limit, 15);
+    const group = introduced.length / 15;
     const leads = Array.from({ length: plan.limit }, (_, index): ScoutLead => {
-      const offset = 10 * group + index;
-      return { subject: index === 0 ? 'The patched festival shoes' : 'Cultural detail ' + offset,
-        family: index === 0 ? 'Patched festival shoes' : 'Family ' + offset,
+      const offset = 15 * group + index;
+      return { subject: index < 2 ? 'The patched festival shoes' : 'Cultural detail ' + offset,
+        family: index < 2 ? 'Patched festival shoes' : 'Family ' + offset,
         detail: 'A maker changed how the object remained usable after its first repair.',
         source: 'https://sample-source-' + offset + '.org/item',
         visualSource: 'https://sample-source-' + offset + '.org/frame', visual: 'The maker shows the join.',
@@ -150,11 +152,12 @@ test('a thirty-lead broad intake deduplicates before grounding and independently
   });
   t.mock.method(live.sources, 'originals', async () => []);
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   let report: DiscoveryReport | undefined;
   const output = await live.discover({ preset: brazil, direction: '', previous: [] }, result => { report = result; });
   assert.deepEqual(reviewed, [8, 4]);
   assert.equal(report?.rawLeads, 30);
-  assert.equal(report?.uniqueLeads, 28);
+  assert.equal(report?.uniqueLeads, 27);
   assert.equal(report?.developedLeads, 23);
   assert.equal(report?.passed, 10);
   assert.equal(report?.rejected, 2);

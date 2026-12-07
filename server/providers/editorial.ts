@@ -40,7 +40,7 @@ export type DiscoveryReport = {
   visualLeads: number; leadSources: number;
   grounded: number; duplicates: number; assessed: number; passed: number; held: number; rejected: number;
   excerpts: number; independentlyVerified: number; originalsChecked: number; coverAttempts: number; coverFiles: number; coverVision: number;
-  confirmedCovers: number; eligibleCovers: number; excellent: number; elapsedMs: number;
+  confirmedCovers: number; eligibleCovers: number; catalogueLookups?: number; excellent: number; elapsedMs: number;
   scoutMs: number; developmentMs: number; reviewMs: number; feasibilityMs: number;
   pathways?: ReturnType<typeof sourcePathways>;
   diversity?: ReturnType<typeof batchDiversity>;
@@ -48,9 +48,8 @@ export type DiscoveryReport = {
 
 function scoutingPlans(request: DiscoveryRequest, broad: boolean): ScoutPlan[] {
   const plans: Array<Omit<ScoutPlan, 'sources'>> = broad ? [
-    { pathways: ['story-first'], pillars: ['music', 'film', 'sport', 'performance', 'everyday-life'], limit: 10 },
-    { pathways: ['creator-first', 'story-first'], pillars: ['design', 'art', 'photography', 'fashion'], limit: 10 },
-    { pathways: ['image-first', 'collection-first'], pillars: ['street-culture', 'digital-life', 'technology'], limit: 10 },
+    { pathways: ['story-first', 'creator-first'], pillars: ['music', 'film', 'sport', 'performance', 'everyday-life', 'fashion', 'street-culture'], limit: 15 },
+    { pathways: ['image-first', 'collection-first'], pillars: ['design', 'art', 'photography', 'digital-life', 'technology', 'fashion', 'everyday-life'], limit: 15 },
   ] : [
     { pathways: ['story-first', 'creator-first'], pillars: [], limit: 7 },
     { pathways: ['image-first', 'collection-first'], pillars: [], limit: 7 },
@@ -58,7 +57,7 @@ function scoutingPlans(request: DiscoveryRequest, broad: boolean): ScoutPlan[] {
   const seen = new Set<string>();
   return plans.map(plan => {
     const sources = discoverySources(request.preset, request.history, request.direction, {
-      limit: broad ? 5 : 4, pathways: plan.pathways, pillars: plan.pillars, exclude: seen,
+      limit: broad ? 8 : 4, pathways: plan.pathways, pillars: plan.pillars, exclude: seen,
     });
     for (const source of sources) seen.add(source.id);
     return { ...plan, sources };
@@ -108,19 +107,27 @@ export class LiveEditorial implements EditorialProvider {
         if (archive) records.push(...await this.sources.originals(archive, idea.subject));
       } catch { unavailable = true; }
     }
+    if (report.coverAttempts < fileBudget && (report.catalogueLookups || 0) < 2 && idea.commission.items.length === 0 &&
+        !records.some(photo => identify(idea, photo).relevance === 'exact' && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready')) {
+      report.catalogueLookups = (report.catalogueLookups || 0) + 1;
+      try { records.push(...await this.sources.reusableCatalogue(idea, preset.researchLanguages.includes('pt-BR'))); }
+      catch { /* Existing original sources still get considered. */ }
+    }
 
     const imageMaker = normalized(idea.commission.sketch.imageMaker || '');
-    const matching = new Map<string, { photo: PhotoEvidence; subject: Idea }>();
+    const matching = new Map<string, { photo: PhotoCandidate; subject: Idea }>();
     for (const record of records) {
       if (!record.imageUrl) continue;
       const { subject, relevance, matchNote } = identify(idea, record);
+      const context = relevance === 'uncertain' ? sceneContext(subject, record) : undefined;
       if (relevance === 'rejected') continue;
       if (matching.get(record.imageUrl)?.photo.relevance === 'exact') continue;
-      matching.set(record.imageUrl, { subject, photo: { ...record, relevance, matchNote } });
+      matching.set(record.imageUrl, { subject, photo: { ...record, relevance: context ? 'contextual' : relevance,
+        verifiedContext: context, matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote } });
     }
     const candidateRank = ({ photo }: { photo: PhotoEvidence }) =>
       (photo.relevance === 'exact' ? 6 : photo.relevance === 'contextual' ? 3 : 0) +
-      (imageRights(photo, true).status === 'ready' ? 2 : 0) +
+      ((photo.relevance === 'exact' || photo.verifiedContext) && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready' ? 5 : 0) +
       (imageMaker && normalized(photo.creator) === imageMaker ? 1 : 0);
     const options = [...matching.values()].sort((a, b) => candidateRank(b) - candidateRank(a)).slice(0, 2);
     let best: Cover | undefined;
@@ -139,13 +146,13 @@ export class LiveEditorial implements EditorialProvider {
           const vision = await this.model.inspect(subject, photo.evidence, jpeg);
           report.coverVision++;
           if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum || record.pageContextOnly) return;
-          if (record.relevance !== 'exact' && !confirmSparseRecord(subject, record, vision.visibleIdentity)) return;
-          photo.evidence.relevance = 'exact';
+          if (record.relevance !== 'exact' && !record.verifiedContext && !confirmSparseRecord(subject, record, vision.visibleIdentity)) return;
+          photo.evidence.relevance = record.verifiedContext ? 'contextual' : 'exact';
           photo.evidence.vision = true;
           const right = imageRights(photo.evidence, true);
           const ready = editorialResolution(photo.width, photo.height) && right.status === 'ready';
           const preview = ready || canPreview(photo.evidence) ? (await thumbnail(jpeg)).toString('base64') : undefined;
-          return { check: ready ? 'ready' : 'exact', strength: ready ? 'strong' : 'promising', preview,
+          return { check: ready ? 'ready' : record.verifiedContext ? 'research' : 'exact', strength: ready ? 'strong' : 'promising', preview,
             previewAlt: preview ? photo.evidence.title : undefined, coverCredit: ready ? right.credit : undefined,
             coverSource: photo.evidence.source, coverQuality: vision.quality };
         });
@@ -174,6 +181,7 @@ export class LiveEditorial implements EditorialProvider {
       scoutMs: 0, developmentMs: 0, reviewMs: 0, feasibilityMs: 0 };
     const pool: ReviewedIdea[] = [];
     let scouted: ScoutLead[] = [];
+    const checkedSources = new Map<string, string>();
     const attempted = new Set<ScoutLead>();
     const considered: DiscoveryHistory[] = [];
     const checkedCovers = new Set<ReviewedIdea>();
@@ -195,9 +203,21 @@ export class LiveEditorial implements EditorialProvider {
       for (const lead of selectedLeads) attempted.add(lead);
       report.developedLeads += selectedLeads.length;
       const began = performance.now();
+      // Read original entries before commissioning. Reuse these bounded excerpts for the independent review.
+      for (let cursor = 0; cursor < selectedLeads.length; cursor += 4) {
+        await Promise.all(selectedLeads.slice(cursor, cursor + 4).map(async lead => {
+          const excerpt = await this.sources.support(lead.source, lead.subject + ' ' + lead.detail).catch(() => null);
+          if (excerpt) checkedSources.set(lead.source, excerpt);
+        }));
+      }
+      const excerpts = selectedLeads.flatMap(lead => {
+        const excerpt = checkedSources.get(lead.source);
+        return excerpt ? [{ url: lead.source, excerpt: excerpt.slice(0, 870) }] : [];
+      });
+      const allowSearch = !this.model.searchPaused() && (excerpts.length < (broad ? 5 : 3) || Boolean(widen?.needsReusableCover && selectedLeads.length < 5));
       const pitches = await this.model.discover({
         ...request, history: seen, previous: [...new Set([...seen.map(item => item.subject), ...previous])],
-      }, broad, widen, { leads: selectedLeads, limit: widen ? 4 : broad ? reviewBatchSize : 6 });
+      }, broad, widen, { leads: selectedLeads, limit: widen ? 4 : broad ? reviewBatchSize : 6, allowSearch, excerpts });
       report.developmentMs += Math.round(performance.now() - began);
       report.grounded += pitches.length;
       report.visualLeads += pitches.filter(idea => idea.visuals.leads.length > 0).length;
@@ -214,7 +234,7 @@ export class LiveEditorial implements EditorialProvider {
       const candidates: ReviewCandidate[] = await Promise.all(fresh.map(async (idea, index) => ({
         id: index + 1, idea,
         evidence: await Promise.all(idea.commission.sketch.hingeSources.map(async url => ({
-          url, excerpt: await this.sources.support(url, idea.subject + ' ' + idea.commission.sketch.revelation).catch(() => null),
+          url, excerpt: checkedSources.get(url) || await this.sources.support(url, idea.subject + ' ' + idea.commission.sketch.revelation).catch(() => null),
         }))),
       })));
       report.excerpts += candidates.reduce((count, item) => count + item.evidence.filter(source => source.excerpt).length, 0);
@@ -263,8 +283,21 @@ export class LiveEditorial implements EditorialProvider {
 
     try {
       const scoutingStarted = performance.now();
-      const intake = await Promise.allSettled(scoutingPlans({ ...request, history }, broad)
-        .map(plan => this.model.scout({ ...request, history }, plan, broad)));
+      const plans = scoutingPlans({ ...request, history }, broad);
+      const intake = await Promise.allSettled(plans.map(plan => this.model.scout({ ...request, history }, plan, broad)));
+      if (this.model.searchPaused()) {
+        const publicPages = [...new Set(plans.flatMap(plan => plan.sources.filter(source => source.access !== 'index-only' &&
+          source.retrieval === 'public-articles').slice(0, 3).map(source => source.url)))];
+        const material = (await Promise.all(publicPages.map(url => this.sources.channel(url).catch(() => [])))).flat().slice(0, 28);
+        if (material.length) {
+          const fallback = { pathways: ['story-first', 'creator-first'] as const, pillars: [], limit: 15, sources: [] };
+          intake.push(...await Promise.allSettled([this.model.scout({ ...request, history }, fallback, broad, material)]));
+        }
+        if (!intake.some(result => result.status === 'fulfilled' && result.value.leads.length)) {
+          const upstream = intake.find(result => result.status === 'rejected');
+          if (upstream?.status === 'rejected') throw upstream.reason;
+        }
+      }
       const leads = intake.flatMap(result => result.status === 'fulfilled' ? result.value.leads : []);
       scouted = screenLeads(leads, history);
       report.rawLeads = intake.reduce((total, result) => total + (result.status === 'fulfilled' ? result.value.raw : 0), 0);
@@ -323,7 +356,8 @@ export class LiveEditorial implements EditorialProvider {
       }
     };
     const tasks = [
-      { name: 'AI source search', run: this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url)) },
+      { name: 'AI source search', run: this.model.searchPaused() || (story.idea.visuals.check === 'ready' && !direction && !example)
+        ? Promise.resolve([] as string[]) : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url)) },
       ...subjects.map(subject => ({ name: 'Original archive catalogue', run: this.sources.searchArchive(subject, story.preset) })),
       ...subjects.slice(0, 3).map((subject, index) => ({ name: 'Openverse source index', run: this.sources.searchIndex(
         plans[index].query, subject.subject, undefined, noteHints,
@@ -374,30 +408,41 @@ export class LiveEditorial implements EditorialProvider {
     };
     const originals = new Map<string, { photo: PhotoCandidate; subject: Idea }>();
     const urls = [...pages];
+    const rememberOriginal = (original: PhotoCandidate, hints: IndexHint[] = []) => {
+      if (!original.imageUrl) return;
+      const { subject, relevance, matchNote } = identify(story.idea, original);
+      const context = relevance === 'uncertain' ? sceneContext(subject, original) : undefined;
+      const match = hints.find(hint => originalPageKey(hint.file) === originalPageKey(original.imageUrl!));
+      if (match) stages.visualIndexMatches = (stages.visualIndexMatches || 0) + 1;
+      const photo = { ...original, sourceSize: original.sourceSize || match?.dimensions,
+        relevance: context ? 'contextual' as const : relevance, verifiedContext: context,
+        matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
+        itemSubject: subjects.length > 1 && relevance === 'exact' ? subject.subject : undefined };
+      const key = originalPageKey(original.imageUrl);
+      const prior = originals.get(key)?.photo;
+      if (!prior || (prior.relevance !== 'exact' && relevance === 'exact') ||
+          (prior.rights.kind === 'lead' && photo.rights.kind !== 'lead' && relevance === prior.relevance)) {
+        originals.set(key, { photo, subject });
+      }
+    };
     for (let offset = 0; offset < urls.length; offset += 3) {
-      const opened = await Promise.allSettled(urls.slice(offset, offset + 3).map(page => this.sources.originals(page, story.idea.subject)));
+      const opened = await Promise.allSettled(urls.slice(offset, offset + 3).map(page =>
+        this.sources.originals(page, story.idea.subject, !direction && !example)));
       for (const [index, result] of opened.entries()) {
         if (result.status === 'rejected') { stages.pageFailures++; continue; }
         for (const original of result.value) {
-          if (!original.imageUrl) continue;
-          const { subject, relevance, matchNote } = identify(story.idea, original);
-          const context = relevance === 'uncertain' ? sceneContext(subject, original) : undefined;
           const hints = [...(indexHints.get(originalPageKey(urls[offset + index])) || []),
             ...(indexHints.get(originalPageKey(original.source)) || [])];
-          const match = hints.find(hint => originalPageKey(hint.file) === originalPageKey(original.imageUrl!));
-          if (match) stages.visualIndexMatches = (stages.visualIndexMatches || 0) + 1;
-          const photo = { ...original, sourceSize: original.sourceSize || match?.dimensions,
-            relevance: context ? 'contextual' as const : relevance, verifiedContext: context,
-            matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
-            itemSubject: subjects.length > 1 && relevance === 'exact' ? subject.subject : undefined };
-          const key = originalPageKey(original.imageUrl);
-          const prior = originals.get(key)?.photo;
-          if (!prior || (prior.relevance !== 'exact' && relevance === 'exact')
-              || (prior.rights.kind === 'lead' && photo.rights.kind !== 'lead' && relevance === prior.relevance)) {
-            originals.set(key, { photo, subject });
-          }
+          rememberOriginal(original, hints);
         }
       }
+    }
+    if (subjects.length === 1 && ![...originals.values()].some(({ photo }) =>
+      (photo.relevance === 'exact' || photo.verifiedContext) && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready' &&
+      (!photo.sourceSize || editorialResolution(photo.sourceSize.width, photo.sourceSize.height)))) {
+      const records = await this.sources.reusableCatalogue(primary, local).catch(() => { unavailable.push('Reusable visual catalogue'); return []; });
+      if (records.length) stages.catalogueMatches = records.length;
+      for (const record of records) rememberOriginal(record);
     }
     stages.records = originals.size;
     const verified = new Set(known?.map(originalPageKey) || []);

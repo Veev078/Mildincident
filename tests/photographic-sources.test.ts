@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { presets } from '../server/config.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { PublicHttp } from '../server/providers/http.ts';
-import { flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
+import { channelItems, flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../server/rights.ts';
 
 const [idea] = fixtureIdeas(presets[0], '', []);
@@ -11,6 +11,34 @@ const creator = 'Nina Ferreira';
 const source = 'https://studio.example.org/works/tela-da-noite';
 const deed = 'https://creativecommons.org/licenses/by/4.0/deed.pt-br';
 const script = (value: unknown) => '<script type="application/ld+json">' + JSON.stringify(value) + '</script>';
+
+test('a direct publication channel supplies item links without pulling navigation or syndication', () => {
+  const items = channelItems('<main><article><h2><a href="/ideas/the-old-weather-dial">The weather dial people built at home</a></h2>' +
+    '<p>A local repair shop swapped the original face.</p></article><h2><a href="/topics/design">This is a generic taxonomy</a></h2>' +
+    '<h2><a href="https://other.example.org/story">This is an outside publication</a></h2></main>', 'https://culture.example.org/');
+  assert.deepEqual(items, [{ url: 'https://culture.example.org/ideas/the-old-weather-dial', title: 'The weather dial people built at home',
+    excerpt: 'A local repair shop swapped the original face.' }]);
+});
+
+test('reusable catalogue fallback requires exact original identity, image dimensions and item rights', async t => {
+  const http = new PublicHttp([], 'test-contact');
+  const source = new OriginalSources(http);
+  const subject = { ...idea, kind: 'object' as const, subject: 'The Alder foot timer', aliases: [], date: '1994' };
+  const item = (title: string, name: string, width: number, grant: string) => ({ title: 'File:' + title + '.jpg', imageinfo: [{ width, height: 1000,
+    url: 'https://upload.wikimedia.org/wikipedia/commons/a/a0/' + title + '.jpg', extmetadata: {
+      ObjectName: { value: name }, DateTimeOriginal: { value: '1994' }, Artist: { value: 'Documented photographer' },
+      LicenseUrl: { value: grant }, ImageDescription: { value: 'The catalogue identifies the photographed object.' },
+    } }] });
+  t.mock.method(http, 'json', async (url: URL) => {
+    assert.match(url.searchParams.get('gsrsearch') || '', /"The Alder foot timer"/);
+    return { query: { pages: [item('Eligible', subject.subject, 1200, deed), item('Small', subject.subject, 240, deed),
+      item('Wrong', 'A similar foot timer', 1200, deed), item('No-rights', subject.subject, 1200, '')] } };
+  });
+  const records = await source.reusableCatalogue(subject, false);
+  assert.equal(records.length, 1);
+  assert.match(records[0].source, /File:Eligible/);
+  assert.equal(records[0].creator, 'Documented photographer');
+});
 
 test('original responsive image markup retrieves a bounded file and binds its own credit and terms', () => {
   const photos = parseOriginalPage(

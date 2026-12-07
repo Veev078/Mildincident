@@ -279,7 +279,7 @@ test('review uses a separate strict schema and independently obtained factual ev
     assert.equal(body.text.format.strict, true);
     assert.equal(body.tools, undefined);
     assert.equal(body.store, false);
-    assert.match(body.instructions, /editorial-review-v3/);
+    assert.match(body.instructions, /editorial-review-v4/);
     assert.match(body.instructions, /D13 original photo feasibility/);
     const reviewerInput = JSON.parse(body.input);
     assert.equal(reviewerInput.candidates[0].evidence[0].excerpt, observed);

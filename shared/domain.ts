@@ -265,5 +265,6 @@ export type ResearchFeedback = {
   shots?: string[];
   stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
     visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number;
-    contextual?: number; reuseBlocked?: number; rejected?: number; visualIndexMatches?: number; variantFetches?: number; elapsedMs?: number };
+    contextual?: number; reuseBlocked?: number; rejected?: number; visualIndexMatches?: number; variantFetches?: number;
+    catalogueMatches?: number; elapsedMs?: number };
 };

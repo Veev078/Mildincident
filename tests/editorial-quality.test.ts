@@ -184,6 +184,7 @@ test('review filters a repeated archive cluster before cover requests and widens
         : assessment(item.id, item.evidence[0].url, { classification: { pillar, era, grain } });
     }));
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   t.mock.method(live.sources, 'originals', async (url: string) => {
     checked.push(url);
     return [{ ...fixturePhoto(url.endsWith('first') ? first : fresh, 0), source: url, imageUrl: url + '.jpg' }];
@@ -227,6 +228,7 @@ test('original extraction, bad downloads, bounded sparse verification and rights
   const correct = await sharp({ create: { width: 800, height: 900, channels: 3, background: '#b89a66' } }).jpeg().toBuffer();
   t.mock.method(live.model, 'leads', async () => []);
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   t.mock.method(live.sources, 'searchIndex', async () => [source + '/unavailable']);
   t.mock.method(live.sources, 'originals', async (url: string) => {
     if (url.endsWith('unavailable')) throw new Error('source unavailable');
@@ -261,6 +263,7 @@ test('photo research tries a source-declared full frame and never downloads an i
   const original = await sharp({ create: { width: 800, height: 1200, channels: 3, background: '#7d6050' } }).jpeg().toBuffer();
   t.mock.method(live.model, 'leads', async () => []);
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   t.mock.method(live.sources, 'searchIndex', async (_query: string, _subject: string, _creator: string | undefined,
     hints: (entries: import('../server/providers/sources.ts').IndexHint[]) => void) => {
     hints([{ landing: source + '?utm_medium=feed', file: indexed, dimensions: { width: 3137, height: 4200 } },

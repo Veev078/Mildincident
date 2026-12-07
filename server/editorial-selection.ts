@@ -4,7 +4,7 @@ import { editorialEras, editorialGrains, editorialPillars, httpsUrl, text, type 
 import { presets } from './config.ts';
 import { normalized } from './providers/sources.ts';
 
-export const reviewVersion = 'editorial-review-v3';
+export const reviewVersion = 'editorial-review-v4';
 export const shortlistSize = 5;
 export const reviewBatchSize = 8;
 const minimumScore = 15;
@@ -214,8 +214,8 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
     return { entry, identity, sketch: idea.commission.sketch, format: idea.commission.format, project: projectLed(idea), rank };
   }).sort((a, b) => b.rank - a.rank);
   type Candidate = typeof pool[number];
-  const historicalCap = Math.max(1, Math.floor(shortlistSize * policy.maximumHistoricalShare));
-  const timelyCap = Math.max(1, Math.floor(shortlistSize * policy.maximumTimelyShare));
+  const historicalTarget = Math.max(2, Math.ceil(shortlistSize * policy.maximumHistoricalShare));
+  const timelyTarget = Math.max(1, Math.floor(shortlistSize * policy.maximumTimelyShare));
   const repeats = (candidate: Candidate, selected: Candidate[]) => selected.some(prior => repeatedStory(candidate.entry.idea, prior.identity));
   if (!broad) {
     const selected: Candidate[] = [];
@@ -229,24 +229,29 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
   function fits(candidate: Candidate, selected: Candidate[]) {
     const { identity, sketch, format, project } = candidate;
     const samePillar = selected.filter(item => item.sketch.pillar === sketch.pillar).length;
+    const sameSource = selected.filter(item => item.identity.source === identity.source);
+    const sourcePage = candidate.entry.idea.commission.sketch.hingeSources[0];
     return !repeats(candidate, selected) &&
-      (!identity.source || !selected.some(item => item.identity.source === identity.source)) &&
+      (!identity.source || (sameSource.length < 2 && sameSource.every(item => item.sketch.pillar !== sketch.pillar &&
+        item.entry.idea.commission.sketch.hingeSources[0] !== sourcePage))) &&
       (!project || !selected.some(item => item.project)) &&
       samePillar < (sketch.pillar === 'photography' ? 1 : 2) &&
-      selected.filter(item => item.format === format).length < 3 &&
-      (eraScoped || sketch.era !== 'historical' || selected.filter(item => item.sketch.era === 'historical').length < historicalCap) &&
-      (!sketch.timely || selected.filter(item => item.sketch.timely).length < timelyCap);
+      selected.filter(item => item.format === format).length < 3;
   }
 
   // Keep alternatives at each shortlist size. This preserves diversity when a high
   // individual score consumes a shared source or photography slot, with a fixed search bound.
   type Batch = { entries: Candidate[]; beats: number; quality: number };
-  const order = (a: Batch, b: Batch) => b.beats - a.beats || b.entries.length - a.entries.length || b.quality - a.quality;
+  const order = (a: Batch, b: Batch) => Math.min(4, b.entries.length) - Math.min(4, a.entries.length) ||
+    b.beats - a.beats || b.entries.length - a.entries.length || b.quality - a.quality;
   const batch = (entries: Candidate[]): Batch => ({
     entries, beats: Math.min(3, new Set(entries.map(item => item.sketch.pillar)).size),
     quality: Math.min(2, new Set(entries.map(item => item.sketch.era)).size) * 3 +
       new Set(entries.map(item => item.sketch.grain)).size + entries.reduce((sum, item) => sum + item.rank, 0) +
-      Number(entries.some(item => excellent(item.entry))) * 4,
+      new Set(entries.map(item => item.identity.source)).size * 4 +
+      Number(entries.some(item => excellent(item.entry))) * 4 -
+      (eraScoped ? 0 : Math.max(0, entries.filter(item => item.sketch.era === 'historical').length - historicalTarget) * 5) -
+      Math.max(0, entries.filter(item => item.sketch.timely).length - timelyTarget) * 3,
   });
   const buckets: Batch[][] = Array.from({ length: shortlistSize + 1 }, () => []);
   buckets[0].push(batch([]));
