@@ -14,8 +14,9 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   const file = body instanceof Blob;
   const headers: Record<string, string> = { 'X-MI-Action': '1' };
   if (body !== undefined && !form) headers['Content-Type'] = file ? body.type : 'application/json';
+  if (body instanceof File && body.type === 'application/pdf') headers['X-MI-Report-Name'] = encodeURIComponent(body.name.slice(0, 140));
   const response = await fetch('/api' + path, {
-    method, headers, body: form ? body : body === undefined ? undefined : JSON.stringify(body),
+    method, headers, body: form || file ? body : body === undefined ? undefined : JSON.stringify(body),
     credentials: 'same-origin', signal,
   });
   if (!response.ok) {

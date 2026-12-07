@@ -4,14 +4,31 @@ import { editorialEras, editorialGrains, editorialPillars, httpsUrl, text, type 
 import { presets } from './config.ts';
 import { normalized } from './providers/sources.ts';
 
-export const reviewVersion = 'editorial-review-v2.2';
+export const reviewVersion = 'editorial-review-v3';
 export const shortlistSize = 5;
+export const reviewBatchSize = 8;
 const minimumScore = 15;
 const excellentScore = 24;
 const level = z.number().int().min(0).max(3);
 
+export const scoutingPathways = ['story-first', 'image-first', 'creator-first', 'collection-first'] as const;
+const mechanism = z.enum([
+  'familiar-backstory', 'visual-find', 'shared-nostalgia', 'disappearing-practice', 'rescue',
+  'emergence', 'crossover', 'creative-decision', 'everyday-behavior', 'creator-archive', 'curated-finds', 'documented-future',
+]);
+export const scoutLeadSchema = z.object({
+  subject: text(150), family: text(110), detail: text(250), source: httpsUrl,
+  visualSource: httpsUrl.nullable(), visual: text(180).nullable(),
+  pillar: z.enum(editorialPillars), era: z.enum(editorialEras), mechanism, pathway: z.enum(scoutingPathways),
+});
+export type ScoutLead = z.infer<typeof scoutLeadSchema>;
+export type ScoutPlan = {
+  pathways: ReadonlyArray<typeof scoutingPathways[number]>; pillars: string[]; limit: number;
+  sources: ReturnType<typeof import('./discovery-sources.ts').discoverySources>;
+};
+
 export const assessmentSchema = z.object({
-  id: z.number().int().min(1).max(7),
+  id: z.number().int().min(1).max(reviewBatchSize),
   decision: z.enum(['PASS', 'HOLD', 'REJECT']),
   scores: z.object({
     culturalRelevance: level, novelty: level, visualStrength: level, accessibility: level,
@@ -22,8 +39,8 @@ export const assessmentSchema = z.object({
     pillar: z.enum(editorialPillars), era: z.enum(editorialEras), grain: z.enum(editorialGrains),
   }).nullable(),
   verifiedSource: httpsUrl.nullable(),
-  reason: text(280),
-  rescue: text(240).nullable(),
+  reason: text(420),
+  rescue: text(320).nullable(),
 });
 export type Assessment = z.infer<typeof assessmentSchema>;
 export type IndependentAssessment = Assessment & { verifiedBySearch?: boolean };
@@ -50,6 +67,46 @@ function closeWording(a: string, b: string) {
   if (Math.min(left.size, right.size) < 3) return false;
   const common = [...left].filter(word => right.has(word)).length;
   return common >= 3 && common / Math.max(left.size, right.size) >= 0.75;
+}
+
+function sameLead(lead: ScoutLead, previous: DiscoveryHistory) {
+  return Boolean(previous.family && closeWording(lead.family, previous.family)) ||
+    [previous.subject, previous.title || '', ...(previous.aliases || [])].some(name => closeWording(lead.subject, name));
+}
+
+export function screenLeads(leads: ScoutLead[], history: DiscoveryHistory[]) {
+  const selected: ScoutLead[] = [];
+  const urls = new Set<string>();
+  // A scout entry is a lead, not a grounded idea. Only inspect its language and cited route here.
+  const ranked = [...leads].sort((a, b) => Number(Boolean(b.visualSource && b.visual)) - Number(Boolean(a.visualSource && a.visual)));
+  for (const lead of ranked) {
+    const url = new URL(lead.source);
+    const page = url.host + url.pathname.replace(/\/$/, '') + url.search;
+    if (url.pathname === '/' || urls.has(page) || weakHeadline(lead.subject) || metaPitch(lead.detail) ||
+        history.some(previous => sameLead(lead, previous)) || selected.some(previous => sameLead(lead, previous))) continue;
+    selected.push(lead);
+    urls.add(page);
+  }
+  return selected;
+}
+
+export function developmentLeads(leads: ScoutLead[], maximum: number, broad: boolean, widen?: Widening) {
+  const counts = new Map<string, number>();
+  const keys = (lead: ScoutLead) => [sourceHost(lead.source), lead.pathway, lead.mechanism, lead.era, lead.pillar];
+  const weights = broad ? [5, 2, 2, 2, 3] : [4, 2, 2, 0, 0];
+  const rank = (lead: ScoutLead) => Number(Boolean(lead.visualSource && lead.visual)) * 2 +
+    Number(Boolean(widen?.needsReusableCover) && ['image-first', 'collection-first'].includes(lead.pathway)) * 2 +
+    Number(widen?.pillars.includes(lead.pillar) || false) * 3 + Number(widen?.eras.includes(lead.era) || false) * 2 -
+    keys(lead).reduce((score, key, index) => score + (counts.get(key) || 0) * weights[index], 0);
+  const remaining = [...leads];
+  const chosen: ScoutLead[] = [];
+  while (remaining.length && chosen.length < maximum) {
+    const index = remaining.reduce((best, lead, current) => rank(lead) > rank(remaining[best]) ? current : best, 0);
+    const [lead] = remaining.splice(index, 1);
+    chosen.push(lead);
+    for (const key of keys(lead)) counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return chosen;
 }
 
 export function repeatedStory(idea: PitchedIdea, previous: DiscoveryHistory) {
@@ -89,7 +146,7 @@ const broadTopicSignals = [
   /\b(?:design|craft\w*|diseno|arquitetur\w*|architecture|arte|arts?)\b/,
 ];
 export function isBroadBrief({ preset, direction, format }: DiscoveryRequest) {
-  if (preset.era || direction.trim() || format) return false;
+  if (direction.trim() || format) return false;
   const current = presets.find(item => item.id === preset.id);
   if (current && current.niche === preset.niche && JSON.stringify(current.topics) === JSON.stringify(preset.topics)) return true;
   if (current && current.niche !== preset.niche) return false;
@@ -101,7 +158,7 @@ export function isBroadBrief({ preset, direction, format }: DiscoveryRequest) {
 function metaPitch(pitch: string) {
   const copy = normalized(pitch);
   return /^(?:a |an |this is a |this |one )?(?:portrait led |short |long |in depth )?(?:story about|feature on|piece on|look at|deep dive into|survey of|exploration of)\b/.test(copy) ||
-    /\b(?:the (?:hook|angle|human stake|strongest angle|unexpected detail) is|the source text says|this (?:story|feature) (?:is about|starts from|explores)|a pauta e sobre|o gancho e|o recorte e|esta materia aborda|un reportaje sobre|un articulo sobre|un reportage sur)\b/.test(copy);
+    /\b(?:the (?:hook|angle|human stake|strongest angle|unexpected detail) is|the source text says|(?:the|this) (?:story|feature) (?:is about|starts from|explores|follows)|a pauta e sobre|o gancho (?:nao )?e|o recorte e|a materia pode|esta materia aborda|un reportaje sobre|un articulo sobre|un reportage sur)\b/.test(copy);
 }
 
 function weakHeadline(title: string) {
@@ -125,8 +182,8 @@ export function reviewResult(candidate: ReviewCandidate, assessment: Independent
   if (!source) return { decision: 'HOLD' as const, score };
   const supported = candidate.evidence.some(item => item.excerpt && item.url === source) ||
     Boolean(assessment.verifiedBySearch && candidate.idea.sources.some(entry => entry.url === source));
-  if (!supported || photoFeasibility === 0) return { decision: 'HOLD' as const, score };
-  const standout = score >= excellentScore && [novelty, specificity, taste, shareability].every(value => value === 3) && photoFeasibility >= 2;
+  if (!supported || (photoFeasibility === 0 && (novelty !== 3 || taste !== 3))) return { decision: 'HOLD' as const, score };
+  const standout = score >= excellentScore && [novelty, specificity, taste, shareability].every(value => value === 3);
   return { decision: 'PASS' as const, score, source, standout };
 }
 
@@ -147,7 +204,7 @@ export function batchDiversity(selected: ReviewedIdea[]) {
   };
 }
 
-export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[], broad: boolean) {
+export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[], broad: boolean, eraScoped = false) {
   const recent = new Set(history.slice(0, 8).flatMap(item => item.source || []));
   const pool = reviewed.map(entry => {
     const { idea, score } = entry;
@@ -177,47 +234,42 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
       (!project || !selected.some(item => item.project)) &&
       samePillar < (sketch.pillar === 'photography' ? 1 : 2) &&
       selected.filter(item => item.format === format).length < 3 &&
-      (sketch.era !== 'historical' || selected.filter(item => item.sketch.era === 'historical').length < historicalCap) &&
+      (eraScoped || sketch.era !== 'historical' || selected.filter(item => item.sketch.era === 'historical').length < historicalCap) &&
       (!sketch.timely || selected.filter(item => item.sketch.timely).length < timelyCap);
   }
 
-  // At most eight reviewed pitches come from the two commissioning passes.
-  // Compare valid shortlists so one strong pitch cannot block a better mix.
-  let best: Candidate[] = [];
-  let bestBeatCount = -1;
-  let bestQuality = -Infinity;
-  function compare(index: number, selected: Candidate[]) {
-    const beats = Math.min(3, new Set(selected.map(item => item.sketch.pillar)).size);
-    const eras = new Set(selected.map(item => item.sketch.era)).size;
-    const grains = new Set(selected.map(item => item.sketch.grain)).size;
-    const quality = Math.min(eras, 2) * 3 + grains +
-      selected.reduce((sum, item) => sum + item.rank, 0) + (selected.some(item => excellent(item.entry)) ? 4 : 0);
-    const sameBreadth = beats === bestBeatCount && selected.length === best.length;
-    const moreBreadth = beats > bestBeatCount || (beats === bestBeatCount && selected.length > best.length);
-    if (moreBreadth || (sameBreadth && quality > bestQuality)) {
-      best = selected;
-      bestBeatCount = beats;
-      bestQuality = quality;
-    }
-    if (selected.length === shortlistSize) return;
-    for (let next = index; next < pool.length; next++) {
-      if (fits(pool[next], selected)) compare(next + 1, [...selected, pool[next]]);
+  // Keep alternatives at each shortlist size. This preserves diversity when a high
+  // individual score consumes a shared source or photography slot, with a fixed search bound.
+  type Batch = { entries: Candidate[]; beats: number; quality: number };
+  const order = (a: Batch, b: Batch) => b.beats - a.beats || b.entries.length - a.entries.length || b.quality - a.quality;
+  const batch = (entries: Candidate[]): Batch => ({
+    entries, beats: Math.min(3, new Set(entries.map(item => item.sketch.pillar)).size),
+    quality: Math.min(2, new Set(entries.map(item => item.sketch.era)).size) * 3 +
+      new Set(entries.map(item => item.sketch.grain)).size + entries.reduce((sum, item) => sum + item.rank, 0) +
+      Number(entries.some(item => excellent(item.entry))) * 4,
+  });
+  const buckets: Batch[][] = Array.from({ length: shortlistSize + 1 }, () => []);
+  buckets[0].push(batch([]));
+  for (const candidate of pool) {
+    for (let size = shortlistSize; size > 0; size--) {
+      const extended = buckets[size - 1].filter(prior => fits(candidate, prior.entries))
+        .map(prior => batch([...prior.entries, candidate]));
+      buckets[size] = [...buckets[size], ...extended].sort(order).slice(0, 24);
     }
   }
-  compare(0, []);
-  return best.map(candidate => candidate.entry);
+  return buckets.flat().sort(order)[0].entries.map(candidate => candidate.entry);
 }
 
-export function wideningFor(selected: ReviewedIdea[], broad: boolean): Widening | null {
+export function wideningFor(selected: ReviewedIdea[], broad: boolean, eraScoped = false): Widening | null {
   const pillars = new Set(selected.map(({ idea }) => idea.commission.sketch.pillar));
   const eras = new Set(selected.map(({ idea }) => idea.commission.sketch.era));
   const hasReusableCover = selected.some(({ idea }) => idea.visuals.check === 'ready');
-  const sufficient = selected.length >= 3 && (broad ? hasReusableCover : selected.some(hasPhoto)) &&
-    (!broad || (pillars.size >= 3 && eras.size >= 2 && selected.some(excellent)));
+  const sufficient = selected.length >= (broad ? 4 : 3) && (broad ? hasReusableCover : selected.some(hasPhoto)) &&
+    (!broad || (pillars.size >= 3 && (eraScoped || eras.size >= 2) && selected.some(excellent)));
   if (sufficient) return null;
   return {
     pillars: broad ? editorialPillars.filter(pillar => !pillars.has(pillar)) : [],
-    eras: broad ? editorialEras.filter(era => !eras.has(era)) : [],
+    eras: broad && !eraScoped ? editorialEras.filter(era => !eras.has(era)) : [],
     avoidSources: [...new Set(selected.flatMap(({ idea }) => historyForIdea(idea).source || []))],
     alreadyHasProject: broad && selected.some(({ idea }) => projectLed(idea)),
     needsReusableCover: !hasReusableCover,

@@ -5,7 +5,7 @@ import { emptyCreative, type Story } from '../shared/domain.ts';
 import { FixtureEditorial, fixturePhoto } from '../server/providers/fixtures.ts';
 import { OpenAIEditorial, jsonCandidates, strictResponseSchema } from '../server/providers/openai.ts';
 import { assessment, pitched, proposed } from './editorial-fixtures.ts';
-import { reviewResult } from '../server/editorial-selection.ts';
+import { reviewResult, type ScoutLead } from '../server/editorial-selection.ts';
 import { z } from 'zod';
 
 test('grounded discovery retains only returned research URLs and original photo leads; vision receives inspected bytes', async t => {
@@ -153,6 +153,80 @@ test('discovery accepts final JSON after progress messages and retains valid gro
   assert.deepEqual(results[0].sources.map(source => source.url), [record]);
 });
 
+test('scouting requires a cited original and promotion can retain the validated visual from the scout phase', async t => {
+  const request = { preset: presets[0], direction: '', previous: [] };
+  const [fixture] = await new FixtureEditorial().discover(request);
+  const source = 'https://archive.example.org/object/three';
+  const visualSource = 'https://photographer.example.org/original/three';
+  const lead: ScoutLead = {
+    subject: fixture.subject, family: 'documented everyday object', detail: 'The object uses an unexpected fold.', source,
+    visualSource, visual: 'A detail from the original photographs.', pillar: 'design', era: 'contemporary',
+    mechanism: 'creative-decision', pathway: 'image-first',
+  };
+  const commissioned = pitched({ ...fixture, sources: [{ title: 'Original object', url: source, evidence: lead.detail }],
+    visuals: { ...fixture.visuals, leads: [] } }, source);
+  t.mock.method(globalThis, 'fetch', async (_url: string, opts: RequestInit) => {
+    const body = JSON.parse(String(opts.body));
+    if (body.text.format.name === 'editorial_scout') {
+      assert.equal(body.tool_choice.type, 'web_search');
+      return Response.json({ status: 'completed', output: [
+        { type: 'web_search_call', action: { sources: [{ url: source }, { url: visualSource }] } },
+        { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ leads: [lead,
+          { ...lead, source: 'https://uncited.example.org/item' }, { ...lead, visualSource: 'https://uncited.example.org/image' },
+          { ...lead, pathway: 'story-first' },
+        ] }) }] },
+      ] });
+    }
+    assert.equal(body.text.format.name, 'discover');
+    assert.equal(body.tool_choice, 'auto');
+    return Response.json({ status: 'completed', output: [{ type: 'message',
+      content: [{ type: 'output_text', text: JSON.stringify({ ideas: [proposed(commissioned)] }) }] }] });
+  });
+  const model = new OpenAIEditorial('fixture-key', 'model', 'vision');
+  const result = await model.scout(request, { pathways: ['image-first'], pillars: ['design'], limit: 10, sources: [] }, true);
+  assert.equal(result.raw, 4);
+  assert.deepEqual(result.leads, [lead]);
+  const [idea] = await model.discover(request, true, undefined, { leads: result.leads, limit: 8 });
+  assert.deepEqual(idea.commission.sketch.hingeSources, [source]);
+  assert.deepEqual(idea.visuals.leads.map(item => item.url), [visualSource]);
+});
+
+test('a reusable-cover widening pass admits one independently sourced visual alongside untried seeds', async t => {
+  const request = { preset: presets[0], direction: '', previous: [] };
+  const [fixture] = await new FixtureEditorial().discover(request);
+  function proposal(subject: string, suffix: string, visual = true) {
+    const url = 'https://studio.example.org/item/' + suffix;
+    const frame = 'https://studio.example.org/photo/' + suffix;
+    return pitched({ ...fixture, subject, title: subject,
+      sources: [{ title: subject, url, evidence: 'The original record describes this exact object.' }],
+      visuals: { ...fixture.visuals, leads: visual ? [{ url: frame, note: 'The creator’s photograph.' }] : [] },
+    }, url);
+  }
+  const seed = proposal('A folding music stand', 'stand');
+  const ungrounded = proposal('A carved letter punch', 'punch');
+  const first = proposal('An illuminated train ticket', 'ticket');
+  const extra = proposal('A ceramic pencil handle', 'pencil');
+  const lead: ScoutLead = {
+    subject: seed.subject, family: 'music stand', detail: 'The hinges belong to the original design.', source: seed.sources[0].url,
+    visualSource: null, visual: null, pillar: 'design', era: 'historical', mechanism: 'creative-decision', pathway: 'story-first',
+  };
+  t.mock.method(globalThis, 'fetch', async (_url: string, opts: RequestInit) => {
+    const body = JSON.parse(String(opts.body));
+    assert.equal(body.tool_choice.type, 'web_search');
+    const urls = [ungrounded.visuals.leads[0].url, first.sources[0].url, first.visuals.leads[0].url,
+      extra.sources[0].url, extra.visuals.leads[0].url];
+    return Response.json({ status: 'completed', output: [
+      { type: 'web_search_call', action: { sources: urls.map(url => ({ url })) } },
+      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ ideas: [seed, ungrounded, first, extra].map(proposed) }) }] },
+    ] });
+  });
+  const model = new OpenAIEditorial('fixture-key', 'model', 'vision');
+  const ideas = await model.discover(request, true, { pillars: [], eras: [], avoidSources: [], alreadyHasProject: false, needsReusableCover: true },
+    { leads: [lead], limit: 4 });
+  assert.deepEqual(ideas.map(idea => idea.subject), [seed.subject, first.subject]);
+  assert.deepEqual(ideas[1].visuals.leads, first.visuals.leads);
+});
+
 test('JSON extraction handles fenced research, trailing citations and quoted braces without repairing truncation', () => {
   const object = { ideas: [{ title: 'A "quoted" {detail}', note: 'one \\ two' }] };
   const raw = JSON.stringify(object);
@@ -205,7 +279,7 @@ test('review uses a separate strict schema and independently obtained factual ev
     assert.equal(body.text.format.strict, true);
     assert.equal(body.tools, undefined);
     assert.equal(body.store, false);
-    assert.match(body.instructions, /editorial-review-v2/);
+    assert.match(body.instructions, /editorial-review-v3/);
     assert.match(body.instructions, /D13 original photo feasibility/);
     const reviewerInput = JSON.parse(body.input);
     assert.equal(reviewerInput.candidates[0].evidence[0].excerpt, observed);
@@ -271,6 +345,32 @@ test('new caption drafts use only pipeline credits and keep author-edited copy i
   assert.equal(await live.caption(story, preset, { mode: 'draft' }), 'O tecido passou por duas mãos.');
   assert.equal(await live.caption(story, preset, { mode: 'rewrite', current: body }), body);
   assert.equal(calls, 3);
+});
+
+test('photo-aware drafts retry a date borrowed from a separate object', async t => {
+  const preset = presets[0];
+  const [fixture] = await new FixtureEditorial().discover({ preset, direction: '', previous: [] });
+  const idea = { ...fixture, kind: 'object' as const, date: '1870–1880', sources: [
+    { title: 'Related lamp', url: 'https://museum.example.org/item/related', evidence: 'A separate lamp of the same kind, 1870–1880.' },
+  ] };
+  const photo = { ...fixturePhoto(idea, 0), title: 'Pendant lamp', creator: 'Studio Workshop', id: 'exact-photo',
+    source: 'https://museum.example.org/item/pictured', date: '1890', relevance: 'exact' as const,
+    hasImage: true, hasPreview: true, width: 1000, height: 1000,
+    eligibility: { status: 'ready' as const, label: 'Ready', reason: '', credit: '', edits: true },
+  };
+  const story: Story = { id: 'fixture', brandId: 'fixture', presetId: preset.id, preset, direction: '', status: 'approved', idea,
+    caption: '', media: { frame: 'portrait', slides: [] }, creative: emptyCreative(), revision: 1, createdAt: '', updatedAt: '' };
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, opts: RequestInit) => {
+    const method = JSON.parse(String(opts.body));
+    assert.equal(JSON.parse(method.input).selectedPhotos[0].source, photo.source);
+    assert.equal(JSON.parse(method.input).selectedPhotos[0].creator, photo.creator);
+    const caption = ++calls === 1 ? 'This pendant lamp was made in 1870.' : 'Studio Workshop made this pendant lamp in 1890.';
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ caption }) }] }] });
+  });
+  const live = new OpenAIEditorial('test-key', 'model', 'vision');
+  assert.equal(await live.caption(story, preset, { mode: 'draft', photos: [photo] }), 'Studio Workshop made this pendant lamp in 1890.');
+  assert.equal(calls, 2);
 });
 
 

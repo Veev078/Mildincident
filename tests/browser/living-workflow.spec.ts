@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { reportPdf, excerpt } from '../muse-fixture.ts';
 
 test('production queue returns a story, preserves an unsaved caption, and restores Archive Trash', async ({ page }) => {
   await page.goto('/discover');
@@ -50,6 +51,34 @@ test('production queue returns a story, preserves an unsaved caption, and restor
   await expect(page.getByRole('heading', { name: 'Trash is empty' })).toBeVisible();
   await page.getByRole('button', { name: 'Stories', exact: true }).click();
   await expect(archived).toBeVisible();
+});
+
+test('a private research PDF becomes reviewable guidance for multiple presets', async ({ page }) => {
+  await page.goto('/discover');
+  await page.getByLabel('Studio password').fill('fixture-browser-password');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Creative reference', { exact: true }).click();
+  await page.getByText('Creative profile', { exact: true }).click();
+  await page.getByLabel('Guidance scope').selectOption('universal');
+  const file = { name: 'Frame study.pdf', mimeType: 'application/pdf', buffer: reportPdf(excerpt) };
+  await page.getByLabel('Distill a research PDF').setInputFiles(file);
+  await expect(page.getByRole('status')).toContainText('Review the PDF findings');
+  await page.getByText('Research summaries', { exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Frame study.pdf 1 page' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Story taste' })).toHaveValue(new RegExp('first frame isolates'));
+  await page.getByLabel('Apply this profile').check();
+  await page.getByRole('button', { name: 'Save profile' }).click();
+  await expect(page.getByRole('status')).toContainText('Creative profile applied');
+  const result = await page.request.get('/api/brands/mildincident/taste?scope=universal&presetId=art-design');
+  expect((await result.json()).profile.reports.at(-1)).toMatchObject({ name: 'Frame study.pdf', pages: 1 });
+  const capture = process.env.MI_CAPTURE_DIR;
+  if (capture) {
+    await mkdir(capture, { recursive: true });
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: join(capture, 'master-research-profile.jpg'), quality: 87, fullPage: true });
+  }
+  await page.getByLabel('Distill a research PDF').setInputFiles(file);
+  await expect(page.getByRole('alert')).toContainText('This report is already');
 });
 
 test('settled creative profile can be edited, paused and restored', async ({ page }) => {

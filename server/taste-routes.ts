@@ -1,15 +1,27 @@
-import type { Express, Request } from 'express';
+import express, { type Express, type Request, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { identifier } from '../shared/domain.ts';
-import { tasteDirections, tasteScope, type TasteRevision } from '../shared/taste.ts';
+import { reportSummary, tasteDirections, tasteScope, type TasteRevision } from '../shared/taste.ts';
+import { AppError } from './errors.ts';
+import { imageWork } from './images.ts';
+import { museBytes, readMusePdf } from './muse-pdf.ts';
 import type { Store } from './db.ts';
 import type { OpenAIEditorial } from './providers/openai.ts';
 import type { StudioProduction } from './production.ts';
 
 const selector = z.object({ scope: tasteScope, presetId: identifier });
+let uploadingPdf = false;
+const admitPdf: RequestHandler = (req, res, next) => {
+  if (!req.is('application/pdf')) return next();
+  if (uploadingPdf) return next(new AppError(409, 'research_busy', 'Another research report is being read. Try again shortly.'));
+  uploadingPdf = true;
+  res.once('close', () => { uploadingPdf = false; });
+  next();
+};
 const saveProfile = z.object({
   revision: z.number().int().nonnegative(), active: z.boolean(), directions: tasteDirections,
   references: z.array(z.string().max(90)).max(250).default([]),
+  reports: z.array(reportSummary).max(12).optional(),
 }).strict();
 
 export function registerTaste(app: Express, route: string, brandOf: (req: Request) => string, store: Store,
@@ -27,7 +39,7 @@ export function registerTaste(app: Express, route: string, brandOf: (req: Reques
     res.json({ profile: store.taste.profile(brand, key), history: store.taste.history(brand, key),
       signals: store.taste.signals(brand, lens, references) });
   });
-  app.post(path + '/draft', async (req, res) => {
+  app.post(path + '/draft', admitPdf, express.raw({ type: 'application/pdf', limit: museBytes }), async (req, res) => {
     const { brand, scope, key, lens } = selection(req);
     await production.once(brand + '/taste', async () => {
       const current = store.taste.profile(brand, key);
@@ -43,14 +55,36 @@ export function registerTaste(app: Express, route: string, brandOf: (req: Reques
         retiredReferences: current.references.length - retained.length,
         activeReferenceThemes: signals.mechanisms, observations: signals.craft, preferredFormats: signals.prefer,
         avoidedFormats: signals.avoid, notes: store.taste.notes(brand, lens),
+        recentReportFindings: current.reports?.slice(-3).map(({ observations, experiment, limitations }) => ({ observations, experiment, limitations })),
         references: newEntries.map(({ observation, hypothesis, experiment, confidence }) => ({ observation, hypothesis, experiment, confidence })),
       };
+      if (req.is('application/pdf')) {
+        const file = req.body;
+        req.body = undefined;
+        const { fingerprint, pages, material } = await imageWork.run('pdf', () => readMusePdf(file));
+        if (current.reports?.some(report => report.fingerprint === fingerprint)) {
+          throw new AppError(409, 'research_duplicate', 'This report is already in the current profile revision.');
+        }
+        const label = req.get('x-mi-report-name');
+        let name = 'Research report';
+        if (label) {
+          try { name = decodeURIComponent(label).replace(/[\u0000-\u001f\u007f/\\]/g, '').trim().slice(0, 140) || name; } catch {}
+        }
+        const { directions, ...findings } = store.fixture ? {
+          observations: material[0].text.slice(0, 300), experiment: 'Test one documented editorial choice across two stories.',
+          limitations: 'The supplied report is qualitative evidence.',
+          directions: { ...current.directions, commissioning: [current.directions.commissioning, material[0].text.slice(0, 180)].filter(Boolean).join(' ').slice(0, 420) },
+        } : await model.synthesizeReport({ ...input, material });
+        const reports = [...(current.reports || []), { fingerprint, name, pages, ...findings }].slice(-12);
+        res.json({ revision: current.revision, directions, references, reports, active: current.active } satisfies Omit<TasteRevision, 'savedAt'>);
+        return;
+      }
       const directions = store.fixture ? {
         commissioning: [...new Set([...Object.values(current.directions).filter(Boolean),
           ...newEntries.map(entry => entry.hypothesis), ...signals.mechanisms])].join(' ').slice(0, 420),
         writing: 'Make the opening concrete.', photography: 'Show the evidence in the frame.', music: 'Match the mood of the sequence.',
       } : await model.synthesizeTaste(input);
-      res.json({ revision: current.revision, directions, references, active: current.active } satisfies Omit<TasteRevision, 'savedAt'>);
+      res.json({ revision: current.revision, directions, references, reports: current.reports, active: current.active } satisfies Omit<TasteRevision, 'savedAt'>);
     });
   });
   app.put(path, (req, res) => {

@@ -1,0 +1,172 @@
+[
+  {
+    "id": "game-history-foundation", "name": "Video Game History Foundation Library", "host": "gamehistory.org", "url": "https://library.gamehistory.org/",
+    "pathway": "specialist-archive", "territories": ["digital-life", "technology", "design"], "eras": ["historical"], "languages": ["en"], "regions": [],
+    "retrieval": "public-catalogue", "access": "mixed", "visuals": "Digitized press kits, development records and credited period scans", "reuse": "original-holder"
+  },
+  {
+    "id": "mobile-phone-museum", "name": "Mobile Phone Museum", "host": "mobilephonemuseum.com", "url": "https://www.mobilephonemuseum.com/catalogue",
+    "pathway": "collection-first", "territories": ["technology", "digital-life", "design", "everyday-life"], "eras": ["historical"], "languages": ["en"], "regions": [],
+    "retrieval": "public-catalogue", "access": "readable", "visuals": "Device photographs, model identifiers and themed collections", "reuse": "permission-needed"
+  },
+  {
+    "id": "web-design-museum", "name": "Web Design Museum", "host": "webdesignmuseum.org", "url": "https://www.webdesignmuseum.org/",
+    "pathway": "specialist-archive", "territories": ["digital-life", "design", "technology"], "eras": ["historical"], "languages": ["en"], "regions": [],
+    "retrieval": "public-catalogue", "access": "readable", "visuals": "Dated interfaces and annotated screenshots with archive trails", "reuse": "original-holder"
+  },
+  {
+    "id": "flashbak", "name": "Flashbak", "host": "flashbak.com", "url": "https://flashbak.com/",
+    "pathway": "image-first", "territories": ["photography", "everyday-life", "film", "fashion"], "eras": ["historical"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Period photographs and ephemera that can lead to creators and collections", "reuse": "original-holder"
+  },
+  {
+    "id": "internet-archive", "name": "Internet Archive", "host": "archive.org", "url": "https://archive.org/",
+    "pathway": "specialist-archive", "territories": ["digital-life", "film", "music", "everyday-life"], "eras": ["historical"], "languages": ["en", "pt-BR", "es", "fr"], "regions": [],
+    "retrieval": "public-catalogue", "access": "mixed", "accessGuide": "https://archive.org/developers/md-read.html", "visuals": "Dated scans, recordings and archived visual material by item", "reuse": "item-terms"
+  },
+  {
+    "id": "public-domain-review", "name": "The Public Domain Review", "host": "publicdomainreview.org", "url": "https://publicdomainreview.org/collections/",
+    "pathway": "image-first", "territories": ["art", "everyday-life", "design", "photography"], "eras": ["historical"], "languages": ["en"], "regions": [],
+    "retrieval": "public-catalogue", "access": "readable", "accessGuide": "https://publicdomainreview.org/reusing-material/", "visuals": "Historical visual findings with links to the original collection or higher-resolution source", "reuse": "item-terms"
+  },
+  {
+    "id": "its-nice-that", "name": "It’s Nice That", "host": "itsnicethat.com", "url": "https://www.itsnicethat.com/",
+    "pathway": "creator-first", "territories": ["design", "art", "photography", "film"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Commissioned visual work, studio visits and named creators", "reuse": "original-holder"
+  },
+  {
+    "id": "colossal", "name": "Colossal", "host": "thisiscolossal.com", "url": "https://www.thisiscolossal.com/",
+    "pathway": "image-first", "territories": ["art", "photography", "design"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "accessGuide": "https://www.thisiscolossal.com/about/", "visuals": "Credited craft, photography and contemporary projects with original creator links", "reuse": "original-holder"
+  },
+  {
+    "id": "booooooom", "name": "Booooooom", "host": "booooooom.com", "url": "https://www.booooooom.com/",
+    "pathway": "creator-first", "territories": ["photography", "art", "design", "film"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Photographer features, community projects and portfolios", "reuse": "original-holder"
+  },
+  {
+    "id": "dazed", "name": "Dazed", "host": "dazeddigital.com", "url": "https://www.dazeddigital.com/",
+    "pathway": "story-first", "territories": ["fashion", "street-culture", "music", "film", "performance"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Runways, scene documentation and credited editorial photography", "reuse": "original-holder"
+  },
+  {
+    "id": "creative-boom", "name": "Creative Boom", "host": "creativeboom.com", "url": "https://www.creativeboom.com/",
+    "pathway": "creator-first", "territories": ["design", "art", "photography", "everyday-life"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Working studios, makers and project image credits", "reuse": "original-holder"
+  },
+  {
+    "id": "fonts-in-use", "name": "Fonts In Use", "host": "fontsinuse.com", "url": "https://fontsinuse.com/",
+    "pathway": "collection-first", "territories": ["design", "everyday-life", "street-culture", "music", "digital-life"], "eras": ["historical", "contemporary"], "languages": ["en"], "regions": [],
+    "retrieval": "public-catalogue", "access": "readable", "visuals": "Documented packaging, sleeves, signs and printed ephemera with design credits", "reuse": "original-holder"
+  },
+  {
+    "id": "bandcamp-daily", "name": "Bandcamp Daily", "host": "daily.bandcamp.com", "url": "https://daily.bandcamp.com/",
+    "pathway": "creator-first", "territories": ["music", "performance", "street-culture"], "eras": ["contemporary", "emerging", "historical"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Artist, label and scene links with artwork and recording provenance", "reuse": "original-holder"
+  },
+  {
+    "id": "resident-advisor", "name": "Resident Advisor", "host": "ra.co", "url": "https://ra.co/features",
+    "pathway": "story-first", "territories": ["music", "performance", "street-culture"], "eras": ["contemporary", "emerging", "historical"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Venue, event, production and local photographer leads", "reuse": "original-holder"
+  },
+  {
+    "id": "remezcla", "name": "Remezcla", "host": "remezcla.com", "url": "https://remezcla.com/",
+    "pathway": "story-first", "territories": ["music", "fashion", "film", "street-culture", "sport"], "eras": ["contemporary", "emerging"], "languages": ["en", "es"], "regions": ["latin-america"],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Scene coverage, artist interviews, team and production credits", "reuse": "original-holder"
+  },
+  {
+    "id": "zum", "name": "Revista ZUM", "host": "revistazum.com.br", "url": "https://revistazum.com.br/",
+    "pathway": "creator-first", "territories": ["photography", "art", "street-culture"], "eras": ["contemporary", "emerging", "historical"], "languages": ["pt-BR"], "regions": ["brazil", "latin-america"],
+    "retrieval": "public-articles", "access": "index-only", "accessGuide": "https://ims.com.br/mais-ims/", "visuals": "Brazilian photographic essays and named photographers, with IMS pages as another route", "reuse": "original-holder"
+  },
+  {
+    "id": "ims", "name": "Instituto Moreira Salles", "host": "ims.com.br", "url": "https://ims.com.br/acervos/pesquise-nos-acervos/",
+    "pathway": "collection-first", "territories": ["photography", "film", "music", "art"], "eras": ["historical", "contemporary"], "languages": ["pt-BR", "en"], "regions": ["brazil", "latin-america"],
+    "retrieval": "public-catalogue", "access": "mixed", "accessGuide": "https://ims.com.br/acervos/fotografia/", "visuals": "Brazilian photographic and sound archives, including partner collections", "reuse": "item-terms"
+  },
+  {
+    "id": "arena", "name": "Are.na", "host": "are.na", "url": "https://www.are.na/",
+    "pathway": "image-first", "territories": ["digital-life", "design", "art", "everyday-life"], "eras": ["evergreen", "contemporary", "emerging"], "languages": ["en", "pt-BR", "es", "fr"], "regions": [],
+    "retrieval": "public-channels", "access": "mixed", "accessGuide": "https://www.are.na/developers", "visuals": "Public channels can identify original links, collections and makers", "reuse": "original-holder"
+  },
+  {
+    "id": "the-pudding", "name": "The Pudding", "host": "pudding.cool", "url": "https://pudding.cool/",
+    "pathway": "story-first", "territories": ["digital-life", "music", "sport", "everyday-life", "design"], "eras": ["evergreen", "contemporary"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Visual essays and linked datasets that surface specific patterns and artifacts", "reuse": "original-holder"
+  },
+  {
+    "id": "garbage-day", "name": "Garbage Day", "host": "garbageday.email", "url": "https://www.garbageday.email/",
+    "pathway": "story-first", "territories": ["digital-life", "technology", "everyday-life"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "mixed", "visuals": "Public issues can lead to original online artifacts and community sources", "reuse": "original-holder"
+  },
+  {
+    "id": "core77", "name": "Core77", "host": "core77.com", "url": "https://www.core77.com/",
+    "pathway": "creator-first", "territories": ["design", "everyday-life", "technology"], "eras": ["contemporary", "emerging", "historical"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Product casestudies, real prototypes, maker and award entries", "reuse": "original-holder"
+  },
+  {
+    "id": "dieline", "name": "Dieline", "host": "thedieline.com", "url": "https://thedieline.com/",
+    "pathway": "creator-first", "territories": ["design", "everyday-life", "art"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Everyday packaging, materials and studio process credits", "reuse": "original-holder"
+  },
+  {
+    "id": "dezeen", "name": "Dezeen", "host": "dezeen.com", "url": "https://www.dezeen.com/",
+    "pathway": "creator-first", "territories": ["design", "technology", "everyday-life", "art"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "index-only", "visuals": "Buildings in use and designer, architectural photographer or visualisation credits", "reuse": "original-holder"
+  },
+  {
+    "id": "designboom", "name": "Designboom", "host": "designboom.com", "url": "https://www.designboom.com/readers/",
+    "pathway": "creator-first", "territories": ["design", "technology", "art", "everyday-life"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "mixed", "accessGuide": "https://www.designboom.com/copyright/", "visuals": "Maker-submitted projects, production imagery and distinguishable renders", "reuse": "original-holder"
+  },
+  {
+    "id": "mundial", "name": "MUNDIAL", "host": "mundialmag.com", "url": "https://mundialmag.com/",
+    "pathway": "story-first", "territories": ["sport", "street-culture", "fashion", "everyday-life"], "eras": ["historical", "contemporary"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "mixed", "visuals": "Football fandom, supporter objects, team links and photographer credits", "reuse": "original-holder"
+  },
+  {
+    "id": "copa90", "name": "COPA90", "host": "copa90.com", "url": "https://copa90.com/",
+    "pathway": "story-first", "territories": ["sport", "street-culture", "film", "fashion"], "eras": ["contemporary", "historical"], "languages": ["en"], "regions": ["latin-america"],
+    "retrieval": "public-articles", "access": "mixed", "visuals": "Grassroots sporting and fan documentaries with production credits", "reuse": "original-holder"
+  },
+  {
+    "id": "brasil-de-fato", "name": "Brasil de Fato", "host": "brasildefato.com.br", "url": "https://www.brasildefato.com.br/",
+    "pathway": "story-first", "territories": ["everyday-life", "sport", "music", "street-culture"], "eras": ["contemporary", "evergreen"], "languages": ["pt-BR"], "regions": ["brazil", "latin-america"],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Regional reporting, community interviews and local photo credits", "reuse": "item-terms"
+  },
+  {
+    "id": "tv-cultura", "name": "TV Cultura", "host": "cultura.uol.com.br", "url": "https://cultura.uol.com.br/",
+    "pathway": "story-first", "territories": ["film", "performance", "music", "sport", "everyday-life"], "eras": ["contemporary", "historical"], "languages": ["pt-BR"], "regions": ["brazil", "latin-america"],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Programmes, interviews and production credits useful for authentic period leads", "reuse": "original-holder"
+  },
+  {
+    "id": "brasiliana-iconografica", "name": "Brasiliana Iconográfica", "host": "brasilianaiconografica.art.br", "url": "https://www.brasilianaiconografica.art.br/",
+    "pathway": "collection-first", "territories": ["art", "design", "street-culture", "everyday-life"], "eras": ["historical"], "languages": ["pt-BR"], "regions": ["brazil", "latin-america"],
+    "retrieval": "public-catalogue", "access": "readable", "visuals": "Digitized print, design and everyday-life records with holding-institution links", "reuse": "item-terms"
+  },
+  {
+    "id": "archdaily-pt", "name": "ArchDaily Brasil", "host": "archdaily.com.br", "url": "https://www.archdaily.com.br/br",
+    "pathway": "creator-first", "territories": ["design", "everyday-life", "art", "technology"], "eras": ["contemporary", "emerging"], "languages": ["pt-BR"], "regions": ["brazil", "latin-america"],
+    "retrieval": "public-articles", "access": "mixed", "visuals": "Public space in use, building teams and credited on-location photography", "reuse": "original-holder"
+  },
+  {
+    "id": "nowness", "name": "NOWNESS", "host": "nowness.com", "url": "https://www.nowness.com/",
+    "pathway": "creator-first", "territories": ["film", "performance", "fashion", "music", "everyday-life"], "eras": ["contemporary", "emerging"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Short-film production credits, directors and artists", "reuse": "original-holder"
+  },
+  {
+    "id": "mit-news-design", "name": "MIT News design and making", "host": "news.mit.edu", "url": "https://news.mit.edu/topic/design",
+    "pathway": "story-first", "territories": ["technology", "design", "everyday-life"], "eras": ["emerging", "contemporary"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Credited working prototypes, materials and researchers, with renders identified separately", "reuse": "item-terms"
+  },
+  {
+    "id": "bfi", "name": "BFI", "host": "bfi.org.uk", "url": "https://www.bfi.org.uk/articles/type/features",
+    "pathway": "specialist-archive", "territories": ["film", "performance", "photography", "fashion"], "eras": ["historical", "contemporary"], "languages": ["en"], "regions": [],
+    "retrieval": "public-articles", "access": "readable", "visuals": "Films, production people, original poster and still credit trails", "reuse": "original-holder"
+  },
+  {
+    "id": "musee-arts-decoratifs", "name": "Musée des Arts Décoratifs", "host": "madparis.fr", "url": "https://madparis.fr/",
+    "pathway": "collection-first", "territories": ["design", "fashion", "everyday-life", "art"], "eras": ["historical", "contemporary"], "languages": ["fr"], "regions": ["france"],
+    "retrieval": "public-catalogue", "access": "mixed", "visuals": "Fashion, advertising and lived domestic design documentation in French", "reuse": "item-terms"
+  }
+]

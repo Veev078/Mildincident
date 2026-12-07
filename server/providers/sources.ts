@@ -3,12 +3,16 @@ import { z } from 'zod';
 import type { Idea, PhotoEvidence, Preset, RightsEvidence } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
 import { imageRights } from '../rights.ts';
-import { originalHost, publicUrl, PublicHttp } from './http.ts';
+import { originalHost, PHOTO_BYTES_MAX, publicUrl, PublicHttp } from './http.ts';
 
 type Json = Record<string, unknown>;
+export type PhotoCandidate = PhotoEvidence & {
+  sourceSize?: { width: number; height: number };
+  alternateFiles?: string[];
+};
 type SourceAdapter = {
   matches(url: URL): boolean;
-  get(url: URL, http: PublicHttp): Promise<PhotoEvidence | null>;
+  get(url: URL, http: PublicHttp): Promise<PhotoCandidate | null>;
 };
 const string = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const object = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
@@ -26,7 +30,8 @@ export function normalized(text: string) {
 }
 const contains = (hay: string, needle: string) => needle.length > 2 && (' ' + hay + ' ').includes(' ' + needle + ' ');
 const rasterFile = /\.(?:jpeg|jpg|png|webp|gif)$/i;
-const digitalArtifact = (value: string) => /\b(screenshots?|screen captures?|capturas? de tela|capturas? de pantalla|captures? d ecran|pixel sprites?|game sprites?|mobile (?:phone )?wallpapers?|(?:cell ?phone|handset|desktop|phone) backgrounds?|phone wallpapers?|(?:papeis|papel) de parede (?:de|para) celular|fondos? de pantalla|fonds? d ecran)\b/.test(normalized(value));
+const digitalArtifact = (value: string) => /\b(screenshots?|screen captures?|interface captures?|web page captures?|capturas? de tela|capturas? de pantalla|captures? d ecran|pixel sprites?|game sprites?|desktop icons?|mobile (?:phone )?wallpapers?|(?:cell ?phone|handset|desktop|phone) backgrounds?|phone wallpapers?|(?:papeis|papel) de parede (?:de|para) celular|fondos? de pantalla|fonds? d ecran)\b/.test(normalized(value));
+const conceptRender = (value: string) => /\b(?:concept(?:ual)? render(?:ing)?|architectural (?:render(?:ing)?|visuali[sz]ation)|render(?:izacao)? conceitual|render arquitectonico|rendu architectural)\b/.test(normalized(value));
 export const concernsDigitalArtifact = (idea: Idea) => digitalArtifact([idea.title, idea.subject, ...idea.aliases, ...idea.context, idea.visuals.note].join(' '));
 const hobbyScenes = [
   { topic: /\b(varzea|amateur football|community soccer|futebol amador)\b/, subject: /\b(futebol|football|soccer)\b/, view: /\b(campo|partida|jogo|field|pitch|match)\b/, pt: 'futebol de várzea campo jogo', en: 'amateur football pitch match' },
@@ -38,16 +43,32 @@ const sceneWords = (idea: Idea) => normalized([idea.subject, idea.title, idea.co
 const namedSceneExclusions = /\b(museum exhibition|exhibition panel|administrative meeting|committee meeting|chapel|exposicao de museu|reuniao administrativa|capela)\b/;
 const scene = (idea: Idea) => hobbyScenes.find(entry => entry.topic.test(sceneWords(idea)));
 
+const visualRoutes = [
+  { test: /\b(arcade|videogame|video games?|jogos eletronicos|console|cartridge|fliperama)\b/, en: 'original publisher flyer scan cabinet game archive', pt: 'folheto original jogo fliperama catálogo acervo', supporting: 'A dated advert, manual or documented hardware view' },
+  { test: /\b(fashion|streetwear|runway|fashion show|moda|desfile|roupa|colecao)\b/, en: 'original designer lookbook campaign photographer production credits', pt: 'lookbook original estilista campanha fotógrafo créditos', supporting: 'A documented garment detail or second campaign frame' },
+  { test: /\b(music|concert|nightlife|album|gig|label|musica|baile|show|turne|gravadora)\b/, en: 'label sleeve archive artist concert photographer event gallery', pt: 'capa do disco gravadora fotógrafo galeria do show acervo', supporting: 'A credited sleeve, venue frame or documented scene detail' },
+  { test: /\b(film|cinema|movie|television|production still|filme|televisao)\b/, en: 'original studio production still cinematographer film archive press kit', pt: 'foto de cena produção acervo cineasta material de imprensa', supporting: 'An original still, lobby card or production document' },
+  { test: /\b(skate|sport|football|futebol|fandom|torcida|esporte|tournament)\b/, en: 'event photographer local team match day gallery original programme', pt: 'fotógrafo do evento clube partida galeria local', supporting: 'A wider scene or a first-hand event record with date and place' },
+  { test: /\b(prototype|concept render|design study|prototipo|render|demonstrator)\b/, en: 'maker studio prototype photographs launch documentation labelled concept render', pt: 'fotos do protótipo oficina autor documentação lançamento', supporting: 'A verified prototype detail or explicitly labelled concept render' },
+  { test: /\b(sculpture|installation|exhibition|architecture|studio|escultura|instalacao|exposicao|arquitetura)\b/, en: 'creator studio installation photos photographer project documentation', pt: 'estúdio autor fotos da instalação fotógrafo documentação do projeto', supporting: 'A credited project detail, production view or documented setting' },
+];
+const visualRoute = (idea: Idea) => {
+  const identity = normalized([idea.subject, idea.title, ...idea.aliases, ...idea.context, idea.commission?.sketch?.familiarEntry].filter(Boolean).join(' '));
+  return visualRoutes.find(route => route.test.test(identity));
+};
+
 export function visualSearchPlan(idea: Idea, local: boolean) {
   const place = idea.place.split(/[,/]/)[0]?.trim();
   const activity = scene(idea);
   const shot = idea.commission?.cover || idea.visuals.note;
+  const coverQuestion = idea.commission?.sketch?.coverQuestion;
+  const route = visualRoute(idea);
   const query = activity ? [local ? activity.pt : activity.en, place].filter(Boolean).join(' ')
     : [idea.aliases[0] || idea.subject, place].filter(Boolean).join(' ');
   return {
     query,
-    shots: [shot, concernsDigitalArtifact(idea) ? 'Original file or a documented period display' :
-      activity ? 'A wider frame of the activity and its setting' : 'A second view that shows the documented detail in use'],
+    shots: [...new Set([shot, coverQuestion, concernsDigitalArtifact(idea) ? 'Original file or a documented period display' :
+      activity ? 'A wider frame of the activity and its setting' : route?.supporting || 'A second view that shows the documented detail in use'].filter((value): value is string => Boolean(value)))],
   };
 }
 
@@ -84,7 +105,7 @@ function dateKey(value: string) {
 export function classify(idea: Idea, photo: PhotoEvidence) {
   const wording = normalized(photo.title + ' ' + photo.description);
   const recordDate = normalized(photo.date + ' ' + photo.description);
-  const names = [idea.subject, ...idea.aliases].map(normalized).filter(name => name.length >= 5);
+  const names = [idea.subject, ...idea.aliases].map(normalized).filter(name => name.length >= 4);
   const byline = ['artwork', 'collection', 'object'].includes(idea.kind) && idea.subject.match(/^(.+?)\s+by\s+(.+)$/i);
   const workAndMaker = Boolean(byline && contains(wording, normalized(byline[1])) &&
     contains(wording + ' ' + normalized(photo.creator), normalized(byline[2])));
@@ -98,10 +119,11 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   if (/\b(reenactment|reenacted|inspired by|replica of|stock photo|ai generated)\b/.test(wording)) {
     return { relevance: 'rejected', matchNote: 'The original record describes a reenactment, derivative or illustrative substitute.' } as const;
   }
-  const genericTitle = /^(untitled|sem titulo|sin titulo|sans titre|unknown|unidentified)( \d+)?$/.test(normalized(idea.subject));
-  const namedAlias = idea.aliases.some(alias => contains(wording, normalized(alias)));
+  const generic = /^(?:untitled|sem titulo|sin titulo|sans titre|unknown|unidentified|teapot|vase|chair|lamp|portrait|photograph|boleira|bule|vaso|cadeira|retrato|lampara|silla|tetera)(?: \d+)?$/;
+  const genericTitle = generic.test(normalized(idea.subject)) || Boolean(byline && generic.test(normalized(byline[1])));
+  const namedAlias = idea.aliases.some(alias => !generic.test(normalized(alias)) && contains(wording, normalized(alias)));
   const matchingMaker = idea.context.some(name => contains(normalized(photo.creator), normalized(name)));
-  if (!hits || (genericTitle && !namedAlias && !(when && where && matchingMaker))) {
+  if (!hits || (genericTitle && !namedAlias && !(when && where && (matchingMaker || workAndMaker)))) {
     return { relevance: 'uncertain', matchNote: 'The original image record does not identify this exact subject.' } as const;
   }
   if (['artwork', 'collection', 'event'].includes(idea.kind) && years.length && recordYears.length && !years.some(year => recordYears.includes(year))) {
@@ -120,6 +142,11 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
     return { relevance: 'contextual', matchNote: 'The original page identifies the subject. The frame needs its own identifying record.' } as const;
   }
   return { relevance: 'exact', matchNote: 'The original image record identifies the specific subject' + (idea.kind === 'event' ? ', date and location.' : '.') } as const;
+}
+
+export function stripCandidateHints(photo: PhotoCandidate): PhotoEvidence {
+  const { sourceSize: _size, alternateFiles: _variants, ...evidence } = photo;
+  return evidence;
 }
 
 export function subjectsFor(idea: Idea): Idea[] {
@@ -143,12 +170,13 @@ export function identify(idea: Idea, photo: PhotoEvidence) {
   return best;
 }
 
-export function orderPhotoCandidates(entries: { photo: PhotoEvidence; subject: Idea }[], coverSource?: string) {
+export function orderPhotoCandidates(entries: { photo: PhotoCandidate; subject: Idea }[], coverSource?: string) {
   const importance = { exact: 30, contextual: 20, uncertain: 10, rejected: 0 };
   const options = entries.map(entry => ({
     entry, origin: entry.photo.sourceName.replace(/^www\./, '').toLowerCase(),
     rank: importance[entry.photo.relevance] + (imageRights(entry.photo, true).status === 'ready' ? 5 : 0)
-      + (entry.photo.rights.kind !== 'lead' ? 2 : 0) + (entry.photo.source === coverSource ? 1 : 0),
+      + (entry.photo.rights.kind !== 'lead' ? 2 : 0) + (entry.photo.source === coverSource ? 1 : 0)
+      + (entry.photo.sourceSize ? Math.min(entry.photo.sourceSize.width, entry.photo.sourceSize.height) >= 600 ? 2 : -2 : 0),
   }));
   const seen = new Map<string, number>();
   const sorted: typeof entries = [];
@@ -191,7 +219,9 @@ export function photoQueries(idea: Idea, direction: string, example?: PhotoEvide
   const nativeFiles = artifact ? '"' + name + '" ' + files[languages[0]] : '';
   const alias = idea.aliases[0] ? '"' + idea.aliases[0].replace(/"/g, '') + '" ' + year : exact;
   const frame = example ? [alias, example.viewpoint, example.source.startsWith('https://') ? new URL(example.source).hostname : ''].filter(Boolean).join(' ') : '';
-  return [...new Set([byline, nativeFiles, direction ? alias + ' ' + direction : '', frame, exact, ...local,
+  const route = visualRoute(idea);
+  const path = route ? [alias, idea.place, languages[0] === 'pt-BR' ? route.pt : route.en].filter(Boolean).join(' ') : '';
+  return [...new Set([byline, nativeFiles, direction ? alias + ' ' + direction : '', frame, exact, path, ...local,
     alias + ' ' + specialist[idea.kind]].filter(Boolean))].slice(0, 7);
 }
 
@@ -213,10 +243,12 @@ export function factualExcerpt(html: string, phrase: string) {
 }
 
 function evidence(source: string, fields: Pick<PhotoEvidence, 'imageUrl' | 'title' | 'description' | 'creator' | 'date'>, rights?: RightsEvidence): PhotoEvidence {
+  const description = fields.title + ' ' + fields.description;
+  const medium = conceptRender(description) ? 'concept-render' : digitalArtifact(description) ? 'digital-artifact' : undefined;
   return {
     ...fields, source, sourceName: new URL(source).hostname.replace(/^www\./, ''),
     relevance: 'uncertain', matchNote: '', vision: false, visualScore: 0, viewpoint: 'other',
-    ...(digitalArtifact(fields.title + ' ' + fields.description) ? { medium: 'digital-artifact' as const } : {}),
+    ...(medium ? { medium } : {}),
     rights: rights || { kind: 'lead', url: source, license: '', statement: '', flags: [], checkedAt: new Date().toISOString() },
   };
 }
@@ -255,26 +287,86 @@ const stripLayout = (html: string) => html.replace(
   /<script\b(?![^>]*\bapplication\/ld\+json\b)[^>]*>[\s\S]*?<\/script\s*>|<(style|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '',
 );
 
-export function flickrOriginal(html: string, source: string): PhotoEvidence | null {
+const flickrHost = (url: URL) => ['www.flickr.com', 'flickr.com'].includes(url.hostname);
+const flickrPath = /^\/photos\/[^/]+\/(\d+)(?:\/sizes\/(?:[a-z0-9]+\/)?)?\/?$/;
+const flickrWidths: Record<string, number> = { z: 640, c: 800, b: 1024, h: 1600, k: 2048, '3k': 3072, '4k': 4096, f: 4096, '5k': 5120, '6k': 6144 };
+
+function flickrVariants($: ReturnType<typeof load>, source: string, id: string) {
+  const found = new Map<string, number>();
+  const register = (value: unknown, width = 0) => {
+    const image = clean(value, source);
+    if (!image) return;
+    const url = new URL(image);
+    if (!/^(?:live|farm\d+)\.staticflickr\.com$/.test(url.hostname)) return;
+    const name = url.pathname.split('/').at(-1) || '';
+    const parts = name.match(/^(\d+)_[a-z0-9]+(?:_([a-z0-9]+))?\.(?:jpe?g|png|webp|gif)$/i);
+    if (parts?.[1] !== id) return;
+    const guessed = parts[2] === 'o' ? 0 : flickrWidths[parts[2]] || 500;
+    found.set(image, Math.max(found.get(image) || 0, width || guessed));
+  };
+  const meta = (key: string) => $('meta[property="' + key + '"],meta[name="' + key + '"]').first().attr('content');
+  register(meta('og:image:secure_url') || meta('og:image'), Number(meta('og:image:width')) || 0);
+  $('img, picture source, a[download], .download-menu a[href], .photo-download a[href]').slice(0, 80).each((_index, node) => {
+    const entry = $(node);
+    register(entry.attr('src') || entry.attr('data-src') || entry.attr('href'), Number(entry.attr('width')) || 0);
+    for (const encoded of [entry.attr('srcset'), entry.attr('data-srcset')]) {
+      for (const candidate of encoded?.split(',').slice(0, 12) || []) {
+        const [url, size] = candidate.trim().split(/\s+/, 2);
+        register(url, /^\d+w$/.test(size || '') ? parseInt(size, 10) : 0);
+      }
+    }
+  });
+  // A display-size URL is used only if Flickr exposed that exact URL on the public page.
+  // In particular, a larger suffix cannot be substituted into a smaller URL's secret.
+  return [...found].sort((a, b) => {
+    const rank = (width: number) => width >= 850 && width <= 2200 ? 10_000 + width : width > 2200 ? 4800 - Math.min(width, 4200) : width;
+    return rank(b[1]) - rank(a[1]);
+  });
+}
+
+export function flickrOriginal(html: string, source: string, $ = load(stripLayout(html))): PhotoCandidate | null {
   const url = new URL(source);
   const id = url.pathname.match(/^\/photos\/[^/]+\/(\d+)\/?$/)?.[1];
-  if (!id || !['www.flickr.com', 'flickr.com'].includes(url.hostname)) return null;
-  const $ = load(stripLayout(html));
+  if (!id || !flickrHost(url)) return null;
   const meta = (key: string) => $('meta[property="' + key + '"],meta[name="' + key + '"]').first().attr('content');
-  const image = clean(meta('og:image:secure_url') || meta('og:image'), source);
-  if (!image || !/^https:\/\/(?:live|farm\d+)\.staticflickr\.com$/.test(new URL(image).origin) ||
-      !new URL(image).pathname.split('/').at(-1)?.startsWith(id + '_')) return null;
+  const variants = flickrVariants($, source, id);
+  const image = variants[0]?.[0];
+  if (!image) return null;
   const title = limited(meta('og:title'), 230);
   if (!title) return null;
   const creator = limited(meta('author') || $('.owner-name').first().text() || $('[itemprop=creator]').first().text(), 180);
   const description = limited($('.description').first().text() || meta('og:description'), 1200);
-  const licenses = [...new Set($('[rel~=license],.photo-license-url,.cc-license').slice(0, 20).toArray()
+  const licenses = [...new Set($('[rel~=license],.photo-license-url,.cc-license').not('nav a,header a,footer a,aside a').slice(0, 20).toArray()
     .map(node => clean($(node).attr('href'), source)).filter(link => /^https:\/\/creativecommons\.org\//i.test(link)))];
   const license = licenses.length === 1 ? licenses[0] : '';
   const flags = licenses.length > 1 ? ['The photo page lists conflicting licenses.'] : [];
-  return evidence(source, { imageUrl: image, title, creator, description,
+  const photo = evidence(source, { imageUrl: image, title, creator, description,
     date: limited($('time[datetime]').first().attr('datetime') || meta('datePublished'), 100) },
   license || flags.length ? itemRights(source, license, 'License shown on the originating Flickr photograph page.', flags, 'image-object') : undefined);
+  return { ...photo, alternateFiles: variants.slice(1, 3).map(([file]) => file) };
+}
+
+async function flickrLargerVariant($: ReturnType<typeof load>, photo: PhotoCandidate, http: PublicHttp) {
+  const source = new URL(photo.source);
+  const id = source.pathname.match(flickrPath)?.[1];
+  if (!id || imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready' ||
+      /_(?:h|k)\.jpe?g(?:\?|$)/i.test(photo.imageUrl || '')) return photo;
+  const sizesPage = $('a[href*="/sizes/"]').slice(0, 24).toArray().map(node => clean($(node).attr('href'), photo.source)).find(url => {
+    if (!url) return false;
+    const candidate = new URL(url);
+    return flickrHost(candidate) && candidate.pathname.includes('/sizes/') && candidate.pathname.match(flickrPath)?.[1] === id;
+  });
+  if (!sizesPage) return photo;
+  try {
+    const reply = await http.get(sizesPage, 1_500_000, 'text/html');
+    const url = new URL(reply.url);
+    if (!/text\/html/i.test(reply.contentType) || !flickrHost(url) || !url.pathname.includes('/sizes/') || url.pathname.match(flickrPath)?.[1] !== id) return photo;
+    const [best] = flickrVariants(load(stripLayout(reply.bytes.toString('utf8'))), reply.url, id);
+    if (!best || best[1] < 1100) return photo;
+    return { ...photo, imageUrl: best[0], alternateFiles: [...new Set([photo.imageUrl!, ...(photo.alternateFiles || [])])].filter(file => file !== best[0]).slice(0, 2) };
+  } catch {
+    return photo;
+  }
 }
 
 function restrictions(record: string) {
@@ -435,7 +527,7 @@ function iiifText(value: unknown): string {
   return iiifText(entry.pt || entry['pt-BR'] || entry.en || entry.none || Object.values(entry)[0]);
 }
 
-export function parseManifest(json: unknown, url: string, source = url): PhotoEvidence[] {
+export function parseManifest(json: unknown, url: string, source = url): PhotoCandidate[] {
   const manifest = object(json);
   const contexts = [manifest['@context'], ...array(manifest['@context'])].map(string);
   if (!contexts.some(context => /^https?:\/\/iiif\.io\/api\/presentation\/[23]\//.test(context))
@@ -456,54 +548,69 @@ export function parseManifest(json: unknown, url: string, source = url): PhotoEv
     const paintings = array(canvas.items).slice(0, 3).flatMap(page => array(object(page).items).slice(0, 4))
       .concat(array(canvas.images).slice(0, 4)).map(object)
       .filter(item => ['painting', 'sc:painting'].includes(string(item.motivation)));
-    return paintings.flatMap(painting => {
-      const image = object(painting.body || painting.resource);
+    const resources = paintings.flatMap(painting => {
+      const body = painting.body || painting.resource;
+      const work = object(body);
+      if (['Choice', 'oa:Choice'].includes(string(work.type || work['@type']))) {
+        return [work.default, ...array(work.items), ...array(work.item)].filter(Boolean).slice(0, 4).map(object);
+      }
+      return (Array.isArray(body) ? body.slice(0, 4) : [work]).map(object);
+    });
+    return resources.flatMap(image => {
       if (!['Image', 'dctypes:Image'].includes(string(image.type || image['@type'])) && !/^image\//.test(string(image.format))) return [];
-      const service = object(array(image.service)[0] || image.service);
+      const services = (Array.isArray(image.service) ? image.service.slice(0, 4) : [image.service]).map(object);
+      const protects = (service: Json) => /\bauth/i.test([service.type, service['@type'], service.profile, service['@context']].map(string).join(' '));
+      if (services.some(service => protects(service) || array(service.service).map(object).some(protects))) return [];
+      const service = services.find(entry => /^ImageService[23]$/.test(string(entry.type)) || /\/api\/image\/2\//.test([entry['@context'], entry.profile].map(string).join(' '))) || {};
       const serviceId = clean(service.id || service['@id'], url);
-      const isV3 = service.type === 'ImageService3';
-      const isV2 = service.type === 'ImageService2' || /\/image\/2\//.test(string(service['@context']));
-      const width = typeof image.width === 'number' && image.width > 0 ? Math.min(image.width, 1600) : 1600;
-      const imageUrl = serviceId && (isV2 || isV3) ? serviceId.replace(/\/$/, '') + '/full/' + width + ',/0/default.jpg'
-        : clean(image.id || image['@id'], url);
+      const dimensions = sourceSize(image.width, image.height);
+      const width = dimensions ? Math.max(1, Math.round(dimensions.width * Math.min(1, 1800 / Math.max(dimensions.width, dimensions.height)))) : 1600;
+      const direct = clean(image.id || image['@id'], url);
+      const bounded = serviceId ? serviceId.replace(/\/$/, '') + '/full/' + width + ',/0/default.jpg' : '';
+      const imageUrl = bounded || direct;
       if (!imageUrl) return [];
       // A collection, manifest or canvas statement can describe other material. Only a
       // declaration on this painting body establishes automatic image reuse.
       const license = licenseUri(image.rights || image.license);
       const sourceFlags = restrictions([credit, iiifText(canvas.requiredStatement), iiifText(image.rights), iiifText(image.license)].join(' '));
       if (license && [manifest.rights, manifest.license, canvas.rights, canvas.license].map(licenseUri)
-        .some(declaration => declaration && declaration.replace(/\/$/, '') !== license.replace(/\/$/, ''))) {
+        .some(declaration => declaration && licenseKey(declaration) !== licenseKey(license))) {
         sourceFlags.push('The IIIF record has conflicting rights declarations.');
       }
-      return [evidence(source, {
+      const photo = evidence(source, {
         imageUrl, title: limited(iiifText(image.label) || iiifText(canvas.label) || (canvases.length === 1 ? title : ''), 230),
         description: [canvases.length === 1 ? title : '', canvases.length === 1 ? summary : '', ...metadata.filter(entry => /place|location|local|description|descricao/.test(entry.label)).map(entry => entry.value)].filter(Boolean).join(' · ').slice(0, 1500),
         creator: creator.slice(0, 180), date: date.slice(0, 100),
-      }, itemRights(url, license, license ? 'The painting resource in this original IIIF manifest declares its own license.' : credit.slice(0, 1100), sourceFlags, license ? 'image-object' : 'lead'))];
+      }, itemRights(url, license, license ? 'The painting resource in this original IIIF manifest declares its own license.' : credit.slice(0, 1100), sourceFlags, license ? 'image-object' : 'lead'));
+      return [{ ...photo, ...(dimensions ? { sourceSize: dimensions } : {}),
+        ...(bounded && direct && bounded !== direct ? { alternateFiles: [direct] } : {}) }];
     });
   }).slice(0, 12);
 }
 
-export function parseOriginalPage(html: string, url: string, $ = load(html)): PhotoEvidence[] {
+export function parseOriginalPage(html: string, url: string, $ = load(html)): PhotoCandidate[] {
   const meta = (key: string) => $('meta[property="' + key + '"]').attr('content') || $('meta[name="' + key + '"]').attr('content');
   const og = clean(meta('og:image:secure_url') || meta('og:image'), url);
   const content = $('main, article, [role=main]').first();
   const pageTitle = limited(content.find('h1').first().text() || $('h1').first().text() || meta('og:title'), 230);
   const pageSummary = limited(meta('description') || meta('og:description'));
-  function imageSource(image: ReturnType<typeof $>) {
+  function imageSources(image: ReturnType<typeof $>) {
     const picture = image.closest('picture').find('source:not([media])').first();
+    const declaredWidth = Number(image.attr('width')) || 0;
     const sets = [image.attr('data-srcset'), image.attr('srcset'), picture.attr('data-srcset'), picture.attr('srcset')];
     const variants = sets.filter(Boolean).flatMap(set => set!.split(',').slice(0, 16))
-      .map(value => value.trim().split(/\s+/)).filter(parts => /^\d+w$/.test(parts[1] || ''))
-      .map(([value, size]) => ({ url: clean(value, url), width: parseInt(size, 10) })).filter(entry => entry.url && entry.width <= 2400)
+      .map(value => value.trim().split(/\s+/)).filter(parts => /^(?:\d+w|[\d.]+x)$/.test(parts[1] || ''))
+      .map(([value, size]) => ({ url: clean(value, url), width: size.endsWith('w') ? parseInt(size, 10) : parseFloat(size) * declaredWidth }))
+      .filter(entry => entry.url && entry.width > 0 && entry.width <= 2400)
       .sort((a, b) => b.width - a.width);
     const resized = variants.find(entry => entry.width >= 800 && entry.width <= 1800) || variants.find(entry => entry.width >= 800);
-    const original = clean(image.closest('a[href]').attr('href'), url);
-    return [
+    const anchor = image.closest('a[download],a[data-fancybox],a[data-lightbox]');
+    const original = anchor.find('img').length === 1 ? clean(anchor.attr('href'), url) : '';
+    return [...new Set([
       resized?.url, image.attr('data-full'), image.attr('data-original'),
       original && rasterFile.test(new URL(original).pathname) ? original : '',
-      image.attr('data-src'), image.attr('data-lazy-src'), image.attr('src'), variants[0]?.url,
-    ].map(value => clean(value, url)).find(Boolean) || '';
+      image.attr('data-src'), image.attr('data-lazy-src'), image.attr('src'), ...variants.map(entry => entry.url),
+    ].map(value => clean(value, url)).filter(Boolean))].slice(0, 4);
   }
   const linkedData = $('script[type="application/ld+json"]').slice(0, 18).toArray().flatMap(node => {
     try { return [JSON.parse($(node).text()) as unknown]; } catch { return []; }
@@ -520,9 +627,9 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
   const figures = $('body img').slice(0, 90).toArray().flatMap(node => {
     const image = $(node);
     if (image.closest('nav,footer,aside,[hidden],[aria-hidden=true],.site-header,.advertisement').length) return [];
-    const src = imageSource(image);
-    const figure = image.closest('figure,.wp-caption,[itemtype$="/ImageObject"]');
-    const caption = figure.find('figcaption,.wp-caption-text,[itemprop=caption]').first();
+    const [src, ...alternates] = imageSources(image);
+    const figure = image.closest('figure,.wp-caption,.image-block,.photo-block,[itemtype$="/ImageObject"]');
+    const caption = figure.find('figcaption,.wp-caption-text,.image-caption,.photo-caption,[itemprop=caption]').first();
     const scoped = figure.length && figure.find('img').length === 1;
     const figureText = limited((scoped ? caption.text() : '') || image.attr('data-caption'));
     const alt = limited(image.attr('alt'), 230);
@@ -532,7 +639,7 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     if (!src || (!figureText && !alt) || (!figureText && /^(logo|icon|banner|avatar|placeholder|thumbnail|foto|imagem|image|photo)\s*\d*$/i.test(alt))) return [];
     const creditNode = scoped ? figure.find('[itemprop=creator],[itemprop=creditText],.photo-credit,.credit').first() : $();
     return [{
-      src, figureText, alt,
+      src, alternates, figureText, alt,
       credit: limited(creditNode.attr('content') || creditNode.text() || image.attr('data-credit') ||
         figureText.match(/(?:^|·\s*)(?:foto|photograph|photo|imagem|cr[eé]dito)\s*:\s*([^·|;]+)/i)?.[1], 160),
       date: limited(scoped ? figure.find('[itemprop=dateCreated],time[datetime]').first().attr('datetime') ||
@@ -587,7 +694,9 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
         description,
       }, rights);
       if (imageUsage.some(privateThumbnailGrant)) photo.previewAllowed = true;
-      return [photo];
+      const dimensions = sourceSize(record.width, record.height);
+      const alternateFiles = figure?.alternates.filter(file => !figures.some(candidate => candidate.src === file && candidate !== figure));
+      return [{ ...photo, ...(dimensions ? { sourceSize: dimensions } : {}), ...(alternateFiles?.length ? { alternateFiles } : {}) }];
     });
 }
 
@@ -626,8 +735,110 @@ export function parseBrasilianaItem(html: string, url: string, $ = load(html)): 
   }, itemRights(url, permission, terms.join(' · ').slice(0, 1100), flags, permission ? 'item-record' : 'lead'));
 }
 
+const archiveIdentifier = (url: URL) => url.hostname === 'archive.org'
+  ? url.pathname.match(/^\/details\/([a-zA-Z0-9._-]{1,150})\/?$/)?.[1] : undefined;
+const privateArchiveField = (value: unknown) => value === true || value === 1 || /^(true|yes|1)$/i.test(string(value));
+const sourceSize = (width: unknown, height: unknown) => {
+  const w = Number(width), h = Number(height);
+  if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w < 1 || h < 1 || w > 50_000 || h > 50_000) return undefined;
+  return { width: w, height: h };
+};
+
+async function archiveImages(id: string, http: PublicHttp): Promise<PhotoCandidate[]> {
+  const item = object(await http.json(new URL('https://archive.org/metadata/' + id)));
+  const meta = object(item.metadata);
+  if (meta.identifier !== id || privateArchiveField(item.is_dark) || privateArchiveField(meta['access-restricted-item']) ||
+      !['image', 'software', 'texts'].includes(string(meta.mediatype))) return [];
+  const source = 'https://archive.org/details/' + id;
+  const title = limited(meta.title, 230);
+  if (!title) return [];
+  const list = array(item.files).slice(0, 200).map(object).flatMap(file => {
+    const name = string(file.name);
+    const size = Number(file.size || 0);
+    if (file.source !== 'original' || privateArchiveField(file.private) || !name || name.startsWith('/') ||
+        name.split('/').some(part => !part || part === '.' || part === '..') || /(?:^|[\s_.-])(thumb(?:nail)?|__ia_thumb|cover_artwork_stub)(?:[\s_.-]|$)/i.test(name) ||
+        !rasterFile.test(name) || size > PHOTO_BYTES_MAX) return [];
+    return [{ name, size, dimensions: sourceSize(file.width, file.height) }];
+  });
+  const names = new Set();
+  return list.sort((a, b) => b.size - a.size).slice(0, 6).flatMap(file => {
+    if (names.has(file.name)) return [];
+    names.add(file.name);
+    const name = file.name.split('/').at(-1)!.replace(rasterFile, '').replace(/[_-]+/g, ' ');
+    const soleImage = list.length === 1 && meta.mediatype === 'image';
+    const imageUrl = clean('/download/' + id + '/' + file.name.split('/').map(encodeURIComponent).join('/'), source);
+    if (!imageUrl) return [];
+    // The Internet Archive catalog verifies file provenance. Uploader item metadata does not verify ownership
+    // of the artwork inside an image, software package or scanned publication.
+    const candidate = evidence(source, { imageUrl, title: soleImage ? title : limited(name, 230),
+      description: soleImage ? limited(meta.description, 1500) : '', creator: limited(string(meta.creator) || array(meta.creator).map(string).join(', '), 180),
+      date: limited(meta.date, 100) });
+    return [{ ...candidate, ...(file.dimensions ? { sourceSize: file.dimensions } : {}),
+      ...(!soleImage ? { pageContextOnly: true } : {}) }];
+  });
+}
+
 const archiveAdapters = [artInstitute, libraryOfCongress, metMuseum];
-const Openverse = z.object({ results: z.array(z.object({ foreign_landing_url: z.string().nullish() })).max(50) });
+const OpenverseRecord = z.object({ foreign_landing_url: z.string().nullish(), title: z.string().nullish(), creator: z.string().nullish(),
+  width: z.number().nullish(), height: z.number().nullish(), filesize: z.number().nullish(), url: z.string().nullish(),
+  license: z.string().nullish(), license_url: z.string().nullish(), source: z.string().nullish(), mature: z.boolean().nullish(),
+  tags: z.array(z.object({ name: z.string() })).max(250).nullish() });
+const excludedImageIndexHosts = /(?:^|\.)(?:stocksnap\.io|pixabay\.com|pexels\.com|unsplash\.com|depositphotos\.com|shutterstock\.com|rawpixel\.com)$/i;
+
+function rankIndex(results: unknown, base: string, subject: string, creator = '') {
+  const identity = normalized(subject);
+  const wantedCreator = normalized(creator);
+  const alternate: string[] = [];
+  const ranked = array(object(results).results).slice(0, 30).flatMap(value => {
+    const parsed = OpenverseRecord.safeParse(value);
+    if (!parsed.success || parsed.data.mature) return [];
+    const item = parsed.data;
+    const landing = clean(item.foreign_landing_url, base);
+    if (!landing) return [];
+    const original = new URL(landing);
+    const title = normalized(item.title?.slice(0, 230) || '');
+    if (commonsFile(original)) {
+      let path = '';
+      try { path = decodeURIComponent(original.pathname); } catch { return []; }
+      if (contains(title, identity) || contains(normalized(path), identity)) alternate.push(landing);
+      return [];
+    }
+    if (!originalHost(landing, subject) || excludedImageIndexHosts.test(original.hostname)) return [];
+    const author = normalized(item.creator?.slice(0, 180) || '');
+    const tags = normalized((item.tags || []).slice(0, 12).map(tag => tag.name).join(' '));
+    const dimensions = sourceSize(item.width, item.height);
+    const file = clean(item.url, landing);
+    const score = (title === identity ? 12 : contains(title, identity) ? 8 : contains(tags, identity) ? 2 : 0)
+      + (wantedCreator && contains(author, wantedCreator) ? 5 : 0)
+      + (dimensions ? Math.min(dimensions.width, dimensions.height) >= 600 ? 4 : -3 : 0)
+      + (file && !/openverse\.(?:org|engineering)$/.test(new URL(file).hostname) && rasterFile.test(new URL(file).pathname) ? 2 : 0)
+      + (item.filesize && item.filesize > PHOTO_BYTES_MAX ? -2 : 0)
+      + (item.license_url && /^(cc0|pdm|by)$/i.test(item.license || '') ? 1 : 0);
+    return [{ landing, origin: original.hostname.replace(/^www\./, ''), file, dimensions, score }];
+  }).sort((a, b) => b.score - a.score);
+  const shortlist: typeof ranked = [];
+  const used = new Set<string>();
+  const originCount = new Map<string, number>();
+  for (const result of ranked) {
+    const canonical = originalPageKey(result.landing);
+    if (used.has(canonical) || (originCount.get(result.origin) || 0) >= 3) continue;
+    used.add(canonical);
+    originCount.set(result.origin, (originCount.get(result.origin) || 0) + 1);
+    shortlist.push(result);
+    if (shortlist.length >= 7) break;
+  }
+  return { shortlist, secondary: [...new Set(alternate)].slice(0, 1) };
+}
+
+export function originalPageKey(value: string) {
+  const url = new URL(value);
+  for (const key of [...url.searchParams.keys()]) {
+    if (/^(?:utm_.+|fbclid|gclid)$/i.test(key)) url.searchParams.delete(key);
+  }
+  return url.href.replace(/\/$/, '');
+}
+
+export type IndexHint = { landing: string; file: string; dimensions?: NonNullable<PhotoCandidate['sourceSize']> };
 
 export class OriginalSources {
   readonly http: PublicHttp;
@@ -639,25 +850,16 @@ export class OriginalSources {
     return factualExcerpt(stripLayout(reply.bytes.toString('utf8')), phrase) || null;
   }
 
-  async searchIndex(query: string, subject: string, creator?: string) {
+  async searchIndex(query: string, subject: string, creator?: string, onHints?: (hints: IndexHint[]) => void) {
     const url = new URL('https://api.openverse.org/v1/images/');
     const exact: Record<string, string> = creator ? { title: query.slice(0, 200), creator: creator.slice(0, 200) } : { q: query.slice(0, 200) };
-    url.search = new URLSearchParams({ ...exact, license: 'cc0,pdm,by', page_size: '5', filter_dead: 'true' }).toString();
+    url.search = new URLSearchParams({ ...exact, license: 'cc0,pdm,by', page_size: '16', filter_dead: 'true' }).toString();
     return measured('openverse', 'original_leads', async () => {
-      const secondary: string[] = [];
-      const sources = Openverse.parse(await this.http.json(url)).results.flatMap(result => {
-        const normalizedUrl = clean(result.foreign_landing_url, url.href);
-        if (!normalizedUrl) return [];
-        const original = new URL(normalizedUrl);
-        if (commonsFile(original)) {
-          let title = '';
-          try { title = decodeURIComponent(original.pathname); } catch { return []; }
-          if (contains(normalized(title), normalized(subject))) secondary.push(normalizedUrl);
-          return [];
-        }
-        return originalHost(normalizedUrl, subject) ? [normalizedUrl] : [];
-      });
-      return [...sources, ...secondary.slice(0, 1)];
+      const batch = await this.http.json(url);
+      if (!Array.isArray(object(batch).results)) throw new AppError(502, 'index_response', 'The image index returned an unexpected response.');
+      const { shortlist, secondary } = rankIndex(batch, url.href, subject, creator);
+      onHints?.(shortlist.map(({ landing, file, dimensions }) => ({ landing, file, dimensions })));
+      return [...shortlist.map(result => result.landing), ...secondary];
     });
   }
 
@@ -695,8 +897,13 @@ export class OriginalSources {
       .map(record => clean(object(record).id, url.href)).filter(link => /^https:\/\/www\.loc\.gov\/item\//.test(link)));
   }
 
-  async originals(url: string, subject: string): Promise<PhotoEvidence[]> {
+  async originals(url: string, subject: string): Promise<PhotoCandidate[]> {
     const parsed = publicUrl(url);
+    if (flickrHost(parsed) && parsed.pathname.includes('/sizes/') && flickrPath.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.split('/sizes/')[0] + '/';
+    }
+    const identifier = archiveIdentifier(parsed);
+    if (identifier) return archiveImages(identifier, this.http);
     if (commonsFile(parsed)) {
       const photo = await commonsOriginal(parsed, this.http);
       return photo ? [photo] : [];
@@ -707,7 +914,7 @@ export class OriginalSources {
       const photo = await adapter.get(parsed, this.http);
       return photo ? [photo] : [];
     }
-    let source: string, photos: PhotoEvidence[], manifestLinks: string[];
+    let source: string, photos: PhotoCandidate[], manifestLinks: string[];
     {
       const result = await this.http.get(parsed.href, 2_500_000, 'text/html,application/xhtml+xml,application/ld+json,application/json');
       source = result.url;
@@ -716,9 +923,9 @@ export class OriginalSources {
       if (type.includes('json')) return parseManifest(JSON.parse(result.bytes.toString('utf8')), source);
       if (!/text\/html|application\/xhtml\+xml/.test(type)) return [];
       const html = stripLayout(result.bytes.toString('utf8'));
-      const flickr = flickrOriginal(html, source);
-      if (flickr) return [flickr];
       const $ = load(html);
+      const flickr = flickrOriginal(html, source, $);
+      if (flickr) return [await flickrLargerVariant($, flickr, this.http)];
       if (rijksItem(new URL(source))) {
         const original = await rijksOriginal($, source, this.http).catch(() => null);
         if (original) return [original];
@@ -743,7 +950,7 @@ export class OriginalSources {
     const failed = manifests.find(response => response.status === 'rejected');
     if (!photos.length && failed && manifests.every(response => response.status === 'rejected')) throw failed.reason;
     const combined = [...manifests.flatMap(response => response.status === 'fulfilled' ? response.value : []), ...photos];
-    const byImage = new Map<string, PhotoEvidence>();
+    const byImage = new Map<string, PhotoCandidate>();
     for (const photo of combined) {
       if (!photo.imageUrl) continue;
       const prior = byImage.get(photo.imageUrl);

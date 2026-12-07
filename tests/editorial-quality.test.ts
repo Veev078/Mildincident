@@ -60,7 +60,7 @@ test('broad selection protects pillars, eras and sources and respects scoped req
   assert.equal(broad.filter(({ idea }) => idea.commission.sketch.era === 'historical').length, 1);
   assert.equal(broad.filter(({ idea }) => idea.commission.sketch.timely).length, 1);
   assert.equal(new Set(broad.map(({ idea }) => idea.commission.sketch.pillar)).size, 3);
-  assert.equal(wideningFor(broad, true), null);
+  assert.equal(wideningFor(broad, true)?.needsReusableCover, false);
   assert.equal(selectIdeas(pool, [], false).filter(({ idea }) => idea.commission.sketch.era === 'historical').length, 2);
   assert.equal(isBroadBrief({ preset: brazil, previous: [], direction: '' }), true);
   assert.equal(isBroadBrief({ preset: brazil, previous: [], direction: '1970s cinema' }), false);
@@ -154,6 +154,7 @@ test('sparse verification requires agreement between the original and visibly tr
 
 test('review filters a repeated archive cluster before cover requests and widens once on a thin batch', async t => {
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  t.mock.method(live.model, 'scout', async () => ({ raw: 0, leads: [] }));
   const jpeg = await sharp({ create: { width: 800, height: 900, channels: 3, background: '#816344' } }).jpeg().toBuffer();
   const sketch = (subject: string, page: string, pillar: 'design' | 'music' | 'digital-life') => pitched({
     ...base, subject, title: subject, aliases: [], sources: [{ ...evidence, url: page }],
@@ -199,6 +200,7 @@ test('review filters a repeated archive cluster before cover requests and widens
 
 test('unavailable independent review does not surface unreviewed pitches or fetch cover files', async t => {
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  t.mock.method(live.model, 'scout', async () => ({ raw: 0, leads: [] }));
   t.mock.method(live.model, 'discover', async () => [pitched(base, source)]);
   t.mock.method(live.sources, 'support', async () => 'Factual material');
   t.mock.method(live.model, 'review', async () => { throw new Error('service unavailable'); });
@@ -239,14 +241,56 @@ test('original extraction, bad downloads, bounded sparse verification and rights
     quality: 8, viewpoint: 'document',
   }));
   const result = await live.photos(storyFor(idea), '', undefined);
-  assert.deepEqual(result.feedback.stages, { pageFailures: 1, records: 3, downloaded: 2, imageFailures: 1,
+  const { elapsedMs, ...stages } = result.feedback.stages!;
+  assert.ok(typeof elapsedMs === 'number' && elapsedMs >= 0);
+  assert.deepEqual(stages, { pageFailures: 1, records: 3, downloaded: 2, imageFailures: 1,
     undersized: 0, visionChecks: 2, visionFailures: 0, exact: 1, ready: 1, previews: 1 });
   assert.equal(result.assets.find(result => result.evidence.title === 'Untitled')?.bytes, null);
   assert.equal(result.assets.find(result => result.evidence.title === 'Festa do Papel')?.evidence.relevance, 'exact');
 });
 
+test('photo research tries a source-declared full frame and never downloads an index-only file', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const idea = { ...base, kind: 'object' as const, subject: 'Northern Lights controller', aliases: [], date: '1981', place: 'Recife',
+    visuals: { ...base.visuals, leads: [{ url: source, note: 'Original controller photograph' }] } };
+  const small = source + '/display.jpg';
+  const large = source + '/original.jpg';
+  const indexed = 'https://index.example.org/copy.jpg';
+  const frame = { ...fixturePhoto(base, 0), source, title: idea.subject, imageUrl: small, alternateFiles: [large] };
+  const resized = await sharp({ create: { width: 350, height: 500, channels: 3, background: '#7d6050' } }).jpeg().toBuffer();
+  const original = await sharp({ create: { width: 800, height: 1200, channels: 3, background: '#7d6050' } }).jpeg().toBuffer();
+  t.mock.method(live.model, 'leads', async () => []);
+  t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'searchIndex', async (_query: string, _subject: string, _creator: string | undefined,
+    hints: (entries: import('../server/providers/sources.ts').IndexHint[]) => void) => {
+    hints([{ landing: source + '?utm_medium=feed', file: indexed, dimensions: { width: 3137, height: 4200 } },
+      { landing: source, file: small, dimensions: { width: 350, height: 500 } }]);
+    return [source + '?utm_medium=feed'];
+  });
+  const pages: string[] = [];
+  t.mock.method(live.sources, 'originals', async (url: string) => { pages.push(url); return [frame]; });
+  const requests: string[] = [];
+  t.mock.method(live.sources.http, 'get', async (url: string) => {
+    requests.push(url);
+    assert.notEqual(url, indexed);
+    return { url, bytes: url === large ? original : resized, contentType: 'image/jpeg' };
+  });
+  t.mock.method(live.model, 'inspect', async () => ({
+    verdict: 'consistent', visibleIdentity: idea.subject, detail: 'The item marking confirms the controller.', quality: 8, viewpoint: 'detail',
+  }));
+  const result = await live.photos(storyFor(idea), '', undefined);
+  assert.deepEqual(pages, [source]);
+  assert.deepEqual(requests, [small, large]);
+  assert.equal(result.assets[0].evidence.imageUrl, large);
+  assert.equal('alternateFiles' in result.assets[0].evidence, false);
+  assert.equal(result.feedback.stages?.visualIndexMatches, 1);
+  assert.equal(result.feedback.stages?.variantFetches, 1);
+  assert.equal(result.feedback.stages?.ready, 1);
+});
+
 test('Discover decodes an article image but keeps it a research lead when the specific frame is undocumented', async t => {
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  t.mock.method(live.model, 'scout', async () => ({ raw: 0, leads: [] }));
   const candidate = pitched({ ...base, sources: [evidence],
     visuals: { ...base.visuals, leads: [{ url: source, note: 'The publisher labels this as the lead image.' }] } }, source);
   const jpeg = await sharp({ create: { width: 900, height: 900, channels: 3, background: '#89443b' } }).jpeg().toBuffer();

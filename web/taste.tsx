@@ -41,6 +41,28 @@ export function TasteEditor({ endpoint, preset }: { endpoint: string; preset: Pr
         const suggested = await api<Omit<TasteRevision, 'savedAt'>>(path('/draft'), { method: 'POST' });
         setEdit({ ...suggested, savedAt: '' }); setNotice('Review the suggested guidance before applying it.');
       })}>Distill saved learning</button>
+      <label>Distill a research PDF <input type="file" accept="application/pdf,.pdf" disabled={busy}
+        onChange={event => {
+          const chosen = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (!chosen) return;
+          void request(async () => {
+            const file = new File([chosen], chosen.name, { type: 'application/pdf' });
+            const suggested = await api<Omit<TasteRevision, 'savedAt'>>(path('/draft'), { method: 'POST', body: file });
+            setEdit({ ...suggested, savedAt: '' });
+            setNotice('Review the PDF findings and profile changes before saving.');
+          });
+        }} />
+        <span className="note">Searchable PDF up to 6 MB and 120 pages. Studio saves the summary with your profile.</span>
+      </label>
+      {!!edit.reports?.length && <details className="sources"><summary>Research summaries</summary>
+        {edit.reports.map(report => <article key={report.fingerprint}>
+          <h3>{report.name} <small>{report.pages} {report.pages === 1 ? 'page' : 'pages'}</small></h3>
+          <p><strong>Observation</strong> {report.observations}</p>
+          <p><strong>Experiment</strong> {report.experiment}</p>
+          <p><strong>Limits</strong> {report.limitations}</p>
+        </article>)}
+      </details>}
       <div className="form-columns">{Object.entries(fields).map(([key, title]) => {
         const field = key as keyof TasteDirections;
         return <label key={field}>{title}<textarea rows={2} maxLength={420} value={edit.directions[field]}

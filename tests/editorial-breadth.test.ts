@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EditorialSketch } from '../shared/domain.ts';
 import { configuration, presets } from '../server/config.ts';
-import { batchDiversity, isBroadBrief, projectLed, reviewResult, selectIdeas, sourceHost, wideningFor, type ReviewCandidate } from '../server/editorial-selection.ts';
-import { LiveEditorial } from '../server/providers/editorial.ts';
+import { batchDiversity, isBroadBrief, projectLed, reviewResult, selectIdeas, sourceHost, wideningFor, type ReviewCandidate, type ScoutLead, type ScoutPlan } from '../server/editorial-selection.ts';
+import { LiveEditorial, type DiscoveryReport } from '../server/providers/editorial.ts';
 import { fixtureIdeas } from '../server/providers/fixtures.ts';
 import type { OpenAIEditorial } from '../server/providers/openai.ts';
 import { assessment, pitched } from './editorial-fixtures.ts';
@@ -21,6 +21,7 @@ const entry = (subject: string, host: string, sketch: Partial<EditorialSketch> =
 
 test('broad discovery constrains actual project profiles and research origins after review', async t => {
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  t.mock.method(live.model, 'scout', async () => ({ raw: 0, leads: [] }));
   const planned = [
     entry('The improvised cinema seats', 'film.scene.com.br', { pillar: 'film' }),
     entry('The workshop with red walls', 'workshop.example.org', { pillar: 'design' }),
@@ -52,6 +53,7 @@ test('broad discovery constrains actual project profiles and research origins af
 
 test('widening can make an earlier reviewed pitch the better thematic fit', async t => {
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  t.mock.method(live.model, 'scout', async () => ({ raw: 0, leads: [] }));
   const film = entry('The empty cinema balcony', 'film-example.org', { pillar: 'film', era: 'historical' }).idea;
   const fashion = entry('The jacket men borrowed', 'fashion-example.org', { pillar: 'fashion', era: 'historical' }).idea;
   const current = entry('Sunday screenings in a garage', 'theatre-example.org', { pillar: 'film', era: 'contemporary' }).idea;
@@ -80,7 +82,7 @@ test('broad and scoped briefs treat composition differently without weakening in
   ];
   const broad = selectIdeas(pool, [], true);
   assert.deepEqual(batchDiversity(broad), { pitches: 3, pillars: 3, eras: 3, sourceOrigins: 3, projects: 1, photography: 0 });
-  assert.equal(wideningFor(broad, true), null);
+  assert.ok(wideningFor(broad, true));
   assert.equal(selectIdeas(pool, [], false).filter(({ idea }) => projectLed(idea)).length, 2);
   assert.equal(isBroadBrief({ preset: { ...brazil, id: 'brazil-copy' }, direction: '', previous: [] }), true);
   assert.equal(isBroadBrief({ preset: brazil, direction: 'Somente capas de discos de samba de 1970', previous: [] }), false);
@@ -101,4 +103,62 @@ test('broad and scoped briefs treat composition differently without weakening in
   assert.equal(reviewResult(candidate, { ...convincing, scores: { ...convincing.scores, novelty: 1 } }).decision, 'REJECT');
   const generic = { ...idea, title: 'Uma breve história da criatividade popular' };
   assert.equal(reviewResult({ ...candidate, idea: generic }, convincing).decision, 'HOLD');
+});
+
+test('a thirty-lead broad intake deduplicates before grounding and independently reviews only developed pitches', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const pillars = ['music', 'art', 'digital-life', 'sport', 'design', 'film'] as const;
+  const formats = ['object', 'visual-mystery', 'hidden-detail'] as const;
+  const introduced: ScoutLead[] = [];
+  t.mock.method(live.model, 'scout', async (_request: unknown, plan: ScoutPlan) => {
+    assert.equal(plan.limit, 10);
+    const group = introduced.length / 10;
+    const leads = Array.from({ length: plan.limit }, (_, index): ScoutLead => {
+      const offset = 10 * group + index;
+      return { subject: index === 0 ? 'The patched festival shoes' : 'Cultural detail ' + offset,
+        family: index === 0 ? 'Patched festival shoes' : 'Family ' + offset,
+        detail: 'A maker changed how the object remained usable after its first repair.',
+        source: 'https://sample-source-' + offset + '.org/item',
+        visualSource: 'https://sample-source-' + offset + '.org/frame', visual: 'The maker shows the join.',
+        pillar: pillars[offset % pillars.length], era: offset % 3 === 1 ? 'historical' : 'contemporary',
+        mechanism: 'creative-decision', pathway: plan.pathways[0] };
+    });
+    introduced.push(...leads);
+    return { raw: leads.length, leads };
+  });
+  const developed = new Set<ScoutLead>();
+  t.mock.method(live.model, 'discover', async (...[, , widening, grounding]: Parameters<OpenAIEditorial['discover']>) => {
+    assert.ok(grounding && grounding.leads.length <= (widening ? 8 : 15));
+    for (const lead of grounding.leads) {
+      assert.ok(!developed.has(lead));
+      developed.add(lead);
+    }
+    return grounding.leads.slice(0, grounding.limit).map(({ subject, source, pillar, era }, index) => {
+      const { idea } = entry(subject, new URL(source).hostname, { pillar, era });
+      return { ...idea, commission: { ...idea.commission, format: formats[index % formats.length] } };
+    });
+  });
+  t.mock.method(live.sources, 'support', async () => 'The original publisher documents one specific repair decision.');
+  const reviewed: number[] = [];
+  t.mock.method(live.model, 'review', async (candidates: ReviewCandidate[]) => {
+    reviewed.push(candidates.length);
+    return candidates.map(candidate => {
+      const { pillar, era, grain } = candidate.idea.commission.sketch;
+      return assessment(candidate.id, candidate.idea.sources[0].url, { classification: { pillar, era, grain },
+        decision: candidate.id === 1 ? 'REJECT' : 'PASS' });
+    });
+  });
+  t.mock.method(live.sources, 'originals', async () => []);
+  t.mock.method(live.sources, 'searchArchive', async () => []);
+  let report: DiscoveryReport | undefined;
+  const output = await live.discover({ preset: brazil, direction: '', previous: [] }, result => { report = result; });
+  assert.deepEqual(reviewed, [8, 4]);
+  assert.equal(report?.rawLeads, 30);
+  assert.equal(report?.uniqueLeads, 28);
+  assert.equal(report?.developedLeads, 23);
+  assert.equal(report?.passed, 10);
+  assert.equal(report?.rejected, 2);
+  assert.equal(report?.coverAttempts, 0);
+  assert.ok(output.length >= 4 && output.length <= 5);
+  assert.ok(new Set(output.map(idea => idea.commission.sketch.pillar)).size >= 3);
 });

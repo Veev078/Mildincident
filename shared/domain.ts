@@ -80,6 +80,12 @@ export const mediaSchema = z.object({
 export const permissionSchema = z.object({
   url: httpsUrl, holder: text(180), grant: z.string().trim().min(40).max(1100),
 });
+export const privatePermissionSchema = z.object({
+  kind: z.literal('private'), channel: z.enum(['email', 'direct-message']), holder: text(180),
+  grant: z.string().trim().min(40).max(3000), attribution: text(230),
+  use: z.enum(['organic', 'organic-and-paid']), receivedOn: z.iso.date(), expiresOn: z.iso.date().nullable(),
+  verifiedSender: z.literal(true),
+}).strict();
 export type Idea = z.infer<typeof ideaSchema> & {
   batch?: string;
   batchRank?: number;
@@ -115,6 +121,7 @@ export type Frame = z.infer<typeof frameSchema>;
 export type Slide = z.infer<typeof slideSchema>;
 export type Media = z.infer<typeof mediaSchema>;
 export type PermissionInput = z.infer<typeof permissionSchema>;
+export type PrivatePermissionInput = z.infer<typeof privatePermissionSchema>;
 export type StoryStatus = 'candidate' | 'approved' | 'declined';
 export type Relevance = 'exact' | 'contextual' | 'uncertain' | 'rejected';
 export type RightsStatus = 'ready' | 'research' | 'attention';
@@ -160,12 +167,16 @@ export const emptyCreative = (): Creative => ({
 });
 export type Brand = { id: string; name: string };
 export type RightsEvidence = {
-  kind: 'item-record' | 'image-object' | 'permission' | 'owned-upload' | 'lead';
+  kind: 'item-record' | 'image-object' | 'permission' | 'private-grant' | 'owned-upload' | 'lead';
   url: string;
   license: string;
   statement: string;
   flags: string[];
   checkedAt: string;
+  privateGrant?: {
+    holder: string; recipient: string; assetHash: string; channel: 'email' | 'direct-message';
+    use: 'organic' | 'organic-and-paid'; attribution: string; receivedOn: string; expiresOn: string | null;
+  };
 };
 export type PhotoEvidence = {
   source: string;
@@ -180,7 +191,7 @@ export type PhotoEvidence = {
   itemSubject?: string;
   pageContextOnly?: boolean;
   verifiedContext?: string;
-  medium?: 'digital-artifact';
+  medium?: 'digital-artifact' | 'concept-render';
   fileState?: 'unavailable' | 'unverified' | 'small' | 'verified';
   previewAllowed?: boolean;
   vision: boolean;
@@ -253,5 +264,6 @@ export type ResearchFeedback = {
   unavailable: string[];
   shots?: string[];
   stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
-    visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number };
+    visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number;
+    contextual?: number; reuseBlocked?: number; rejected?: number; visualIndexMatches?: number; variantFetches?: number; elapsedMs?: number };
 };

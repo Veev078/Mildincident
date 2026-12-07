@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { presets } from '../server/config.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { PublicHttp } from '../server/providers/http.ts';
-import { flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
+import { flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../server/rights.ts';
 
 const [idea] = fixtureIdeas(presets[0], '', []);
@@ -202,4 +202,100 @@ test('a secondary Commons record uses server-returned file identity, dimensions 
   const [asset] = await instance.originals('https://commons.wikimedia.org/wiki/File:Named_cultural_object.jpg', 'Named cultural object');
   assert.equal(asset.creator, 'Original maker');
   assert.equal(imageRights({ ...asset, relevance: 'exact' }, true).status, 'ready');
+});
+
+test('Openverse prioritizes subject-specific original-file hints without treating index reuse claims as evidence', async t => {
+  const instance = new OriginalSources(new PublicHttp([], 'test'));
+  const portrait = 'https://studio.example.org/works/arcade-cabinet';
+  const jpeg = 'https://studio.example.org/full/cabinet.jpg';
+  t.mock.method(instance.http, 'json', async (url: URL) => {
+    assert.equal(url.searchParams.get('page_size'), '16');
+    return { results: [
+      { foreign_landing_url: source, title: 'Unrelated poster', width: 120, height: 80, license: 'by' },
+      { foreign_landing_url: 'https://pixabay.com/stock', title: 'Arcade cabinet', width: 1600, height: 1600 },
+      { foreign_landing_url: portrait, title: 'Arcade cabinet', creator, width: 1400, height: 1600, url: jpeg, license: 'by', license_url: deed },
+    ] };
+  });
+  const received: import('../server/providers/sources.ts').IndexHint[] = [];
+  assert.deepEqual(await instance.searchIndex('arcade cabinet brochure', 'Arcade cabinet', undefined, hints => received.push(...hints)), [portrait, source]);
+  assert.deepEqual(received[0], { landing: portrait, file: jpeg, dimensions: { width: 1400, height: 1600 } });
+  t.mock.method(instance.http, 'get', async () => ({ url: portrait, contentType: 'text/html', bytes: Buffer.from(
+    script({ '@type': 'ImageObject', name: 'Arcade cabinet', contentUrl: jpeg, creator }),
+  ) }));
+  const [asset] = await instance.originals(portrait, 'Arcade cabinet');
+  assert.equal(imageRights({ ...asset, relevance: 'exact', vision: true }, true).status, 'research');
+});
+
+test('public Flickr variants keep the photo identity and never generate larger-size secrets', async t => {
+  const item = 'https://www.flickr.com/photos/original/12345/';
+  const size = item + 'sizes/l/';
+  const small = 'https://live.staticflickr.com/1/12345_asdf_b.jpg';
+  const large = 'https://live.staticflickr.com/1/12345_separate_h.jpg';
+  const foreign = 'https://live.staticflickr.com/1/22222_other_k.jpg';
+  const instance = new OriginalSources(new PublicHttp([], 'test'));
+  const requests: string[] = [];
+  t.mock.method(instance.http, 'get', async (url: string) => {
+    requests.push(url);
+    const html = url === size ? `<img src="${large}" width="1600"><img src="${foreign}" width="2048">` :
+      `<meta property="og:title" content="The studio on Thursday"><meta name="author" content="${creator}">` +
+      `<meta property="og:image" content="${small}"><a href="${size}">See sizes</a><a rel="license" href="${deed}">CC BY</a>`;
+    return { url, contentType: 'text/html', bytes: Buffer.from(html) };
+  });
+  const [asset] = await instance.originals(item, 'The studio on Thursday');
+  assert.deepEqual(requests, [item, size]);
+  assert.equal(asset.imageUrl, large);
+  assert.deepEqual(asset.alternateFiles, [small]);
+  assert.equal(imageRights({ ...asset, relevance: 'exact', vision: true }, true).status, 'ready');
+  const footerOnly = flickrOriginal(`<meta property="og:title" content="Picture"><meta property="og:image" content="${small}">` +
+    `<footer><a rel="license" href="${deed}">Website licence</a></footer>`, item)!;
+  assert.equal(footerOnly.rights.kind, 'lead');
+});
+
+test('IIIF selections request bounded derivatives and require reuse on the specific image body', () => {
+  const service = 'https://images.example.org/iiif/illustration';
+  const illustration = { type: 'Image', id: service + '/full/max/0/default.jpg', width: 1200, height: 3000,
+    service: [{ type: 'ImageService3', id: service }], rights: deed };
+  const manifest = {
+    '@context': 'https://iiif.io/api/presentation/3/context.json', type: 'Manifest', label: { en: ['Original design'] }, rights: deed,
+    metadata: [{ label: { en: ['Artist'] }, value: { en: [creator] } }],
+    items: [{ items: [{ items: [{ motivation: 'painting', body: { type: 'Choice', items: [illustration,
+      { type: 'Image', id: service + '/alternate.jpg', width: 800, height: 1400 },
+      { ...illustration, service: [{ type: 'ImageService3', id: service, service: [{ type: 'AuthAccessService2' }] }] },
+    ] } }] }] }],
+  };
+  const [published, research, ...additional] = parseManifest(manifest, 'https://publisher.example.org/manifest');
+  assert.deepEqual(additional, []);
+  assert.equal(published.imageUrl, service + '/full/720,/0/default.jpg');
+  assert.deepEqual(published.alternateFiles, [illustration.id]);
+  assert.equal(imageRights({ ...published, relevance: 'exact', vision: true }, true).status, 'ready');
+  assert.equal(imageRights({ ...research, relevance: 'exact', vision: true }, true).status, 'research');
+});
+
+test('Internet Archive item data finds public original images without inheriting uploader reuse assertions', async t => {
+  const root = 'https://archive.org/details/local-club-poster';
+  const instance = new OriginalSources(new PublicHttp([], 'test'));
+  t.mock.method(instance.http, 'json', async (url: URL) => {
+    assert.equal(url.href, 'https://archive.org/metadata/local-club-poster');
+    return {
+      metadata: { identifier: 'local-club-poster', title: 'Local club poster', mediatype: 'image', creator, licenseurl: deed },
+      files: [{ name: 'original scan.jpg', source: 'original', size: '49001', width: '1200', height: '1750' },
+        { name: '__ia_thumb.jpg', source: 'original' }, { name: 'restricted.jpg', source: 'original', private: 'true' },
+        { name: 'derived.jpg', source: 'derivative' }, { name: '../odd.jpg', source: 'original' }],
+    };
+  });
+  const [asset, ...others] = await instance.originals(root, 'Local club poster');
+  assert.deepEqual(others, []);
+  assert.equal(asset.imageUrl, 'https://archive.org/download/local-club-poster/original%20scan.jpg');
+  assert.deepEqual(asset.sourceSize, { width: 1200, height: 1750 });
+  assert.equal(asset.rights.kind, 'lead');
+});
+
+test('generic catalogue titles need an identifying detail, maker and context, or a distinct record identifier', () => {
+  const object = { ...idea, kind: 'object' as const, subject: 'Vase', aliases: ['Vase'], date: '1921', place: 'Recife', context: [creator] };
+  const photo = { ...fixturePhoto(object, 0), date: '1921', title: 'Vase', description: '', creator };
+  assert.equal(identify(object, photo).relevance, 'uncertain');
+  assert.equal(identify(object, { ...photo, description: 'From Recife' }).relevance, 'exact');
+  assert.equal(identify({ ...object, aliases: ['RR 1921 A42'] }, { ...photo, description: 'Object RR 1921 A42' }).relevance, 'exact');
+  const [render] = parseOriginalPage(script({ '@type': 'ImageObject', name: 'Concept render of an auditorium', contentUrl: '/view.jpg' }), source);
+  assert.equal(render.medium, 'concept-render');
 });
