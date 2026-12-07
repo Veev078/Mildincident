@@ -70,22 +70,27 @@ function closeWording(a: string, b: string) {
 }
 
 function sameLead(lead: ScoutLead, previous: DiscoveryHistory) {
-  return Boolean(previous.family && closeWording(lead.family, previous.family)) ||
-    [previous.subject, previous.title || '', ...(previous.aliases || [])].some(name => closeWording(lead.subject, name));
+  const names = [previous.subject, previous.title || '', ...(previous.aliases || [])];
+  if (names.some(name => closeWording(lead.subject, name))) return true;
+  if (!previous.family || !closeWording(lead.family, previous.family)) return false;
+  const existing = keyWords(previous.subject);
+  const identity = keyWords(lead.subject);
+  const overlap = [...identity].filter(word => existing.has(word)).length;
+  return overlap >= 2 && overlap / Math.min(existing.size, identity.size) >= .65;
 }
 
 export function screenLeads(leads: ScoutLead[], history: DiscoveryHistory[]) {
   const selected: ScoutLead[] = [];
-  const urls = new Set<string>();
+  const urls = new Map<string, number>();
   // A scout entry is a lead, not a grounded idea. Only inspect its language and cited route here.
   const ranked = [...leads].sort((a, b) => Number(Boolean(b.visualSource && b.visual)) - Number(Boolean(a.visualSource && a.visual)));
   for (const lead of ranked) {
     const url = new URL(lead.source);
     const page = url.host + url.pathname.replace(/\/$/, '') + url.search;
-    if (url.pathname === '/' || urls.has(page) || weakHeadline(lead.subject) || metaPitch(lead.detail) ||
+    if (url.pathname === '/' || (urls.get(page) || 0) >= 2 || weakHeadline(lead.subject) || metaPitch(lead.detail) ||
         history.some(previous => sameLead(lead, previous)) || selected.some(previous => sameLead(lead, previous))) continue;
     selected.push(lead);
-    urls.add(page);
+    urls.set(page, (urls.get(page) || 0) + 1);
   }
   return selected;
 }

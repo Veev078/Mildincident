@@ -1,3 +1,4 @@
+import { textSlide, type Slide } from '../shared/domain.ts';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -19,7 +20,7 @@ export type AssetWrite = {
   preview?: Buffer | null;
 };
 export type Snapshot = {
-  target: Target; text: string; slides: Array<{ id: string; checksum: string; alt: string; x: number; y: number }>;
+  target: Target; text: string; slides: Array<Slide & { checksum: string | null; alt: string; native?: boolean }>;
   frame: Media['frame'];
   music?: MusicChoice;
 };
@@ -444,7 +445,9 @@ export class Store {
         const assets = new Map(this.assetList(id).map(asset => [asset.id, asset]));
         if (edit.media.slides.some(slide => {
           const item = assets.get(slide.id);
-          return !item?.hasImage || !['exact', 'contextual'].includes(item.relevance);
+          if (textSlide(slide)) return Boolean(item);
+          return !item?.hasImage || !['exact', 'contextual'].includes(item.relevance) ||
+            Boolean(slide.composition && !item.eligibility.edits);
         })) {
           throw new AppError(400, 'invalid_slides', 'Choose photographs with a verified preview from this story.');
         }
@@ -470,8 +473,8 @@ export class Store {
       const event = edit.decision === 'approved' ? 'approve' : edit.decision === 'declined' ? 'decline' : 'edit';
       this.db.prepare('INSERT INTO preference_events (story_id, brand_id, event, at) VALUES (?, ?, ?, ?)').run(id, brand, event, at);
       const after = this.get(brand, id);
-      const first = edit.media?.slides[0]?.id;
-      const cover = first && first !== story.media.slides[0]?.id ? this.asset(id, first, false).viewpoint : undefined;
+      const first = edit.media?.slides.find(slide => !textSlide(slide))?.id;
+      const cover = first && first !== story.media.slides.find(slide => !textSlide(slide))?.id ? this.asset(id, first, false).viewpoint : undefined;
       this.taste.observe(story, after, cover, Boolean(edit.music && edit.learnedMusic !== false));
       return after;
     });

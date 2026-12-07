@@ -3,15 +3,15 @@ import {
   ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, Image, Layers,
   LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Upload, X,
 } from 'lucide-react';
-import { contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
+import { textSlide, contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type Composition, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
 import { suggestedSequence } from '../shared/production.ts';
-import { prepareCaption } from '../server/rights.ts';
+import { prepareCaption, slideCredit } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
 import { UsageFeedback } from './usage.tsx';
 import { MusicFinishing, MusicPanel, type MusicEdit } from './music.tsx';
-import { storyPitch } from './story-preview.tsx';
 import { Feedback } from './feedback.tsx';
+import { ComposeSlide, compositionDefaults, useCompositionPreview } from './composition.tsx';
 
 type StudioProps = {
   id: string; brand: Brand & { draftTarget: string | null }; data: Bootstrap;
@@ -135,8 +135,11 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const activeTab = tab ?? (ready.length || !research.length ? 'ready' : 'research');
   const libraryAssets = activeTab === 'ready' ? ready : research;
   const chosen = media.slides.flatMap(slide => assets.find(asset => asset.id === slide.id) || []);
-  const activeIndex = Math.min(focusOn, Math.max(0, chosen.length - 1));
-  const displayed = chosen[activeIndex];
+  const activeIndex = Math.min(focusOn, Math.max(0, media.slides.length - 1));
+  const activeSlide = media.slides[activeIndex];
+  const displayed = assets.find(asset => asset.id === activeSlide?.id);
+  const composed = activeSlide?.composition;
+  const compositionPreview = useCompositionPreview(endpoint, media.frame, composed && (textSlide(activeSlide) || displayed?.eligibility.edits) ? activeSlide : undefined);
   const stageReady = displayed?.eligibility.status === 'ready';
   const stageUrl = displayed ? photoPath(endpoint, displayed, stageReady ? media : undefined) : '';
   const [renderedStage, setRenderedStage] = useState('');
@@ -150,7 +153,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const replacement = sequence.slides.flatMap(slide => ready.find(asset => asset.id === slide.id) || [])
     .concat(ready).find(asset => !chosen.some(item => item.id === asset.id));
   const finalCaption = bundle?.approvedCaption ?? prepareCaption(caption,
-    chosen.filter(asset => asset.eligibility.status === 'ready').map(asset => asset.eligibility.credit), bundle?.story.preset.language);
+    chosen.filter(asset => asset.eligibility.status === 'ready').map(asset => slideCredit(asset.eligibility.credit, Boolean(media.slides.find(slide => slide.id === asset.id)?.composition))), bundle?.story.preset.language);
   const captionLength = [...finalCaption].length;
   const provisional = (captionEdit?.basis ?? bundle?.story.creative.captionBasis) === 'provisional';
   const oper = (name: string) => busy.includes(name);
@@ -275,9 +278,24 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     setSuggestion(null);
   }
   function addPhoto(asset: Asset) {
-    if (chosen.some(item => item.id === asset.id) || chosen.length >= 10) return;
+    if (chosen.some(item => item.id === asset.id) || media.slides.length >= 10) return;
     setMedia(current => ({ ...current, slides: [...current.slides, { id: asset.id, x: 50, y: 50 }] }));
-    setFocusOn(chosen.length);
+    setFocusOn(media.slides.length);
+  }
+  function addTextSlide() {
+    if (!bundle || media.slides.length >= 10) return;
+    const idea = bundle.story.idea;
+    const composition: Composition = { ...compositionDefaults, position: 'center', style: 'text', headline: (idea.detail || idea.title).length <= 120
+      ? idea.detail || idea.title : idea.title.slice(0, 120) };
+    setMedia(current => ({ ...current, slides: [...current.slides, { id: crypto.randomUUID(), x: 50, y: 50, composition }] }));
+    setFocusOn(media.slides.length);
+  }
+  function editComposition(composition?: Composition) {
+    setMedia(current => ({ ...current, slides: current.slides.map(slide => {
+      if (slide.id !== activeSlide?.id) return slide;
+      const { composition: _prior, ...photo } = slide;
+      return composition ? { ...photo, composition } : photo;
+    }) }));
   }
   function reorder(index: number, delta: number) {
     const slides = [...media.slides];
@@ -312,8 +330,8 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
       void findPhotos();
       return;
     }
-    setMedia(current => ({ ...current, slides: current.slides.map((slide, i) => i === badIndex ? { id: replacement.id, x: 50, y: 50 } : slide) }));
-    setFocusOn(badIndex);
+    setMedia(current => ({ ...current, slides: current.slides.map(slide => slide.id === blocker?.id ? { id: replacement.id, x: 50, y: 50 } : slide) }));
+    setFocusOn(media.slides.findIndex(slide => slide.id === blocker?.id));
     setNotice('Replacement selected. Save to update the carousel.');
   }
   if (!bundle) return <main className="page secondary-page" id="main-content">
@@ -341,7 +359,8 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
       <div className="studio-title-row"><div>
         <p className="eyebrow">{[preset.name, contentLanguages[preset.language], story.idea.date, story.idea.place].join(' / ')}</p>
         <h1>{story.idea.title}</h1>
-        <p className="story-angle">{storyPitch(story.idea, 36)}</p>
+        <p className="story-angle">{story.idea.angle}</p>
+        {story.idea.detail && story.idea.detail !== story.idea.angle && <p className="story-angle">{story.idea.detail}</p>}
       </div>{!locked && <button className="button primary prepare-button" disabled={dirty || preparing || oper('prepare')} onClick={prepare}>
         {preparing ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
         {preparing ? 'Preparing post…' : preparation && Object.values(preparation.steps).some(step => step.status === 'failed') ? 'Retry missing steps' : 'Prepare post'}</button>}</div>
@@ -370,37 +389,51 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
       <div className="image-column">
         <section className="panel carousel" aria-labelledby="carousel-heading">
           <div className="panel-heading"><div><Layers size={17} /><h2 id="carousel-heading">Carousel</h2></div>
-            {chosen.length > 0 && <span className="eyebrow" aria-live="polite">{activeIndex + 1} / {chosen.length}</span>}</div>
-          {displayed ? <>
+            {media.slides.length > 0 && <span className="eyebrow" aria-live="polite">{activeIndex + 1} / {media.slides.length}</span>}</div>
+          {activeSlide ? <>
             <div className={'stage ' + media.frame}>
-              <AssetImage key={displayed.id} src={stageReady && renderedStage.startsWith('/api' + endpoint + '/assets/' + displayed.id + '/') ? renderedStage : photoPath(endpoint, displayed)}
-                alt={displayed.title} />
-              {chosen.length > 1 && <>
+              {composed ? compositionPreview ? <AssetImage src={compositionPreview} alt={composed.headline} />
+                : <span className="image-unavailable" role="status">{compositionPreview === '' ? 'Preview unavailable' : composed.headline.trim() ? 'Rendering slide…' : 'Enter slide text'}</span>
+                : displayed && <AssetImage key={displayed.id} src={stageReady && renderedStage.startsWith('/api' + endpoint + '/assets/' + displayed.id + '/') ? renderedStage : photoPath(endpoint, displayed)}
+                  alt={displayed.title} />}
+              {media.slides.length > 1 && <>
                 <button className="stage-nav prev" aria-label="Previous slide" disabled={activeIndex === 0} onClick={() => setFocusOn(activeIndex - 1)}><ChevronLeft size={21} /></button>
-                <button className="stage-nav next" aria-label="Next slide" disabled={activeIndex === chosen.length - 1} onClick={() => setFocusOn(activeIndex + 1)}><ChevronRight size={21} /></button>
+                <button className="stage-nav next" aria-label="Next slide" disabled={activeIndex === media.slides.length - 1} onClick={() => setFocusOn(activeIndex + 1)}><ChevronRight size={21} /></button>
               </>}
             </div>
-            <div className="stage-caption"><span>{displayed.title}</span>
-              {stageReady ? <button className="button quiet" aria-expanded={cropOpen} onClick={() => setCropOpen(!cropOpen)}><Scan size={15} /> Crop</button>
-                : <span className={'pill ' + displayed.eligibility.status}>{displayed.eligibility.label}</span>}</div>
+            <div className="stage-caption"><span>{displayed?.title || 'Text slide'}</span>
+              <div className="button-row">
+                {stageReady ? <button className="button quiet" aria-expanded={cropOpen} onClick={() => setCropOpen(!cropOpen)}><Scan size={15} /> Crop</button>
+                  : displayed && <span className={'pill ' + displayed.eligibility.status}>{displayed.eligibility.label}</span>}
+                {(compositionPreview || !composed && stageReady && stageUrl) && <a className="button quiet" href={compositionPreview || stageUrl}
+                  download={'mildincident-slide-' + (activeIndex + 1) + '.jpg'}>Download slide</a>}
+              </div></div>
+            {displayed?.fileState === 'native' && <p className="note composition-controls">Native artifact · {displayed.width} × {displayed.height} pixels</p>}
             {cropOpen && stageReady && <div className="crop-controls">
               <label>Frame <select value={media.frame} disabled={locked} onChange={event => setMedia({ ...media, frame: event.target.value as Media['frame'] })}>
                 <option value="portrait">Portrait · 4:5</option><option value="square">Square · 1:1</option><option value="landscape">Landscape · 1.91:1</option>
               </select></label>
-              {(['x', 'y'] as const).map(axis => <label key={axis}>{axis === 'x' ? 'Horizontal focus' : 'Vertical focus'}
-                <input type="range" min={0} max={100} disabled={locked} value={media.slides[activeIndex][axis]}
+              {displayed?.fileState !== 'native' && (['x', 'y'] as const).map(axis => <label key={axis}>{axis === 'x' ? 'Horizontal focus' : 'Vertical focus'}
+                <input type="range" min={0} max={100} disabled={locked} value={activeSlide[axis]}
                   onChange={event => setMedia({ ...media, slides: media.slides.map((slide, i) => i === activeIndex ? { ...slide, [axis]: Number(event.target.value) } : slide) })} /></label>)}
             </div>}
-            <div className="filmstrip" aria-label="Carousel order">{chosen.map((asset, i) => <div className={'film-slide ' + (activeIndex === i ? 'current' : '')} key={asset.id}>
-              <button className="film-image" aria-label={'View slide ' + (i + 1)} aria-pressed={activeIndex === i} onClick={() => setFocusOn(i)}>
-                <AssetImage src={photoPath(endpoint, asset)} alt="" lazy /><span className="slide-index">{i + 1}</span>
-              </button>
-              {!locked && <div className="reorder">
-                <button aria-label={'Move slide ' + (i + 1) + ' earlier'} disabled={i === 0} onClick={() => reorder(i, -1)}><ChevronLeft size={14} /></button>
-                <button aria-label={'Remove slide ' + (i + 1)} onClick={() => remove(i)}><X size={12} /></button>
-                <button aria-label={'Move slide ' + (i + 1) + ' later'} disabled={i === chosen.length - 1} onClick={() => reorder(i, 1)}><ChevronRight size={14} /></button>
-              </div>}
-            </div>)}</div>
+            {(textSlide(activeSlide) || displayed?.eligibility.edits) &&
+              <ComposeSlide slide={activeSlide} headline={story.idea.title} locked={locked} edit={editComposition} />}
+            <div className="filmstrip" aria-label="Carousel order">{media.slides.map((slide, i) => {
+              const asset = assets.find(item => item.id === slide.id);
+              return <div className={'film-slide ' + (activeIndex === i ? 'current' : '')} key={slide.id}>
+                <button className="film-image" aria-label={'View slide ' + (i + 1)} aria-pressed={activeIndex === i} onClick={() => setFocusOn(i)}>
+                  {asset ? <AssetImage src={photoPath(endpoint, asset)} alt="" lazy /> : <span className="text-slide-mark" aria-hidden="true">Aa</span>}
+                  <span className="slide-index">{i + 1}</span>
+                </button>
+                {!locked && <div className="reorder">
+                  <button aria-label={'Move slide ' + (i + 1) + ' earlier'} disabled={i === 0} onClick={() => reorder(i, -1)}><ChevronLeft size={14} /></button>
+                  <button aria-label={'Remove slide ' + (i + 1)} onClick={() => remove(i)}><X size={12} /></button>
+                  <button aria-label={'Move slide ' + (i + 1) + ' later'} disabled={i === media.slides.length - 1} onClick={() => reorder(i, 1)}><ChevronRight size={14} /></button>
+                </div>}
+              </div>;
+            })}</div>
+            {!locked && media.slides.length < 10 && <button className="button quiet add-text-slide" onClick={addTextSlide}><Plus size={14} /> Add text slide</button>}
           </> : <div className="empty stage-empty"><Image size={35} /><h3>Build the carousel</h3><p>Find original photographs or add a documented source.</p>
             <button className="button primary" disabled={photoBusy || locked} onClick={() => findPhotos()}>{photoBusy ? <LoaderCircle size={16} className="spin" /> : <Camera size={16} />}{photoBusy ? 'Checking original sources…' : 'Find photos'}</button>
           </div>}
@@ -441,7 +474,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
               ? 'Some sources were unavailable. Retry, try a new direction or add a documented original.'
               : 'No verified photos in this view. Try a different photo direction or original source.' : 'Photographs appear here after research.'}</p>
             : libraryAssets.length > 0 && <div className="photo-grid">{libraryAssets.map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint} brand={brand.name}
-              locked={locked} selected={chosen.some(item => item.id === asset.id)} full={chosen.length >= 10}
+              locked={locked} selected={chosen.some(item => item.id === asset.id)} full={media.slides.length >= 10}
               like={() => findPhotos(asset.id)} use={() => addPhoto(asset)} searching={photoBusy}
               onPermission={request => checkPermission(asset, request)} />)}</div>}
           {leads.length > 0 && <details className="research-details photo-leads"><summary>Sources without previews <span>{leads.length}</span></summary>
@@ -449,9 +482,9 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
               {asset.source.startsWith('https://') ? <a href={asset.source} target="_blank" rel="noreferrer">{asset.title} <ExternalLink size={12} /></a> : <strong>{asset.title}</strong>}
               <small>{asset.fileState === 'unavailable' ? 'File unavailable' : asset.relevance === 'rejected' ? 'Different subject'
                 : asset.relevance === 'uncertain' || asset.fileState === 'unverified' ? 'Uncertain match'
-                  : asset.fileState === 'verified' ? 'Preview unavailable' : 'Source lead'} · {asset.sourceName}</small>
+                  : asset.fileState === 'verified' ? 'Preview unavailable' : 'Source lead'} · {asset.sourceName}{asset.creator ? ' · ' + asset.creator : ''}</small>
               <p>{asset.matchNote || asset.eligibility.reason}</p>
-              {!locked && asset.fileState === 'verified' && asset.relevance === 'exact' && asset.imageUrl
+              {!locked && ['verified', 'native'].includes(asset.fileState || '') && asset.relevance === 'exact' && asset.imageUrl
                 && <DocumentedPermission asset={asset} brand={brand.name} onPermission={request => checkPermission(asset, request)} />}
             </li>)}</ul>
           </details>}
@@ -521,7 +554,9 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
           </div>
         </section>
         <section className="panel story-sources"><details className="sources">
-          <summary>Story sources <span>{story.idea.sources.length}</span></summary>
+          <summary>Story sources and visual direction <span>{story.idea.sources.length}</span></summary>
+          <p><strong>Visual direction</strong><span>{story.idea.commission?.cover || story.idea.visuals.note}</span></p>
+          {story.idea.why && <p><strong>Editorial context</strong><span>{story.idea.why}</span></p>}
           {story.idea.sources.map(source => <p key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.title} <ExternalLink size={13} /></a><span>{source.evidence}</span></p>)}
         </details></section>
       </div>
@@ -548,7 +583,7 @@ function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, 
       {asset.verifiedContext && <p>Context from {asset.verifiedContext}</p>}
       {asset.medium === 'concept-render' && <p>Concept render</p>}
       <p>{asset.source.startsWith('https://') ? <a className="original-source" href={asset.source} target="_blank" rel="noreferrer">{asset.sourceName} <ExternalLink size={11} /></a> : asset.sourceName}
-        {asset.date ? ' · ' + asset.date : ''}</p>
+        {asset.date ? ' · ' + asset.date : ''}{asset.eligibility.status !== 'ready' && asset.creator ? ' · ' + asset.creator : ''}</p>
       {asset.fileState === 'small' && <p>{asset.width} × {asset.height} · {asset.medium === 'digital-artifact' ? 'Native file' : 'Small original'}</p>}
       {asset.eligibility.status !== 'ready' && asset.fileState !== 'small' && <p>{asset.eligibility.reason}</p>}
       <div className="photo-actions">
@@ -563,7 +598,7 @@ function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, 
             {asset.rights.privateGrant.expiresOn ? ' · Expires ' + asset.rights.privateGrant.expiresOn : ''}</span></p>}
         {asset.rights.statement && <p>{asset.rights.url.startsWith('https://') ? <a href={asset.rights.url} target="_blank" rel="noreferrer">Reuse evidence <ExternalLink size={12} /></a> : <strong>Reuse evidence</strong>}
           <span>{asset.rights.statement}</span><span>Checked {asset.rights.checkedAt.slice(0, 10)}</span></p>}
-        {canUse && asset.relevance === 'exact' && !asset.pageContextOnly && asset.eligibility.status !== 'ready' && !locked
+        {(canUse || asset.fileState === 'verified' || asset.fileState === 'native') && asset.relevance === 'exact' && !asset.pageContextOnly && asset.eligibility.status !== 'ready' && !locked
           && <DocumentedPermission asset={asset} brand={brand} onPermission={onPermission} />}
       </details>
     </div>

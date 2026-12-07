@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import {
-  captionBasisSchema, captionLengths, captionSchema, creativeReference, storyFormat, directionSchema, focusSchema, frameSchema, httpsUrl, identifier, languageSchema, mediaSchema,
+  slideSchema, textSlide, captionBasisSchema, captionLengths, captionSchema, creativeReference, storyFormat, directionSchema, focusSchema, frameSchema, httpsUrl, identifier, languageSchema, mediaSchema,
   permissionSchema, privatePermissionSchema, presetInput, text, type Bootstrap, type DiscoveryRequest, type MusicChoice, type Workspace,
 } from '../shared/domain.ts';
 import { authentication } from './auth.ts';
@@ -11,7 +11,7 @@ import { presets, type Configuration } from './config.ts';
 import { recordCreatorGrant } from './creator-rights.ts';
 import { publicAsset, publicReceipt, Store } from './db.ts';
 import { AppError } from './errors.ts';
-import { editorialResolution, imageUploadAdmission, imageWork, readImageUpload, releaseImageUpload, renderSlide, thumbnail } from './images.ts';
+import { editorialResolution, imageUploadAdmission, imageWork, nativeArtifact, readImageUpload, releaseImageUpload, renderSlide, thumbnail } from './images.ts';
 import { registerIntake } from './intake.ts';
 import { registerTaste } from './taste-routes.ts';
 import { reactionInput } from '../shared/taste.ts';
@@ -75,7 +75,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.use((_req, res, next) => {
     res.set({
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     });
     next();
   });
@@ -380,6 +380,22 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     });
     res.json(workspace(req));
   });
+  app.post(storyRoute + '/render-slide', async (req, res) => {
+    const story = studioStory(req);
+    const { frame, slide } = z.object({ frame: frameSchema, slide: slideSchema }).strict().parse(req.body);
+    await imageWork.run('preview', async () => {
+      if (res.destroyed) return;
+      if (textSlide(slide)) {
+        await sendImage(res, await renderSlide(null, frame, slide));
+        return;
+      }
+      const asset = store.asset(story.id, slide.id);
+      if (!asset.bytes || asset.eligibility.status !== 'ready' || slide.composition && !asset.eligibility.edits) {
+        throw new AppError(422, 'photo_edits', 'Choose an eligible image with permission for this composition.');
+      }
+      await sendImage(res, await renderSlide(asset.bytes, frame, slide, nativeArtifact(asset, asset.width, asset.height)));
+    });
+  });
   app.get(storyRoute + '/assets/:asset/:size', async (req, res) => {
     const story = studioStory(req);
     const id = identifier.parse(req.params.asset);
@@ -394,7 +410,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
       }
       const asset = store.asset(story.id, id);
       if (!asset.bytes || asset.eligibility.status !== 'ready') throw new AppError(404, 'image_missing', 'No reusable high-resolution image is available.');
-      await sendImage(res, crop ? await renderSlide(asset.bytes, crop.frame, crop) : asset.bytes);
+      await sendImage(res, crop ? await renderSlide(asset.bytes, crop.frame, crop, nativeArtifact(asset, asset.width, asset.height)) : asset.bytes);
     });
   });
   app.post(storyRoute + '/draft', async (req, res) => {

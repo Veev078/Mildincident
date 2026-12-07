@@ -5,8 +5,9 @@ import { brandPath } from './api.ts';
 
 export function storyPitch(idea: Idea, wordLimit = 45) {
   const pitch = idea.commission?.pitch || idea.angle;
-  const words = pitch.trim().split(/\s+/);
-  return words.length > wordLimit ? words.slice(0, wordLimit).join(' ') + '…' : pitch;
+  if (pitch.trim().split(/\s+/).length <= wordLimit) return pitch;
+  const sentences = [...new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(pitch)];
+  return sentences[0]?.segment.trim() || pitch;
 }
 
 export function StoryThumbnail({ story, className, placeholder = false, decorative = false }: {

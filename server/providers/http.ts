@@ -182,6 +182,7 @@ export async function credentialedJson(url: string, options: RequestInit, wait =
 
 export function originalHost(url: string, subject: string) {
   const { hostname: host, pathname } = publicUrl(url);
+  if (host === 'commons.wikimedia.org' && /^\/wiki\/File:[^/]+\.(?:jpe?g|png|webp)$/i.test(pathname)) return true;
   if (host === 'artsandculture.google.com' && pathname.startsWith('/asset/')) return true;
   if (/(^|\.)(wikipedia\.org|wikimedia\.org|pinterest\.com|unsplash\.com|pexels\.com|openverse\.org|google\.com|bing\.com)$/.test(host)) return false;
   return !/(^|\.)nasa\.gov$/.test(host) || /\b(nasa|apollo|space shuttle|skylab|voyager|gemini|hubble|mars rover)\b/i.test(subject);

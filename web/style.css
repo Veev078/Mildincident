@@ -438,3 +438,9 @@ button:disabled:not(.quiet) { opacity: .55; }
 .usage-activity li > div { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
 .usage-activity .sources { margin: 0; }
 .usage-activity .operation-cost { color: var(--muted); }
+
+.composition-controls { margin: 6px 14px; }
+.composition-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.composition-controls .button { justify-self: start; }
+.text-slide-mark { display: grid; height: 100%; place-items: center; background: #ebe5da; font: 1.15rem var(--serif); }
+.add-text-slide { margin: 0 10px 8px; }

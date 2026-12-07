@@ -236,15 +236,17 @@ function IdeaCard({ story, brandPath, onEdit, onOpen }: {
       <label>Angle<textarea value={angle} onChange={event => setAngle(event.target.value)} maxLength={1100} rows={4} required /></label>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="button-row"><button className="button primary" disabled={saving}>Save idea</button><button className="button" type="button" onClick={() => setEdit(false)}>Cancel</button></div>
-    </form> : <><h3>{story.idea.title}</h3><p>{storyPitch(story.idea)}</p></>}
+    </form> : <><h3>{story.idea.title}</h3><p>{storyPitch(story.idea)}</p>
+      <p className="eyebrow">{[story.idea.date, story.idea.place].filter(Boolean).join(' · ')}</p></>}
     <div className="visual-lead"><Image size={15} /><strong>{story.idea.visuals.check ? photoLabels[story.idea.visuals.check]
       : story.idea.visuals.strength === 'limited' ? 'Limited photo leads' : 'Photo leads to check'}</strong></div>
+    <details className="sources"><summary>Full pitch and visual direction</summary>
+      <p>{story.idea.angle}</p>
+      {story.idea.detail && story.idea.detail !== story.idea.angle && <p>{story.idea.detail}</p>}
+      {story.idea.why && <p><strong>Editorial context</strong><span>{story.idea.why}</span></p>}
+      <p><strong>Visual direction</strong><span>{story.idea.commission?.cover || story.idea.visuals.note}</span></p>
+    </details>
     <details className="sources"><summary>Research sources <span>{story.idea.sources.length}</span></summary>
-      <p><span>{story.idea.date} · {story.idea.place}</span></p>
-      {story.idea.detail && <p>{story.idea.detail}</p>}
-      {story.idea.angle !== storyPitch(story.idea) && <p>{story.idea.angle}</p>}
-      {story.idea.why && <p>{story.idea.why}</p>}
-      {story.idea.commission?.cover && <p><strong>Cover concept</strong><span>{story.idea.commission.cover}</span></p>}
       <p>{story.idea.visuals.note}</p>
       {story.idea.visuals.coverSource && <p><a href={story.idea.visuals.coverSource} target="_blank" rel="noreferrer">{story.idea.visuals.check === 'research' ? 'Original image page' : 'Verified cover source'} <ExternalLink size={12} /></a>
         <span>{story.idea.visuals.coverCredit}</span></p>}

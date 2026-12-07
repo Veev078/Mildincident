@@ -1,6 +1,7 @@
 import type { Configuration } from '../config.ts';
 import type { AssetWrite } from '../db.ts';
 import type { Asset, CaptionOptions, DiscoveryHistory, DiscoveryRequest, PhotoEvidence, Idea, PitchedIdea, Preset, ResearchFeedback, Story } from '../../shared/domain.ts';
+import { unsupportedClaims } from '../fact-scope.ts';
 import { AppError } from '../errors.ts';
 import {
   batchDiversity, developmentLeads, historyForIdea, isBroadBrief, repeatedStory, reviewBatchSize, reviewResult, reviewVersion,
@@ -8,11 +9,11 @@ import {
   type IndependentAssessment, type ReviewedIdea, type ReviewCandidate, type ScoutLead, type ScoutPlan, type Widening,
 } from '../editorial-selection.ts';
 import { discoverySources, sourcePathways } from '../discovery-sources.ts';
-import { editorialResolution, imageWork, inspectImage, thumbnail, visionImage } from '../images.ts';
+import { editorialResolution, imageWork, inspectImage, nativeArtifact, thumbnail, visionImage } from '../images.ts';
 import { originalHost, PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
 import { OpenAIEditorial } from './openai.ts';
 import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, originalPageKey, OriginalSources, photoQueries,
-  sceneContext, stripCandidateHints, subjectsFor, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
+  modelIdentity, sceneContext, stripCandidateHints, subjectsFor, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
 import type { EditorialProvider, PhotoRunOptions } from './types.ts';
 import { MusicBrainz } from './music.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../rights.ts';
@@ -24,7 +25,8 @@ export const sourceAdapterHosts = [
   'flickr.com', 'www.flickr.com', 'live.staticflickr.com',
   'commons.wikimedia.org', 'upload.wikimedia.org',
   'www.rijksmuseum.nl', 'data.rijksmuseum.nl', 'iiif.micr.io',
-  'archive.org',
+  'archive.org', 'api.finna.fi', 'www.finna.fi', 'finna.fi',
+  'ge.globo.com', 's2-ge.glbimg.com', 's2-g1.glbimg.com',
 ];
 const declinedPhoto = (evidence: PhotoEvidence): AssetWrite => ({
   evidence, width: 0, height: 0, bytes: null, checksum: null, perceptualHash: null,
@@ -150,7 +152,8 @@ export class LiveEditorial implements EditorialProvider {
           photo.evidence.relevance = record.verifiedContext ? 'contextual' : 'exact';
           photo.evidence.vision = true;
           const right = imageRights(photo.evidence, true);
-          const ready = editorialResolution(photo.width, photo.height) && right.status === 'ready';
+          const ready = (editorialResolution(photo.width, photo.height) || nativeArtifact(photo.evidence, photo.width, photo.height)) &&
+            right.status === 'ready';
           const preview = ready || canPreview(photo.evidence) ? (await thumbnail(jpeg)).toString('base64') : undefined;
           return { check: ready ? 'ready' : record.verifiedContext ? 'research' : 'exact', strength: ready ? 'strong' : 'promising', preview,
             previewAlt: preview ? photo.evidence.title : undefined, coverCredit: ready ? right.credit : undefined,
@@ -262,6 +265,11 @@ export class LiveEditorial implements EditorialProvider {
         if (assessment) report.assessed++;
         const result = reviewResult(candidate, assessment, broad);
         if (result.decision === 'PASS') {
+          const authority = [...candidate.idea.sources.map(item => item.evidence), ...candidate.evidence.flatMap(item => item.excerpt || [])];
+          if (unsupportedClaims(candidate.idea.title + ' ' + candidate.idea.commission.pitch, authority).length) {
+            report.rejected++;
+            continue;
+          }
           report.passed++;
           if (result.standout) report.excellent++;
           if (assessment?.verifiedBySearch) report.independentlyVerified++;
@@ -360,7 +368,7 @@ export class LiveEditorial implements EditorialProvider {
         ? Promise.resolve([] as string[]) : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url)) },
       ...subjects.map(subject => ({ name: 'Original archive catalogue', run: this.sources.searchArchive(subject, story.preset) })),
       ...subjects.slice(0, 3).map((subject, index) => ({ name: 'Openverse source index', run: this.sources.searchIndex(
-        plans[index].query, subject.subject, undefined, noteHints,
+        plans[index].query, modelIdentity(subject) || subject.subject, undefined, noteHints,
       ) })),
       ...(primary.aliases[0] || story.idea.commission?.sketch?.imageMaker ? [{ name: 'Creator and alias index', run: this.sources.searchIndex(
         primary.aliases[0] || primary.subject, primary.subject, story.idea.commission?.sketch?.imageMaker || undefined, noteHints,
@@ -369,10 +377,11 @@ export class LiveEditorial implements EditorialProvider {
     const found = await Promise.allSettled(tasks.map(task => task.run));
     const unavailable = found.flatMap((result, i) => result.status === 'rejected' ? [tasks[i].name] : []);
     const initial = story.idea.visuals.leads.map(lead => lead.url);
-    const firstHand = (story.idea.commission?.sketch?.hingeSources || []).slice(0, 1);
+    const firstHand = [...new Set([...(story.idea.commission?.sketch?.hingeSources || []), ...story.idea.sources.map(source => source.url)])]
+      .filter(url => originalHost(url, story.idea.subject)).slice(0, 4);
     const checkedCover = story.idea.visuals.coverSource ? [story.idea.visuals.coverSource] : [];
     const grounded = found.map(result => result.status === 'fulfilled' ? result.value : []);
-    const queues = [checkedCover, initial, grounded[0], ...grounded.slice(1), story.idea.commission?.items.flatMap(item => item.evidenceUrls) || []];
+    const queues = [checkedCover, initial, firstHand, grounded[0], ...grounded.slice(1), story.idea.commission?.items.flatMap(item => item.evidenceUrls) || []];
     const pages = new Set<string>();
     const canonicalPages = new Set<string>();
     const addPage = (url: string) => {
@@ -387,7 +396,6 @@ export class LiveEditorial implements EditorialProvider {
         if (pages.size >= 14) break;
       }
     }
-    if (pages.size < 4) for (const url of firstHand) addPage(url);
     if (!pages.size && unavailable.length === found.length) {
       throw new AppError(503, 'photo_research_unavailable', 'Original photo research is unavailable. Retry or add a documented original source.');
     }
@@ -396,13 +404,13 @@ export class LiveEditorial implements EditorialProvider {
     };
     const results: AssetWrite[] = [];
     const save = (asset: AssetWrite) => {
-      const verifiedFile = ['small', 'verified'].includes(asset.evidence.fileState || '');
+      const verifiedFile = ['small', 'native', 'verified'].includes(asset.evidence.fileState || '');
       if (verifiedFile && asset.evidence.relevance === 'exact') stages.exact++;
       if (verifiedFile && asset.evidence.relevance === 'contextual') stages.contextual = (stages.contextual || 0) + 1;
       if (asset.evidence.relevance === 'rejected') stages.rejected = (stages.rejected || 0) + 1;
       if (asset.preview) stages.previews = (stages.previews || 0) + 1;
       if (imageRights(asset.evidence, Boolean(asset.bytes)).status === 'ready') stages.ready++;
-      else if (asset.evidence.fileState === 'verified') stages.reuseBlocked = (stages.reuseBlocked || 0) + 1;
+      else if (asset.evidence.fileState === 'verified' || asset.evidence.fileState === 'native') stages.reuseBlocked = (stages.reuseBlocked || 0) + 1;
       if (onAsset) onAsset(asset);
       else results.push(asset);
     };
@@ -503,12 +511,14 @@ export class LiveEditorial implements EditorialProvider {
           image.evidence.matchNote = 'This original lead needs a successful vision check before it can be used.';
         }
         const verifiedImage = !photo.pageContextOnly && ['exact', 'contextual'].includes(image.evidence.relevance);
-        image.evidence.fileState = verifiedImage ? small ? 'small' : 'verified' : 'unverified';
+        const native = small && nativeArtifact(image.evidence, image.width, image.height);
+        image.evidence.fileState = verifiedImage ? native ? 'native' : small ? 'small' : 'verified' : 'unverified';
         if (small && verifiedImage) {
-          image.evidence.matchNote += ` Native file is ${image.width} × ${image.height} pixels.`;
+          image.evidence.matchNote += ` Native file is ${image.width} × ${image.height} pixels.` +
+            (native ? ' Shown at native size in the carousel.' : '');
         }
         if (image.bytes && verifiedImage && canPreview(image.evidence)) image.preview = await thumbnail(image.bytes);
-        if (small || !verifiedImage || imageRights(image.evidence, true).status !== 'ready') image.bytes = null;
+        if (small && !native || !verifiedImage || imageRights(image.evidence, true).status !== 'ready') image.bytes = null;
         return image;
         });
       } catch (error) {
@@ -534,7 +544,16 @@ export class LiveEditorial implements EditorialProvider {
   }
 
   async write(story: Story, preset: Preset, options: CaptionOptions) {
-    if (this.caption) return { text: await this.model.caption(story, preset, options), method: options.photos?.length ? 'Photo-aware caption proposal' : 'Provisional caption proposal' };
+    if (this.caption) {
+      const links = [...new Set([...(story.idea.commission?.sketch?.hingeSources || []), ...story.idea.sources.map(source => source.url)])]
+        .filter(url => originalHost(url, story.idea.subject)).slice(0, 2);
+      const excerpts = (await Promise.all(links.map(async url => {
+        const text = await this.sources.support(url, story.idea.subject + " " + story.idea.angle).catch(() => null);
+        return text ? [{ url, text }] : [];
+      }))).flat();
+      return { text: await this.model.caption(story, preset, options, excerpts),
+        method: options.photos?.length ? 'Photo-aware caption proposal' : 'Provisional caption proposal' };
+    }
     if (options.selection || options.direction || options.mode === 'rewrite' || options.mode === 'hook') throw new AppError(503, 'openai_config', 'AI refinement needs OPENAI_API_KEY. You can continue editing the caption directly.');
     return { text: [story.idea.title, story.idea.angle, story.idea.sources[0].evidence].join('\n\n').slice(0, 2000), method: 'Source-based starting point' };
   }
@@ -595,7 +614,9 @@ export class LiveEditorial implements EditorialProvider {
     return imageWork.run('manual', async () => {
       const asset = await this.download(photo);
       if (expected && asset.checksum !== expected) throw new AppError(409, 'photo_changed', 'The downloaded image changed. Find the current original before using it.');
-      if (!editorialResolution(asset.width, asset.height)) throw new AppError(422, 'image_resolution', 'This original is below the carousel resolution minimum.');
+      if (!editorialResolution(asset.width, asset.height) && !nativeArtifact(asset.evidence, asset.width, asset.height)) {
+        throw new AppError(422, 'image_resolution', 'This original is below the carousel resolution minimum.');
+      }
       if (imageRights(asset.evidence, true).status !== 'ready') throw new AppError(422, 'photo_subject', 'The source must verify this exact image before it can join the carousel.');
       asset.preview = await thumbnail(asset.bytes!);
       return asset;

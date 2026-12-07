@@ -1,9 +1,9 @@
-import { preparationBlocksHandoff, type PhotoEvidence, type Story } from '../shared/domain.ts';
+import { textSlide, preparationBlocksHandoff, type PhotoEvidence, type Story } from '../shared/domain.ts';
 import { Store, type Snapshot, type Attempt } from './db.ts';
 import type { Configuration } from './config.ts';
 import { AppError } from './errors.ts';
-import { editorialResolution, hash, imageWork, renderSlide } from './images.ts';
-import { prepareCaption } from './rights.ts';
+import { editorialResolution, hash, imageWork, nativeArtifact, renderSlide } from './images.ts';
+import { prepareCaption, slideCredit } from './rights.ts';
 import { DraftRejected, type DraftProvider, type RemotePost } from './providers/buffer.ts';
 
 export const verificationMessage = 'The draft was read back from Buffer. Its channel, caption and ordered images match, and it has no scheduled time.';
@@ -32,17 +32,21 @@ export class Publication {
   private eligible(story: Story) {
     if (story.status !== 'approved') throw new AppError(409, 'not_approved', 'Select this story for Studio first.');
     if (!story.caption.trim()) throw new AppError(422, 'empty_caption', 'Write and save a caption before approving.');
-    if (!story.media.slides.length) throw new AppError(422, 'empty_carousel', 'Select at least one photograph before approving.');
-    const assets = story.media.slides.map(slide => this.store.asset(story.id, slide.id, false));
-    for (const asset of assets) {
+    if (!story.media.slides.some(slide => !textSlide(slide))) throw new AppError(422, 'empty_carousel', 'Select at least one photograph before approving.');
+    const assets = story.media.slides.map(slide => textSlide(slide) ? null : this.store.asset(story.id, slide.id, false));
+    for (const [i, asset] of assets.entries()) {
+      if (!asset) continue;
       if (asset.eligibility.status !== 'ready' || !asset.hasImage || !asset.checksum) {
         throw new AppError(422, 'photo_ineligible', asset.title.slice(0, 100) + ' — ' + asset.eligibility.reason);
       }
-      if (!editorialResolution(asset.width, asset.height)) {
+      if (story.media.slides[i].composition && !asset.eligibility.edits) {
+        throw new AppError(422, 'photo_edits', 'This image requires permission for the selected composition.');
+      }
+      if (!editorialResolution(asset.width, asset.height) && !nativeArtifact(asset, asset.width, asset.height)) {
         throw new AppError(422, 'photo_resolution', asset.title.slice(0, 100) + ' is too small for the approved carousel.');
       }
     }
-    const text = prepareCaption(story.caption, assets.map(asset => asset.eligibility.credit), story.preset.language);
+    const text = prepareCaption(story.caption, assets.flatMap((asset, i) => asset ? [slideCredit(asset.eligibility.credit, Boolean(story.media.slides[i].composition))] : []), story.preset.language);
     if ([...text].length > 2200) throw new AppError(422, 'caption_length', 'The caption and credits exceed 2,200 characters. Shorten the caption.');
     return { text, assets };
   }
@@ -60,7 +64,12 @@ export class Publication {
       const { text, assets } = this.eligible(story);
       const snapshot: Snapshot = {
         target, text, frame: story.media.frame, music: story.creative.music,
-        slides: story.media.slides.map((slide, i) => ({ ...slide, alt: assetAlt(assets[i]), checksum: assets[i].checksum! })),
+        slides: story.media.slides.map((slide, i) => {
+          const asset = assets[i];
+          const withText = [slide.composition?.headline, slide.composition?.label, asset && assetAlt(asset)].filter(Boolean).join(' · ');
+          return { ...slide, alt: withText.slice(0, 240), checksum: asset?.checksum ?? null,
+            ...(asset && nativeArtifact(asset, asset.width, asset.height) ? { native: true } : {}) };
+        }),
       };
       const fingerprint = hash(JSON.stringify(snapshot));
       return { attemptId: this.store.reserve(story, snapshot, fingerprint), snapshot };
@@ -73,11 +82,12 @@ export class Publication {
       await this.provider.check(target);
       for (const [index, slide] of snapshot.slides.entries()) {
         const mediaId = await imageWork.run('handoff', async () => {
-          const asset = this.store.asset(storyId, slide.id);
-          if (!asset.bytes || asset.checksum !== slide.checksum) {
+          const asset = textSlide(slide) ? null : this.store.asset(storyId, slide.id);
+          if (asset && (!asset.bytes || asset.checksum !== slide.checksum || asset.eligibility.status !== 'ready' ||
+            slide.composition && !asset.eligibility.edits)) {
             throw new AppError(409, 'photo_changed', 'A photograph changed during preparation. Review the saved carousel.');
           }
-          const bytes = await renderSlide(asset.bytes, snapshot.frame, slide);
+          const bytes = await renderSlide(asset?.bytes || null, snapshot.frame, slide, slide.native);
           return this.provider.upload(target, bytes, 'mildincident-' + (index + 1) + '.jpg');
         });
         mediaIds.push(mediaId);

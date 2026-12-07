@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
-import { preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type PhotoResearchProgress, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
+import { textSlide, preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type PhotoResearchProgress, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
 import { suggestedSequence } from '../shared/production.ts';
 import { now, publicAsset, Store, type AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
@@ -40,7 +40,7 @@ export class StudioProduction {
   private current(story: Story) { return this.store.get(story.brandId, story.id); }
   private selected(story: Story) {
     const assets = new Map(this.store.assetList(story.id).map(asset => [asset.id, asset]));
-    return story.media.slides.flatMap(slide => assets.get(slide.id) || []);
+    return story.media.slides.flatMap(slide => textSlide(slide) ? [] : assets.get(slide.id) || []);
   }
 
   savePhoto(story: Story, photo: AssetWrite) {
@@ -121,7 +121,7 @@ export class StudioProduction {
 
   caption(story: Story, options: CaptionOptions, media: Media = story.media, onComplete?: (cost: OperationCost) => void) {
     const photos = this.selected({ ...story, media });
-    if (photos.length !== media.slides.length || photos.some(photo => !photo.hasImage)) {
+    if (photos.length !== media.slides.filter(slide => !textSlide(slide)).length || photos.some(photo => !photo.hasImage)) {
       throw new AppError(400, 'caption_photos', 'Choose photographs from this story before requesting a caption.');
     }
     return this.once(story.id + '/caption', () => this.track(story, 'caption', async () => {
@@ -192,14 +192,15 @@ export class StudioProduction {
       record(name, outcome);
     };
     await step('photos', async current => {
-      if (current.media.slides.length) return { status: 'kept', message: 'Kept your selected photographs.' };
+      if (current.media.slides.some(slide => !textSlide(slide))) return { status: 'kept', message: 'Kept your selected photographs.' };
       let media = suggestedSequence(this.store.assetList(story.id), current.media.frame, current.idea);
       if (!media.slides.length) await this.photos(current, '');
       const latest = this.current(story);
       if (!sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel edits.' };
       media = suggestedSequence(this.store.assetList(story.id), latest.media.frame, latest.idea);
       if (!media.slides.length) return { status: 'failed', message: 'No exact, reusable photos found. Try another direction or add an original source.' };
-      this.store.edit(story.brandId, story.id, latest.revision, { media });
+      const slides = [...media.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
+      this.store.edit(story.brandId, story.id, latest.revision, { media: { ...media, slides } });
       return { status: 'ready', message: media.slides.length + (media.slides.length === 1 ? ' photo selected.' : ' photos curated.') };
     });
     await step('caption', async current => {

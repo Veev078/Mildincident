@@ -73,7 +73,16 @@ export const directionSchema = z.string().trim().max(500);
 export const captionSchema = z.string().max(2200);
 export const frameSchema = z.enum(['portrait', 'square', 'landscape']);
 export const focusSchema = z.object({ x: z.number().int().min(0).max(100), y: z.number().int().min(0).max(100) });
-export const slideSchema = z.object({ id: identifier, ...focusSchema.shape });
+export const compositionSchema = z.object({
+  style: z.enum(['cover', 'overlay', 'text']),
+  headline: text(120),
+  label: z.string().trim().max(55),
+  position: z.enum(['top', 'center', 'bottom']),
+  alignment: z.enum(['left', 'center', 'right']),
+  size: z.enum(['small', 'medium', 'large']),
+  contrast: z.enum(['paper', 'ink']),
+}).strict();
+export const slideSchema = z.object({ id: identifier, ...focusSchema.shape, composition: compositionSchema.optional() });
 export const mediaSchema = z.object({
   frame: frameSchema,
   slides: z.array(slideSchema).max(10).refine(slides => new Set(slides.map(s => s.id)).size === slides.length, 'Remove repeated photographs.'),
@@ -120,6 +129,8 @@ export const captionLengths = ['adaptive', 'short', 'standard', 'long'] as const
 export type Source = z.infer<typeof sourceSchema>;
 export type Frame = z.infer<typeof frameSchema>;
 export type Slide = z.infer<typeof slideSchema>;
+export type Composition = z.infer<typeof compositionSchema>;
+export const textSlide = (slide: Slide) => slide.composition?.style === 'text';
 export type Media = z.infer<typeof mediaSchema>;
 export type PermissionInput = z.infer<typeof permissionSchema>;
 export type PrivatePermissionInput = z.infer<typeof privatePermissionSchema>;
@@ -193,7 +204,7 @@ export type PhotoEvidence = {
   pageContextOnly?: boolean;
   verifiedContext?: string;
   medium?: 'digital-artifact' | 'concept-render';
-  fileState?: 'unavailable' | 'unverified' | 'small' | 'verified';
+  fileState?: 'unavailable' | 'unverified' | 'small' | 'native' | 'verified';
   previewAllowed?: boolean;
   vision: boolean;
   visualScore: number;

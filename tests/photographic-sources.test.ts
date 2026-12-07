@@ -327,3 +327,49 @@ test('generic catalogue titles need an identifying detail, maker and context, or
   const [render] = parseOriginalPage(script({ '@type': 'ImageObject', name: 'Concept render of an auditorium', contentUrl: '/view.jpg' }), source);
   assert.equal(render.medium, 'concept-render');
 });
+
+test('a short product designation routes image research without publisher wording, country or release year', async t => {
+  const subject = { ...idea, kind: 'object' as const, subject: 'Nokia 7600 fashion handset',
+    aliases: [], place: 'Helsinki, Finland', date: '2003', context: [] };
+  assert.equal(visualSearchPlan(subject, false).query, 'Nokia 7600');
+  const record = 'https://www.finna.fi/Record/example.esine%3A100';
+  const http = new PublicHttp([], 'fixture-test-contact');
+  t.mock.method(http, 'json', async (url: URL) => {
+    if (url.pathname.endsWith('/search')) {
+      assert.equal(url.searchParams.get('lookfor'), '"Nokia 7600"');
+      return { records: [{ id: 'example.esine:100' }] };
+    }
+    assert.equal(url.searchParams.get('id'), 'example.esine:100');
+    return { records: [{ id: 'example.esine:100', title: 'Matkapuhelin Nokia 7600', imagesExtended: [{
+      urls: { large: '/Cover/Show?size=large&id=example.esine%3A100', medium: '/Cover/Show?size=medium&id=example.esine%3A100' },
+      rights: { copyright: 'CC BY 4.0' },
+    }, {
+      urls: { large: '/Cover/Show?size=large&id=other-image' },
+    }], nonPresenterAuthors: [{ name: 'Aino Fixture', role: 'valokuvaaja' }] }] };
+  });
+  const library = new OriginalSources(http);
+  assert.deepEqual(await library.searchArchive(subject), [record]);
+  const [original, other] = await library.originals(record, subject.subject);
+  assert.equal(identify(subject, original).relevance, 'exact');
+  assert.equal(original.creator, 'Aino Fixture');
+  assert.match(original.alternateFiles?.[0] || '', /size=medium/);
+  assert.equal(imageRights({ ...original, relevance: 'exact' }, true).status, 'ready');
+  assert.equal(imageRights({ ...other, relevance: 'exact' }, true).status, 'research');
+  assert.equal(identify(subject, { ...original, title: 'Matkapuhelin Nokia 7601' }).relevance, 'uncertain');
+});
+
+test('publisher caption, signed responsive file and ImageObject remain attached to a single frame', () => {
+  const publisher = 'https://culture.example.org/a-photo-gallery';
+  const low = 'https://cdn.example.org/cloud/water.jpg?width=400';
+  const high = 'https://cdn.example.org/cloud/water.jpg?width=1440';
+  const images = parseOriginalPage('<article><h1>A terminal salute</h1><figure class="content-media"><picture>' +
+    '<source srcset="' + low + ' 400w, ' + high + ' 1440w"><img src="' + low + '" alt="Water arch at the terminal"></picture>' +
+    '<div class="content-media__description">Airport firefighters form a water arch over a jet.</div><p class="photo-credit">Fixture Camera</p>' +
+    '</figure></article>' + script({ '@type': 'NewsArticle', image: { '@type': 'ImageObject', url: low, dateCreated: '2026-06-01' } }), publisher);
+  assert.equal(images.length, 1);
+  assert.equal(images[0].imageUrl, high);
+  assert.equal(images[0].date, '2026-06-01');
+  assert.match(images[0].description, /firefighters/);
+  assert.equal(images[0].creator, 'Fixture Camera');
+  assert.equal(imageRights({ ...images[0], relevance: 'exact' }, true).status, 'research');
+});

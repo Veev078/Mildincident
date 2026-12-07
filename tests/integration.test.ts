@@ -706,3 +706,37 @@ test('a private creator grant binds the exact image and keeps the transcript out
   assert.equal(sent.receipt?.state, 'verified');
   assert.doesNotMatch(drafts.posts.get(sent.receipt?.postId || '')?.text || '', /approval thread|No paid promotion/);
 });
+
+test('mixed visual handoff uses the exact Studio render and preserves asset credits', async t => {
+  const { call, login, checked, drafts } = await setup(t);
+  await login();
+  const [idea] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + idea.id;
+  await checked(path + '/decision', 'POST', { decision: 'approved', revision: idea.revision });
+  const found = await checked<Workspace>(path + '/photos', 'POST', { direction: '' });
+  const image = found.assets.find(asset => asset.eligibility.status === 'ready')!;
+  const composition = { style: 'cover' as const, headline: 'Água & luz', label: 'Design · 1984',
+    alignment: 'right' as const, position: 'bottom' as const, contrast: 'paper' as const, size: 'medium' as const };
+  const slides = [{ id: image.id, x: 50, y: 50, composition }, {
+    id: 'context-card', x: 50, y: 50, composition: { ...composition, style: 'text' as const, headline: 'The wider setting', position: 'center' as const },
+  }];
+  const saved = await checked<Workspace>(path, 'PATCH', { revision: found.story.revision, media: { frame: 'portrait', slides }, caption: 'A physical detail.' });
+  const previews = [];
+  for (const slide of slides) {
+    const response = await call(path + '/render-slide', 'POST', { frame: 'portrait', slide });
+    assert.equal(response.status, 200);
+    const jpeg = Buffer.from(await response.arrayBuffer());
+    const metadata = await sharp(jpeg).metadata();
+    assert.equal(metadata.width, 1080);
+    assert.equal(metadata.height, 1350);
+    previews.push(jpeg);
+  }
+  const photoOnly = await call(path + '/assets/' + image.id + '/preview?frame=portrait&x=50&y=50');
+  assert.notDeepEqual(Buffer.from(await photoOnly.arrayBuffer()), previews[0]);
+  const output = await checked<Workspace>(path + '/draft', 'POST', { approve: true, revision: saved.story.revision });
+  assert.equal(output.receipt?.state, 'verified');
+  assert.deepEqual(drafts.uploaded, previews);
+  assert.ok(output.approvedCaption?.includes(image.creator));
+  assert.equal(output.assets.filter(asset => asset.eligibility.status === 'ready').length,
+    found.assets.filter(asset => asset.eligibility.status === 'ready').length);
+});
