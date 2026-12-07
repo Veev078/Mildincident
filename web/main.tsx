@@ -8,6 +8,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import './style.css';
 import { preparationActive, type Bootstrap, type Story } from '../shared/domain.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
+import { Insights } from './usage.tsx';
 import { Discover } from './discover.tsx';
 import { Studio } from './studio.tsx';
 import { StoryThumbnail, storyPitch } from './story-preview.tsx';
@@ -286,8 +287,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
       onBack={reviewId => navigate('/discover' + (reviewId ? '?story=' + encodeURIComponent(reviewId) : ''))} />}
     {(active === 'archive' || active === 'studio' && !id) && <StoryList key={active + '/' + brand} mode={active === 'archive' ? 'archive' : 'studio'}
       brand={brand} stories={stories} pending={loadingStories} loadError={loadError} retry={reloadStories} navigate={navigate} onUpdate={updateStory} onRemove={removeStories} />}
-    {active === 'insights' && <main className="page secondary-page" id="main-content"><div className="page-heading"><div><h1>Insights<span>.</span></h1></div></div>
-      <section className="empty compact"><BarChart3 size={29} /><h2>No post observations yet</h2><p>This workspace tracks V2 stories. Published-post metrics are unavailable.</p></section></main>}
+    {active === 'insights' && <Insights />}
     {!['discover', 'studio', 'archive', 'insights'].includes(active) && <main className="page secondary-page" id="main-content">
       <section className="empty compact"><h1>Page unavailable</h1><button className="button" onClick={() => navigate('/discover')}><ArrowLeft size={16} /> Discover</button></section></main>}
   </>;

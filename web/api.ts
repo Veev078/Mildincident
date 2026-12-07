@@ -1,3 +1,5 @@
+import type { OperationCost } from '../shared/api-usage.ts';
+
 export class RequestError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -8,7 +10,7 @@ export class RequestError extends Error {
   }
 }
 
-export async function api<T>(path: string, options: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+export async function api<T>(path: string, options: { method?: string; body?: unknown; signal?: AbortSignal; onUsage?: (cost: OperationCost) => void } = {}): Promise<T> {
   const { method = 'GET', body, signal } = options;
   const form = body instanceof FormData;
   const file = body instanceof Blob;
@@ -19,6 +21,8 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     method, headers, body: form || file ? body : body === undefined ? undefined : JSON.stringify(body),
     credentials: 'same-origin', signal,
   });
+  const usage = response.headers.get('X-MI-Usage');
+  if (usage && options.onUsage) options.onUsage(JSON.parse(decodeURIComponent(usage)) as OperationCost);
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
     if (response.status === 401 && path !== '/session') window.dispatchEvent(new Event('mi-session-expired'));

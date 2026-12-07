@@ -21,6 +21,7 @@ import { FixtureDrafts, FixtureEditorial } from './providers/fixtures.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
 import { Publication } from './publication.ts';
 import { rightsOrder, StudioProduction } from './production.ts';
+import { UsageLedger, usageHeader } from './usage-ledger.ts';
 import type { EditorialProvider } from './providers/types.ts';
 
 const revision = z.number().int().positive();
@@ -67,7 +68,8 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   const draftProvider = config.fixture ? overrides.drafts || new FixtureDrafts() : new BufferDrafts(config.bufferToken);
   const publication = new Publication(store, config, draftProvider);
   const registered = new Set(config.brands.map(brand => brand.id));
-  const production = new StudioProduction(store, editorial);
+  const usage = new UsageLedger(store);
+  const production = new StudioProduction(store, editorial, usage);
 
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -104,6 +106,14 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     res.json(bootstrap);
   });
 
+  app.get('/api/usage', (_req, res) => { res.json(usage.dashboard()); });
+  const usdCap = z.number().finite().min(0.01).max(100_000)
+    .refine(value => Math.abs(Math.round(value * 100) - value * 100) < 0.00001).nullable();
+  app.put('/api/usage/limits', (req, res) => {
+    const limits = z.object({ dailyUsd: usdCap, monthlyUsd: usdCap }).strict().parse(req.body);
+    res.json(usage.saveLimits(limits));
+  });
+
   const brandRoute = '/api/brands/:brand';
   const storyRoute = brandRoute + '/stories/:id';
   const getBrand = (req: Request) => {
@@ -122,6 +132,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
       receipt: publicReceipt(attempt),
       approvedCaption: attempt && attempt.state !== 'rejected' ? attempt.snapshot.text : null,
       photoResearch: production.photoResearch(story),
+      apiUsage: usage.storyCosts(story.brandId, story.id),
     };
   };
   const studioStory = (req: Request) => {
@@ -149,15 +160,15 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     const { revision, ...input } = creativeReference.extend({ revision: z.number().int().nonnegative() }).parse(req.body);
     res.json(store.saveCreativeReference(brand, revision, input));
   });
-  registerIntake(app, brandRoute, getBrand, store, live, production);
-  registerTaste(app, brandRoute, getBrand, store, live.model, production);
+  registerIntake(app, brandRoute, getBrand, store, live, production, usage);
+  registerTaste(app, brandRoute, getBrand, store, live.model, production, usage);
   app.get(brandRoute + '/stories', (req, res) => { res.json(store.list(getBrand(req))); });
   app.post(brandRoute + '/discover', async (req, res) => {
     const brand = getBrand(req);
     const body = z.object({ presetId: identifier, direction: directionSchema, language: languageSchema.optional(), format: storyFormat.optional() }).strict().parse(req.body);
     const saved = store.preset(brand, body.presetId);
     const preset = { ...saved, language: body.language || saved.language };
-    await production.once(brand + '/discovery', async () => {
+    const ideas = await production.once(brand + '/discovery', () => usage.run({ operation: 'discovery', brandId: brand, presetId: preset.id }, async () => {
       const history = store.discoveryHistory(brand);
       const previous = history.map(story => story.subject);
       const discovery = { preset, direction: body.direction, previous, history,
@@ -167,8 +178,9 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
       const ideas = observe && editorial instanceof LiveEditorial
         ? await editorial.discover(discovery, report => observe(brand, discovery, report))
         : await editorial.discover(discovery);
-      res.status(201).json(store.addIdeas(brand, preset, body.direction, ideas));
-    });
+      return store.addIdeas(brand, preset, body.direction, ideas);
+    }, { onComplete: usageHeader(res) }));
+    res.status(201).json(ideas);
   });
 
   app.get(storyRoute, (req, res) => {
@@ -231,7 +243,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     const { selectionMedia, ...options } = z.object({ selection: text(1200).optional(), direction: directionSchema.optional(), current: captionSchema.optional(),
       length: z.enum(captionLengths).optional(), mode: z.enum(['draft', 'rewrite', 'hook']).optional(),
       selectionMedia: mediaSchema.optional() }).strict().parse(req.body);
-    const result = await production.caption(story, options, selectionMedia);
+    const result = await production.caption(story, options, selectionMedia, usageHeader(res));
     res.json(result);
   });
   app.post(storyRoute + '/photos', async (req, res) => {
@@ -261,7 +273,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.post(storyRoute + '/music/suggestions', async (req, res) => {
     const story = studioStory(req);
     const { direction } = z.object({ direction: directionSchema }).strict().parse(req.body);
-    await production.soundtrack(story, direction);
+    await production.soundtrack(story, direction, usageHeader(res));
     res.json(workspace(req));
   });
 
@@ -302,11 +314,14 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     if (config.fixture) throw new AppError(422, 'fixture_music', 'Live catalogue verification is available in the editorial workspace.');
     const saved = story.creative.music;
     if (saved.kind !== 'track' || saved.track.source !== 'editor') throw new AppError(400, 'verify_track', 'Add a track to verify it.');
-    const verified = await production.once(story.id + '/music-check', () => live.catalogue.find(saved.track).catch(() => {
-      throw new AppError(502, 'music_catalogue', 'MusicBrainz could not verify this recording. You can keep the editor entry.');
-    }));
-    if (!verified) throw new AppError(422, 'music_no_match', 'No exact match. Check the artist credit or recording title.');
-    store.edit(story.brandId, story.id, expected, { music: { kind: 'track', track: verified, note: saved.note } });
+    await production.once(story.id + '/music-check', () => usage.run({ operation: 'music-verify', brandId: story.brandId,
+      presetId: story.presetId, storyId: story.id }, async () => {
+      const verified = await live.catalogue.find(saved.track).catch(() => {
+        throw new AppError(502, 'music_catalogue', 'MusicBrainz could not verify this recording. You can keep the editor entry.');
+      });
+      if (!verified) throw new AppError(422, 'music_no_match', 'No exact match. Check the artist credit or recording title.');
+      store.edit(story.brandId, story.id, expected, { music: { kind: 'track', track: verified, note: saved.note } });
+    }, { onComplete: usageHeader(res) }));
     res.json(workspace(req));
   });
 
@@ -330,13 +345,14 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
         }
       }
       const input = photoInput.parse(meta);
-      const saved = await production.once(story.id + '/manual', () => imageWork.run('manual', async () => {
+      await production.once(story.id + '/manual', () => usage.run({ operation: 'photo-intake', brandId: story.brandId,
+        presetId: story.presetId, storyId: story.id }, () => imageWork.run('manual', async () => {
         const asset = await live.manual(story.idea, input, file);
         if (!editorialResolution(asset.width, asset.height)) throw new AppError(422, 'image_resolution', 'Choose an image at least 600 pixels on its shorter edge.');
-        return production.savePhoto(story, asset);
-      }));
-      if (saved === 'limit') throw new AppError(409, 'photo_limit', 'This story has reached its photo research limit.');
-      if (saved === 'duplicate') throw new AppError(409, 'duplicate_photo', 'This image is already in the research library.');
+        const saved = production.savePhoto(story, asset);
+        if (saved === 'limit') throw new AppError(409, 'photo_limit', 'This story has reached its photo research limit.');
+        if (saved === 'duplicate') throw new AppError(409, 'duplicate_photo', 'This image is already in the research library.');
+      }), { onComplete: usageHeader(res) }));
       res.status(201).json(workspace(req));
     } finally {
       releaseImageUpload(req);
@@ -414,5 +430,5 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
       res.status(500).json({ error: 'server_error', message: 'The workspace could not complete this request. Retry the action.' });
     }
   });
-  return { app, store, isIdle: () => production.isIdle() };
+  return { app, store, usage, isIdle: () => production.isIdle() };
 }

@@ -26,6 +26,8 @@ test('one authorized staging commit arms the runtime check once across restarts'
   assert.equal(runtimeRelease({ ...env, RENDER_GIT_COMMIT: 'b'.repeat(40) }, artifact), null);
   assert.equal(runtimeRelease({ ...env, RENDER_SERVICE_NAME: 'another-service' }, artifact), null);
   assert.deepEqual(runtimeRelease(env, artifact), release);
+  assert.equal(armRuntimeRelease(release, 'Editorial-Usage: mildincident-studio', artifact), true);
+  assert.deepEqual(runtimeRelease(env, artifact), { ...release, usage: true });
   assert.equal(claimRuntimeRelease(mount, '../another-file'), false);
   assert.equal(claimRuntimeRelease(mount, release.commit), true);
   assert.equal(claimRuntimeRelease(mount, release.commit), false);

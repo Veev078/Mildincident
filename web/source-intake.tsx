@@ -2,6 +2,8 @@ import React, { useState, type FormEvent } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { Preset, Story } from '../shared/domain.ts';
 import type { SourceDraft } from '../shared/intake.ts';
+import type { OperationCost } from '../shared/api-usage.ts';
+import { UsageFeedback } from './usage.tsx';
 import { api, message } from './api.ts';
 import { IntakeMaterial, requestDraft } from './intake-material.tsx';
 
@@ -15,6 +17,7 @@ export function SourceIntakeForm({ endpoint, preset, language, onAdd, screenshot
   const [review, setReview] = useState<{ draft: SourceDraft; direction: string; id: string }>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [usage, setUsage] = useState<OperationCost | null>(null);
   const selection = { presetId: preset.id, language };
   const draft = review?.draft;
   function begin(draft: SourceDraft, direction: string) {
@@ -41,11 +44,12 @@ export function SourceIntakeForm({ endpoint, preset, language, onAdd, screenshot
         directionLabel="Creative direction" action="Research and draft" screenshotEnabled={screenshotEnabled} busy={busy}
         onDraft={async material => {
           setBusy(true);
-          try { begin(await requestDraft<SourceDraft>(endpoint, material, selection), material.direction); }
+          try { begin(await requestDraft<SourceDraft>(endpoint, material, selection, setUsage), material.direction); }
           finally { setBusy(false); }
         }} />
       <button className="button quiet" type="button" disabled={busy} onClick={() => begin(manualDraft, '')}>Enter details manually</button>
     </div>
+    {usage && <p className="usage-feedback" role="status"><UsageFeedback cost={usage} /></p>}
     {draft && <form key={review?.id} className="small-form" onSubmit={add}>
       <p className="note">{draft.basis === 'public page' ? 'Drafted from the original page.' : draft.title ? 'Drafted from supplied material. Review the evidence before opening.' : 'Add a source and one fact it establishes.'}</p>
       <label>Headline<input name="title" maxLength={170} defaultValue={draft.title} required /></label>

@@ -7,6 +7,8 @@ import { contentLanguages, preparationActive, preparationBlocksHandoff, type Ass
 import { suggestedSequence } from '../shared/production.ts';
 import { prepareCaption } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
+import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
+import { UsageFeedback } from './usage.tsx';
 import { MusicFinishing, MusicPanel, type MusicEdit } from './music.tsx';
 import { storyPitch } from './story-preview.tsx';
 import { Feedback } from './feedback.tsx';
@@ -53,6 +55,10 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const [openAttempt, setOpenAttempt] = useState(0);
   const [syncError, setSyncError] = useState(false);
   const [notice, setNotice] = useState('');
+  const [immediateCosts, setImmediateCosts] = useState<OperationCost[]>([]);
+  const reportCost = (cost: OperationCost) => setImmediateCosts(current => [cost, ...current.filter(item => item.operation !== cost.operation)]);
+  const costFor = (operation: UsageOperation) => immediateCosts.find(item => item.operation === operation)
+    ?? bundle?.apiUsage?.find(item => item.operation === operation);
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [direction, setDirection] = useState('');
   const [refining, setRefining] = useState(false);
@@ -174,6 +180,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     }
   }
   function receive(result: Workspace) {
+    if (result.apiUsage) setImmediateCosts([]);
     setBundle(current => current && current.story.revision > result.story.revision ? current : result);
     onUpdate(result.story);
   }
@@ -248,7 +255,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     const selection = range && refine ? caption.slice(...range) : undefined;
     const opening = mode === 'hook' && caption ? [0, caption.indexOf('\n\n') >= 0 ? caption.indexOf('\n\n') : caption.length] as [number, number] : undefined;
     await action('caption', async () => {
-      const result = await api<Pick<Suggestion, 'text' | 'method' | 'basis'>>(endpoint + '/caption', { method: 'POST', body: {
+      const result = await api<Pick<Suggestion, 'text' | 'method' | 'basis'>>(endpoint + '/caption', { method: 'POST', onUsage: reportCost, body: {
         length, mode, current: caption, ...(mediaEdit ? { selectionMedia: media } : {}),
         ...(selection ? { selection } : {}), ...(copyDirection ? { direction: copyDirection } : {}),
       } });
@@ -356,6 +363,9 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
     {error && <div className="error" role="alert">{error}</div>}
     {syncError && <div className="inline-note" role="status">Updates paused. Reconnecting to the saved story…</div>}
     {notice && <div className="inline-note" role="status">{notice}</div>}
+    <div className="usage-feedback studio-usage" role="status">
+      {(['photos', 'caption', 'music', 'photo-intake', 'music-verify'] as const).map(operation => <UsageFeedback key={operation} cost={costFor(operation)} />)}
+    </div>
     <div className="studio-grid">
       <div className="image-column">
         <section className="panel carousel" aria-labelledby="carousel-heading">
@@ -401,7 +411,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
             <button className="button quiet" aria-expanded={manual} disabled={locked} onClick={() => setManual(!manual)}><Upload size={15} /> Add photo</button>
           </div>
           {manual && <ManualPhoto disabled={oper('manual')} close={() => setManual(false)} onSubmit={form => action('manual', async () => {
-            receive(await api<Workspace>(endpoint + '/manual-photo', { method: 'POST', body: form })); setManual(false);
+            receive(await api<Workspace>(endpoint + '/manual-photo', { method: 'POST', onUsage: reportCost, body: form })); setManual(false);
           })} />}
           <div className="library-toolbar">
             <div className="tab-list" aria-label="Photo filters">
@@ -479,10 +489,10 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
           fixture={data.fixture} locked={locked} busy={musicBusy} save={editMusic}
           suggest={musicDirection => action('music', async () => {
             if (dirty) throw new Error('Save caption and carousel changes before suggesting music for them.');
-            receive(await api<Workspace>(endpoint + '/music/suggestions', { method: 'POST', body: { direction: musicDirection } }));
+            receive(await api<Workspace>(endpoint + '/music/suggestions', { method: 'POST', onUsage: reportCost, body: { direction: musicDirection } }));
           })}
           verify={() => action('music', async () => {
-            receive(await api<Workspace>(endpoint + '/music/verify', { method: 'POST', body: { revision: story.revision } }));
+            receive(await api<Workspace>(endpoint + '/music/verify', { method: 'POST', onUsage: reportCost, body: { revision: story.revision } }));
           })} />
         <section className="panel handoff" aria-labelledby="draft-heading">
           <div className="panel-heading"><div><Send size={17} /><h2 id="draft-heading">Buffer draft</h2></div>

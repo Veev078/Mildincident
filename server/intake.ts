@@ -9,6 +9,7 @@ import { imageUploadAdmission, imageWork, PHOTO_UPLOAD_MAX, readImageUpload, rel
 import type { LiveEditorial } from './providers/editorial.ts';
 import { originalHost, publicUrl, type PublicHttp } from './providers/http.ts';
 import type { StudioProduction } from './production.ts';
+import { usageHeader, type UsageLedger } from './usage-ledger.ts';
 
 const intakeInput = researchMaterial.extend({ presetId: identifier, language: languageSchema.optional() });
 const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -138,7 +139,7 @@ const sourceFields = z.object({
 }).strict();
 
 export function registerIntake(app: Express, route: string, getBrand: (req: Request) => string,
-  store: Store, live: LiveEditorial, production: StudioProduction) {
+  store: Store, live: LiveEditorial, production: StudioProduction, usage: UsageLedger) {
   const sourceRoute = route + '/sourced-story';
   const referenceRoute = route + '/creative-reference';
   app.post(sourceRoute + '/draft', admitScreenshot, upload, async (req, res) => {
@@ -154,7 +155,8 @@ export function registerIntake(app: Express, route: string, getBrand: (req: Requ
           photoSource: null, basis: 'supplied material',
         } satisfies SourceDraft;
       }
-      return sourcedDraft(live, input, { ...saved, language: input.language || saved.language }, jpeg);
+      return usage.run({ operation: 'source-intake', brandId: brand, presetId: saved.id },
+        () => sourcedDraft(live, input, { ...saved, language: input.language || saved.language }, jpeg), { onComplete: usageHeader(res) });
     }));
     res.json(draft);
   });
@@ -189,7 +191,8 @@ export function registerIntake(app: Express, route: string, getBrand: (req: Requ
           hypothesis: 'A single clear object may make an unfamiliar story approachable.', experiment: 'Try a close and a wide crop on similar stories.',
         } satisfies ReferenceDraft;
       }
-      return creativeDraft(live, input, preset, jpeg);
+      return usage.run({ operation: 'reference-intake', brandId: brand, presetId: preset.id },
+        () => creativeDraft(live, input, preset, jpeg), { onComplete: usageHeader(res) });
     }));
     res.json(draft);
   });
@@ -213,8 +216,8 @@ export function registerIntake(app: Express, route: string, getBrand: (req: Requ
     try {
       if (store.fixture || !live.vision) throw new AppError(503, 'reference_vision', 'Screenshot notes need a live vision connection.');
       if (!Buffer.isBuffer(req.body) || !req.body.length) throw new AppError(415, 'reference_image', 'Choose a still JPEG, PNG or WebP screenshot.');
-      const observation = await production.once(brand + '/reference-intake', () => imageWork.run('intake', async () =>
-        live.model.readReference(await visionImage(req.body))));
+      const observation = await production.once(brand + '/reference-intake', () => usage.run({ operation: 'reference-intake', brandId: brand },
+        () => imageWork.run('intake', async () => live.model.readReference(await visionImage(req.body))), { onComplete: usageHeader(res) }));
       res.json(observation);
     } finally { releaseImageUpload(req); }
   });

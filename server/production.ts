@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
 import { preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type PhotoResearchProgress, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
 import { suggestedSequence } from '../shared/production.ts';
 import { now, publicAsset, Store, type AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
 import { nearDuplicate } from './images.ts';
 import type { EditorialProvider } from './providers/types.ts';
+import type { UsageLedger } from './usage-ledger.ts';
 
 export const rightsOrder = { ready: 0, attention: 1, research: 2 };
 const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
@@ -12,12 +14,14 @@ const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.s
 export class StudioProduction {
   readonly store: Store;
   readonly editorial: EditorialProvider;
+  private readonly usage: UsageLedger;
   private readonly pending = new Set<string>();
   private readonly preparing = new Set<string>();
 
-  constructor(store: Store, editorial: EditorialProvider) {
+  constructor(store: Store, editorial: EditorialProvider, usage: UsageLedger) {
     this.store = store;
     this.editorial = editorial;
+    this.usage = usage;
   }
 
   isIdle() { return this.pending.size === 0 && this.preparing.size === 0; }
@@ -27,6 +31,10 @@ export class StudioProduction {
     if (this.pending.has(key)) throw new AppError(409, 'in_progress', 'This operation is already running. Wait for its result.');
     this.pending.add(key);
     try { return await run(); } finally { this.pending.delete(key); }
+  }
+
+  private track<T>(story: Story, operation: UsageOperation, work: () => Promise<T>, onComplete?: (cost: OperationCost) => void) {
+    return this.usage.run({ operation, brandId: story.brandId, presetId: story.presetId, storyId: story.id }, work, { onComplete });
   }
 
   private current(story: Story) { return this.store.get(story.brandId, story.id); }
@@ -79,7 +87,7 @@ export class StudioProduction {
 
   photos(story: Story, direction: string, example?: PhotoEvidence) {
     this.store.assertWritable(story);
-    return this.once(story.id + '/photos', async () => {
+    return this.once(story.id + '/photos', () => this.track(story, 'photos', async () => {
       let progress: PhotoResearchProgress = { state: 'running', completed: 0, message: 'Finding original sources.' };
       const record = (data: Partial<PhotoResearchProgress>) => {
         progress = { ...progress, ...data };
@@ -108,29 +116,29 @@ export class StudioProduction {
         record({ state: 'interrupted', message: error instanceof AppError ? error.message : 'Photo research stopped. Saved images are still here. Try again.' });
         throw error;
       }
-    });
+    }));
   }
 
-  caption(story: Story, options: CaptionOptions, media: Media = story.media) {
+  caption(story: Story, options: CaptionOptions, media: Media = story.media, onComplete?: (cost: OperationCost) => void) {
     const photos = this.selected({ ...story, media });
     if (photos.length !== media.slides.length || photos.some(photo => !photo.hasImage)) {
       throw new AppError(400, 'caption_photos', 'Choose photographs from this story before requesting a caption.');
     }
-    return this.once(story.id + '/caption', async () => {
+    return this.once(story.id + '/caption', () => this.track(story, 'caption', async () => {
       const result = await this.editorial.write(story, story.preset, { ...options, photos, guidance: this.store.creativeGuidance(story.brandId),
         taste: this.store.tasteContext(story.brandId, story.presetId) });
       return { ...result, basis: photos.length ? 'photos' as const : 'provisional' as const };
-    });
+    }, onComplete));
   }
 
-  async soundtrack(story: Story, direction: string) {
+  async soundtrack(story: Story, direction: string, onComplete?: (cost: OperationCost) => void) {
     this.store.assertWritable(story);
-    return this.once(story.id + '/music', async () => {
+    return this.once(story.id + '/music', () => this.track(story, 'music', async () => {
       const tracks = await this.editorial.soundtrack(story, this.selected(story), direction, this.store.tasteContext(story.brandId, story.presetId));
       const current = this.current(story);
       if (!sameSelection(story, current) || current.caption !== story.caption) throw new AppError(409, 'music_input_changed', 'The carousel or caption changed. Refresh music for the latest version.');
       return this.store.updateCreative(story.brandId, story.id, creative => ({ ...creative, tracks }));
-    });
+    }, onComplete));
   }
 
   recover(story: Story) {

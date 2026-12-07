@@ -16,7 +16,8 @@ import { measureOpenAI, OpenAIEditorial } from './providers/openai.ts';
 import { BufferDrafts } from './providers/buffer.ts';
 import { AppError } from './errors.ts';
 import { prepareCaption } from './rights.ts';
-import { estimatedOpenAICost } from './openai-usage.ts';
+import { estimatedOpenAICost, type OpenAIUsage } from './openai-usage.ts';
+import type { UsageLedger } from './usage-ledger.ts';
 import type { DiscoveryReport } from './providers/editorial.ts';
 import { LiveEditorial } from './providers/editorial.ts';
 import { imageWork, inspectImage } from './images.ts';
@@ -223,7 +224,7 @@ function summarizeIdeas(ideas: Story[]) {
     ideas: rows };
 }
 
-export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?: AbortSignal) {
+export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?: AbortSignal, ledger?: UsageLedger) {
   const work = await mkdtemp(join(tmpdir(), 'mi-runtime-'));
   const socketPath = join(work, 'studio.sock');
   const password = randomBytes(25).toString('hex');
@@ -237,7 +238,7 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
   const started = performance.now();
   const deadline = started + verificationBudget.durationMs;
   try {
-    return await measureOpenAI(verificationBudget.requests, async usage => {
+    const check = async (usage: OpenAIUsage) => {
       const discoveryObservations = new Map<string, { report?: DiscoveryReport; universalGuidance?: string; historySize: number }>();
       const observationKey = (brandId: string, presetId: string, language: Preset['language']) => [brandId, presetId, language].join('/');
       const { app, store, isIdle } = createApp(scratch, { observeDiscovery: (brandId, request, report) => {
@@ -623,8 +624,12 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           }, 1000).unref();
         }
       }
-    }, { deadline, searchRequests: verificationBudget.searchRequests, inputTokens: verificationBudget.inputTokens,
-      outputTokens: verificationBudget.outputTokens });
+    };
+    const providerLimits = { deadline, searchRequests: verificationBudget.searchRequests,
+      inputTokens: verificationBudget.inputTokens, outputTokens: verificationBudget.outputTokens };
+    return await (ledger ? ledger.run({ operation: 'verification' }, check, { maxRequests: verificationBudget.requests,
+      providerLimits, outcome: result => result.status === 'completed' ? 'success' : result.status === 'partial' ? 'partial' : 'failed' })
+      : measureOpenAI(verificationBudget.requests, check, providerLimits));
   } finally {
     monitor.stop();
     if (!deferredCleanup) await rm(work, { recursive: true, force: true });

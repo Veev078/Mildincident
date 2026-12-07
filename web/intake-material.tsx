@@ -1,15 +1,16 @@
 import React, { useRef, useState, type FormEvent } from 'react';
 import { Paperclip, Sparkles } from 'lucide-react';
+import type { OperationCost } from '../shared/api-usage.ts';
 import { api, message } from './api.ts';
 
 type Material = { input: string; excerpt: string; direction: string; file?: File };
 
-export async function requestDraft<T>(endpoint: string, { file, ...material }: Material, selection: { presetId: string; language?: string }) {
-  if (!file) return api<T>(endpoint + '/draft', { method: 'POST', body: { ...material, ...selection } });
+export async function requestDraft<T>(endpoint: string, { file, ...material }: Material, selection: { presetId: string; language?: string }, onUsage: (cost: OperationCost) => void) {
+  if (!file) return api<T>(endpoint + '/draft', { method: 'POST', onUsage, body: { ...material, ...selection } });
   const body = new FormData();
   body.set('metadata', JSON.stringify({ ...material, ...selection }));
   body.set('file', file);
-  return api<T>(endpoint + '/draft', { method: 'POST', body });
+  return api<T>(endpoint + '/draft', { method: 'POST', onUsage, body });
 }
 
 export function IntakeMaterial({ label, placeholder, directionLabel, action, screenshotEnabled, busy, onDraft }: {

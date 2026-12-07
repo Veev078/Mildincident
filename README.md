@@ -43,3 +43,9 @@ npm run check:buffer
 Build before running the browser test. Set MI_CHROMIUM to use a system Chromium and MI_CAPTURE_DIR to save screenshots. The browser suite chooses a separate new fixture database automatically. MI_FIXTURE_MODE=1 also opens the isolated fixture workspace for local exploration and uses only the test draft provider. The read-only Buffer check requires a real server-side target binding and token.
 
 [Assignment](AGENTS.md) · [Acceptance scenarios](docs/acceptance.md) · [Editorial presets](config/presets.json)
+
+## API Usage
+
+Insights records OpenAI usage on the private SQLite disk. Set daily and monthly USD limits there. Limits start unset. The app counts reported cost, active reservations and conservative allowances for unconfirmed requests. Windows use Eastern time and the operation start date. The guard runs before each OpenAI request, including retries. Provider cost or model usage can differ from the estimate. Operations with missing usage or unknown pricing are flagged, and unknown-priced requests are blocked when a limit is configured. Earlier usage and charges from outside this app are outside the ledger.
+
+OpenAI's [organization usage and costs endpoints](https://platform.openai.com/docs/api-reference/usage) require an organization Admin API key. Reconciliation is optional and the application does not use that credential. Development verification with a configured database uses the same ledger.

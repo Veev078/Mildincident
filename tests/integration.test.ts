@@ -550,12 +550,12 @@ test('the selection-first migration upgrades untouched defaults and preserves ed
   const [story] = original.addIdeas('mildincident', oldBrazil, '', fixtureIdeas(oldBrazil, '', []).slice(0, 1));
   const saved = original.edit('mildincident', story.id, story.revision, { decision: 'approved' });
   original.edit('mildincident', saved.id, saved.revision, { caption: 'The editor’s saved caption.' });
-  original.db.exec('DROP TABLE purged_stories; ALTER TABLE assets DROP COLUMN preview; ALTER TABLE stories DROP COLUMN trashed_at; PRAGMA user_version = 2');
+  original.db.exec('DROP TABLE api_usage; DROP TABLE purged_stories; ALTER TABLE assets DROP COLUMN preview; ALTER TABLE stories DROP COLUMN trashed_at; PRAGMA user_version = 2');
   original.db.close();
 
   const reopened = new Store(path, false, brands);
   t.after(() => reopened.db.close());
-  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 6);
+  assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 7);
   assert.deepEqual(reopened.preset('mildincident', 'brazil'), { ...presets.find(item => item.id === 'brazil'), revision: 2 });
   assert.deepEqual(reopened.preset('separate', 'brazil'), { ...oldBrazil, revision: 2 });
   assert.equal(reopened.preset('mildincident', 'art-design').visual, 'Use the independent photographer’s notes.');

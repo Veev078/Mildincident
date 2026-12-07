@@ -6,7 +6,7 @@ import {
   type Asset, type CaptionOptions, type Idea, type PhotoEvidence, type PitchedIdea, type Preset, type Story,
 } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
-import { emptyModelUsage, recordModelUsage, type OpenAIUsage } from '../openai-usage.ts';
+import { emptyModelUsage, knownOpenAIMicros, openAIRequestMicros, recordModelUsage, type OpenAIUsage } from '../openai-usage.ts';
 import { referencePitchSchema, sourcePitchSchema } from '../../shared/intake.ts';
 import { reportFindings, tasteDirections, type TasteContext } from '../../shared/taste.ts';
 import { assessmentSchema, reviewBatchSize, reviewVersion, scoutLeadSchema, type IndependentAssessment, type ReviewCandidate, type ScoutLead, type ScoutPlan, type Widening } from '../editorial-selection.ts';
@@ -47,9 +47,9 @@ const Output = z.object({
   status: z.string(),
   incomplete_details: z.object({ reason: z.string() }).nullish(),
   usage: z.object({
-    input_tokens: z.number().optional(), output_tokens: z.number().optional(),
-    input_tokens_details: z.object({ cached_tokens: z.number().optional() }).optional(),
-    output_tokens_details: z.object({ reasoning_tokens: z.number().optional() }).optional(),
+    input_tokens: z.number().int().nonnegative().optional(), output_tokens: z.number().int().nonnegative().optional(),
+    input_tokens_details: z.object({ cached_tokens: z.number().int().nonnegative().optional() }).optional(),
+    output_tokens_details: z.object({ reasoning_tokens: z.number().int().nonnegative().optional() }).optional(),
   }).nullish(),
   tool_usage: z.object({ web_search: z.object({ num_requests: z.number().int().nonnegative() }).nullish() }).nullish(),
   output: z.array(z.object({
@@ -94,13 +94,20 @@ export function jsonCandidates(text: string): string[] {
   return [...new Set(result)].filter(Boolean);
 }
 
-type UsageLimits = { deadline?: number; searchRequests?: number; inputTokens?: number; outputTokens?: number };
-const usageContext = new AsyncLocalStorage<{ usage: OpenAIUsage; maxRequests: number; limits: UsageLimits }>();
+export type UsageLimits = { deadline?: number; searchRequests?: number; inputTokens?: number; outputTokens?: number };
+type RequestReceipt = 'reported' | 'rejected' | 'uncertain';
+export type UsageAudit = {
+  reserve: (usage: OpenAIUsage, model: string, micros: number | null) => (receipt: RequestReceipt, accountedMicros?: number) => void;
+};
+const usageContext = new AsyncLocalStorage<{ usage: OpenAIUsage; maxRequests: number; limits: UsageLimits; audit?: UsageAudit }>();
 
-export function measureOpenAI<T>(maxRequests: number, run: (usage: OpenAIUsage) => Promise<T>, limits: UsageLimits = {}) {
+export function measureOpenAI<T>(maxRequests: number, run: (usage: OpenAIUsage) => Promise<T>, limits: UsageLimits = {}, audit?: UsageAudit) {
   const usage: OpenAIUsage = { ...emptyModelUsage(), models: Object.create(null) };
-  return usageContext.run({ usage, maxRequests, limits }, () => run(usage));
+  return usageContext.run({ usage, maxRequests, limits, audit }, () => run(usage));
 }
+
+export const hasOpenAIAudit = () => Boolean(usageContext.getStore()?.audit);
+export const currentOpenAIUsage = () => usageContext.getStore()?.usage;
 
 type SchemaNode = Record<string, unknown>;
 // Responses requires a closed object with all properties required at every
@@ -210,7 +217,29 @@ export class OpenAIEditorial {
         const usage = scope?.usage;
         const limits = scope?.limits;
         const model = vision ? this.visionModel : this.model;
-        const reply = await this.admission.run(search, async () => {
+        const maxOutput = attempt ? Math.min(outputTokens + 1000, 8000) : outputTokens;
+        const maxSearch = search ? searchCalls ?? (optionalSearch ? 3 : 4) : 0;
+        const payload = {
+          model,
+          store: false, reasoning: { effort: search ? 'low' : 'none' },
+          instructions: instructions + ' Return one complete JSON object matching the response schema. Use explicit URL fields for sources.' +
+            (attempt ? ' Keep entries concise. Return JSON only, without Markdown or citation markers outside JSON.' : ''),
+          input, max_output_tokens: maxOutput,
+          text: { format: { type: 'json_schema', name: operation, strict: true, schema: format } },
+          ...(search ? { tools: [{ type: 'web_search', search_context_size: 'medium' }],
+            tool_choice: optionalSearch ? 'auto' : { type: 'web_search' }, max_tool_calls: maxSearch, include: ['web_search_call.action.sources'] } : {}),
+        };
+        const envelope = await this.admission.run(search, async () => {
+          const body = JSON.stringify(payload);
+          let projected: number | null = null;
+          if (scope?.audit) {
+            // Reserve for text, encoded image tokens and search context without sizing the base64 as text.
+            const imageCount = typeof input === 'string' ? 0 : input.flatMap(message => message.content)
+              .filter(item => item.type === 'input_image').length;
+            const inputAllowance = (imageCount ? Buffer.byteLength(JSON.stringify(payload, (key, value) => key === 'image_url' ? '' : value))
+              : Buffer.byteLength(body)) + imageCount * 4096 + maxSearch * 8000;
+            projected = openAIRequestMicros(model, inputAllowance, maxOutput, maxSearch);
+          }
           for (let retry = 0; ; retry++) {
             const remainingMs = (limits?.deadline ?? Infinity) - performance.now();
             if (scope && (scope.usage.requests >= scope.maxRequests || remainingMs <= 0 ||
@@ -218,53 +247,61 @@ export class OpenAIEditorial {
                 scope.usage.inputTokens >= (limits?.inputTokens ?? Infinity) || scope.usage.outputTokens >= (limits?.outputTokens ?? Infinity))) {
               throw new AppError(429, 'openai_smoke_budget', 'The provider request budget for this check was reached.');
             }
-            if (usage) recordModelUsage(usage, model, { requests: 1 });
-            const response = await credentialedJson('https://api.openai.com/v1/responses', {
-            method: 'POST', headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model,
-              store: false, reasoning: { effort: search ? 'low' : 'none' },
-              instructions: instructions + ' Return one complete JSON object matching the response schema. Use explicit URL fields for sources.' +
-                (attempt ? ' Keep entries concise. Return JSON only, without Markdown or citation markers outside JSON.' : ''),
-              input, max_output_tokens: attempt ? Math.min(outputTokens + 1000, 8000) : outputTokens,
-              text: { format: { type: 'json_schema', name: operation, strict: true, schema: format } },
-              ...(search ? { tools: [{ type: 'web_search', search_context_size: 'medium' }],
-                tool_choice: optionalSearch ? 'auto' : { type: 'web_search' }, max_tool_calls: searchCalls ?? (optionalSearch ? 3 : 4), include: ['web_search_call.action.sources'] } : {}),
-            }),
-            }, Math.ceil(Math.min(remainingMs, search ? 60_000 : 30_000)));
-            if (response.status !== 429 && response.status !== 402) return response;
-            const signal = limitResponse(response.body, response.headers);
-            const reason = response.status === 402 ? 'quota' : signal.reason;
-            console.warn(JSON.stringify({ provider: 'openai', operation, httpStatus: response.status, restriction: reason, search,
-              retryAfterSeconds: signal.retryMs ? Math.ceil(signal.retryMs / 1000) : undefined,
-              rateHeaders: Boolean(response.headers?.has('x-ratelimit-remaining-requests') || response.headers?.has('x-ratelimit-remaining-tokens')) }));
-            if (retry === 0 && reason === 'rate' && signal.retryMs > 0 && signal.retryMs <= 1500 && remainingMs > 5000) {
-              await delay(signal.retryMs + 100);
-              continue;
+            let settle = scope?.audit?.reserve(scope.usage, model, projected);
+            if (usage && !settle) recordModelUsage(usage, model, { requests: 1 });
+            let receipt: RequestReceipt = 'uncertain';
+            let accountedMicros = 0;
+            try {
+              const response = await credentialedJson('https://api.openai.com/v1/responses', {
+                method: 'POST', headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' }, body,
+              }, Math.ceil(Math.min(remainingMs, search ? 60_000 : 30_000)));
+              if (response.status !== 429 && response.status !== 402) {
+                if (!response.ok) throwProviderError(response.status, response.body, operation);
+                const parsed = Output.safeParse(response.body);
+                if (!parsed.success) throw new AppError(502, 'openai_response', 'OpenAI returned an unrecognized response envelope.');
+                const reported = parsed.data.usage;
+                const hasUsage = reported?.input_tokens !== undefined && reported?.output_tokens !== undefined;
+                if (hasUsage) receipt = 'reported';
+                if (usage) {
+                  const searches = parsed.data.output.filter(item => item.type === 'web_search_call');
+                  const billed = parsed.data.tool_usage?.web_search?.num_requests;
+                  const prior = !hasUsage && settle ? knownOpenAIMicros(usage) : 0;
+                  recordModelUsage(usage, model, {
+                    responsesWithUsage: Number(hasUsage),
+                    inputTokens: reported?.input_tokens || 0, cachedInputTokens: reported?.input_tokens_details?.cached_tokens || 0,
+                    outputTokens: reported?.output_tokens || 0, reasoningTokens: reported?.output_tokens_details?.reasoning_tokens || 0,
+                    webSearchCalls: searches.length,
+                    searchRequests: billed ?? searches.filter(item => !item.action?.type || item.action.type === 'search').length,
+                    estimatedSearchResponses: Number(billed === undefined && searches.length > 0),
+                  });
+                  if (!hasUsage && settle) accountedMicros = knownOpenAIMicros(usage) - prior;
+                }
+                return parsed.data;
+              }
+              receipt = 'rejected';
+              if (usage) recordModelUsage(usage, model, { rejectedRequests: 1 });
+              const signal = limitResponse(response.body, response.headers);
+              const reason = response.status === 402 ? 'quota' : signal.reason;
+              console.warn(JSON.stringify({ provider: 'openai', operation, httpStatus: response.status, restriction: reason, search,
+                retryAfterSeconds: signal.retryMs ? Math.ceil(signal.retryMs / 1000) : undefined,
+                rateHeaders: Boolean(response.headers?.has('x-ratelimit-remaining-requests') || response.headers?.has('x-ratelimit-remaining-tokens')) }));
+              if (retry === 0 && reason === 'rate' && signal.retryMs > 0 && signal.retryMs <= 1500 && remainingMs > 5000) {
+                settle?.(receipt);
+                settle = undefined;
+                await delay(signal.retryMs + 100);
+                continue;
+              }
+              throw this.admission.pause(search, reason, signal.retryMs);
+            } finally {
+              settle?.(receipt, accountedMicros);
             }
-            throw this.admission.pause(search, reason, signal.retryMs);
           }
         }).catch(error => {
           if (error instanceof AppError) throw error;
           if (error instanceof SyntaxError) throw new AppError(502, 'openai_response', 'OpenAI returned an unreadable HTTP response. Verify the API connection.');
           throw new AppError(502, 'openai_unavailable', 'AI could not be reached. Verify the OpenAI network grant and retry.');
         });
-        if (!reply.ok) throwProviderError(reply.status, reply.body, operation);
-        const parsed = Output.safeParse(reply.body);
-        if (!parsed.success) throw new AppError(502, 'openai_response', 'OpenAI returned an unrecognized response envelope.');
-        const { status, incomplete_details, output, usage: reported } = parsed.data;
-        if (usage) {
-          const searches = output.filter(item => item.type === 'web_search_call');
-          const billed = parsed.data.tool_usage?.web_search?.num_requests;
-          recordModelUsage(usage, model, {
-            responsesWithUsage: Number(reported?.input_tokens !== undefined && reported?.output_tokens !== undefined),
-            inputTokens: reported?.input_tokens || 0, cachedInputTokens: reported?.input_tokens_details?.cached_tokens || 0,
-            outputTokens: reported?.output_tokens || 0, reasoningTokens: reported?.output_tokens_details?.reasoning_tokens || 0,
-            webSearchCalls: searches.length,
-            searchRequests: billed ?? searches.filter(item => !item.action?.type || item.action.type === 'search').length,
-            estimatedSearchResponses: Number(billed === undefined && searches.length > 0),
-          });
-        }
+        const { status, incomplete_details, output } = envelope;
         const messages = output.flatMap(item => item.content || []);
         if (messages.some(item => item.type === 'refusal') || incomplete_details?.reason === 'content_filter') {
           throw new AppError(422, 'openai_refusal', 'AI could not return an editorial response for this brief.');

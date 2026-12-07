@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import type { Preset } from '../shared/domain.ts';
 import type { TasteDirections, TasteRevision, TasteSignals } from '../shared/taste.ts';
+import type { OperationCost } from '../shared/api-usage.ts';
+import { UsageFeedback } from './usage.tsx';
 import { api, message } from './api.ts';
 
 type Profile = { profile: TasteRevision; history: TasteRevision[]; signals: TasteSignals };
@@ -11,6 +13,7 @@ export function TasteEditor({ endpoint, preset }: { endpoint: string; preset: Pr
   const [loaded, setLoaded] = useState<Profile>();
   const [edit, setEdit] = useState<TasteRevision>();
   const [busy, setBusy] = useState(false);
+  const [usage, setUsage] = useState<OperationCost | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const path = (segment = '', selected = scope) => endpoint + segment + '?' + new URLSearchParams({ scope: selected, presetId: preset.id });
@@ -38,7 +41,7 @@ export function TasteEditor({ endpoint, preset }: { endpoint: string; preset: Pr
       <p className="note">{loaded.profile.revision ? 'Revision ' + loaded.profile.revision + (loaded.profile.active ? ' · Applied' : ' · Paused') : 'No saved profile'}
         {' · ' + loaded.signals.references + ' applied references · ' + loaded.signals.likes + ' likes · ' + loaded.signals.passes + ' passes'}</p>
       <button className="button quiet" type="button" disabled={busy} onClick={() => request(async () => {
-        const suggested = await api<Omit<TasteRevision, 'savedAt'>>(path('/draft'), { method: 'POST' });
+        const suggested = await api<Omit<TasteRevision, 'savedAt'>>(path('/draft'), { method: 'POST', onUsage: setUsage });
         setEdit({ ...suggested, savedAt: '' }); setNotice('Review the suggested guidance before applying it.');
       })}>Distill saved learning</button>
       <label>Distill a research PDF <input type="file" accept="application/pdf,.pdf" disabled={busy}
@@ -48,7 +51,7 @@ export function TasteEditor({ endpoint, preset }: { endpoint: string; preset: Pr
           if (!chosen) return;
           void request(async () => {
             const file = new File([chosen], chosen.name, { type: 'application/pdf' });
-            const suggested = await api<Omit<TasteRevision, 'savedAt'>>(path('/draft'), { method: 'POST', body: file });
+            const suggested = await api<Omit<TasteRevision, 'savedAt'>>(path('/draft'), { method: 'POST', onUsage: setUsage, body: file });
             setEdit({ ...suggested, savedAt: '' });
             setNotice('Review the PDF findings and profile changes before saving.');
           });
@@ -91,5 +94,6 @@ export function TasteEditor({ endpoint, preset }: { endpoint: string; preset: Pr
     </div>}
     {error && <p className="error" role="alert">{error} <button className="button quiet" onClick={() => void load()}>Retry</button></p>}
     {notice && <p className="note" role="status">{notice}</p>}
+    {usage && <p className="usage-feedback" role="status"><UsageFeedback cost={usage} /></p>}
   </details>;
 }

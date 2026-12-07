@@ -1,3 +1,4 @@
+import type { OperationCost } from './api-usage.ts';
 import { z } from 'zod';
 import type { Reaction, TasteContext } from './taste.ts';
 
@@ -247,6 +248,7 @@ export type Workspace = {
   receipt: Receipt | null;
   approvedCaption: string | null;
   photoResearch?: PhotoResearchProgress;
+  apiUsage?: OperationCost[];
 };
 export type PhotoResearchProgress = {
   state: 'running' | 'interrupted' | 'complete'; completed: number; total?: number; message: string; feedback?: ResearchFeedback;

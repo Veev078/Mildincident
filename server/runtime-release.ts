@@ -11,17 +11,22 @@ export function renderRelease(env: NodeJS.ProcessEnv) {
 }
 
 export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderRelease>>, message: string, path = artifact) {
-  if (!message.split(/\r?\n/).includes('Editorial-Runtime: ' + release.service)) return false;
+  const trailers = message.split(/\r?\n/);
+  const usage = trailers.includes('Editorial-Usage: ' + release.service);
+  if (!usage && !trailers.includes('Editorial-Runtime: ' + release.service)) return false;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, JSON.stringify(release), { mode: 0o600 });
+  writeFileSync(path, JSON.stringify(usage ? { ...release, usage: true } : release), { mode: 0o600 });
   return true;
 }
 
-export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact) {
+export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true }) | null {
   const release = renderRelease(env);
   if (!release || env.MI_RENDER_STAGING !== '1') return null;
   try {
-    return readFileSync(path, 'utf8') === JSON.stringify(release) ? release : null;
+    const contents = readFileSync(path, 'utf8');
+    const usageRelease = { ...release, usage: true as const };
+    if (contents === JSON.stringify(usageRelease)) return usageRelease;
+    return contents === JSON.stringify(release) ? { ...release } : null;
   } catch {
     return null;
   }

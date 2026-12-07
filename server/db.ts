@@ -124,7 +124,7 @@ export class Store {
         const id = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
         const occupied = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get();
         if ((occupied || version || id) && id !== applicationId) throw new Error('Choose a fresh MILDINCIDENT V2 database path.');
-        if (version > 6) throw new Error('This database needs a newer version of MILDINCIDENT.');
+        if (version > 7) throw new Error('This database needs a newer version of MILDINCIDENT.');
         if (version === 0) {
           this.db.exec(readFileSync(new URL('./migrations/001-initial.sql', import.meta.url), 'utf8'));
           this.db.prepare('INSERT INTO workspace_meta VALUES (?, ?)').run('mode', fixture ? 'fixture' : 'editorial');
@@ -176,6 +176,10 @@ export class Store {
         if (version < 6) {
           this.db.exec(readFileSync(new URL('./migrations/005-archive-purge.sql', import.meta.url), 'utf8'));
           this.db.exec('PRAGMA user_version = 6');
+        }
+        if (version < 7) {
+          this.db.exec(readFileSync(new URL('./migrations/006-api-usage.sql', import.meta.url), 'utf8'));
+          this.db.exec('PRAGMA user_version = 7');
         }
         const addBrand = this.db.prepare('INSERT INTO brands VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name');
         const addPreset = this.db.prepare('INSERT OR IGNORE INTO editorial_presets (brand_id,id,profile) VALUES (?,?,?)');

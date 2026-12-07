@@ -3,7 +3,9 @@ import { suggestedSequence } from '../shared/production.ts';
 import { configuration, presets } from './config.ts';
 import { AppError } from './errors.ts';
 import { LiveEditorial, type DiscoveryReport } from './providers/editorial.ts';
-import { measureOpenAI } from './providers/openai.ts';
+import { existsSync } from 'node:fs';
+import { Store } from './db.ts';
+import { UsageLedger } from './usage-ledger.ts';
 import { imageRights } from './rights.ts';
 
 const cases = ['brazil-en', 'brazil-pt', 'pop-culture', 'art-design', 'custom'] as const;
@@ -29,10 +31,10 @@ function errorCode(error: unknown) {
   return error instanceof AppError ? error.code : 'unexpected';
 }
 
-async function checkCase(live: LiveEditorial, name: Case, history: DiscoveryHistory[]) {
+async function checkCase(live: LiveEditorial, ledger: UsageLedger, name: Case, history: DiscoveryHistory[]) {
   const started = performance.now();
-  return measureOpenAI(24, async usage => {
-    const { preset, direction } = brief(name);
+  const { preset, direction } = brief(name);
+  return ledger.run({ operation: 'verification', presetId: preset.id }, async usage => {
     let selection: DiscoveryReport | undefined;
     const images: Asset[] = [];
     const extra: { photos?: { exact?: number; ready?: number; unavailable: string[] }; caption?: string; track?: string; errors: Record<string, string> } = { errors: {} };
@@ -79,7 +81,8 @@ async function checkCase(live: LiveEditorial, name: Case, history: DiscoveryHist
       const status = ['editorial_no_pass', 'no_grounded_ideas', 'repeated_ideas'].includes(code) ? 'no_shortlist' : 'blocked';
       return { case: name, status, code, selection, usage, ms: Math.round(performance.now() - started) };
     }
-  });
+  }, { maxRequests: 24, outcome: result => result.status === 'generated'
+    ? 'errors' in result && Object.keys(result.errors).length ? 'partial' : 'success' : 'failed' });
 }
 
 async function main() {
@@ -95,18 +98,25 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  if (process.env.MI_RENDER_STAGING === '1' && !existsSync(config.databasePath)) {
+    console.error(JSON.stringify({ operation: 'editorial_smoke', status: 'blocked', code: 'persistent_usage_ledger_required' }));
+    process.exitCode = 2;
+    return;
+  }
   const live = new LiveEditorial(config);
+  const store = new Store(config.databasePath, false, config.brands);
+  const ledger = new UsageLedger(store);
   const history: DiscoveryHistory[] = [];
   const selectedCases = selected === 'all' ? cases : [selected as Case];
   let successful = 0;
-  for (const name of selectedCases) {
-    const result = await checkCase(live, name, history);
-    // These briefs use built-in presets and public sources. No workspace or Buffer client is opened.
-    console.log(JSON.stringify({ operation: 'editorial_smoke', reasoningModel: live.model.model, visionModel: live.model.visionModel, ...result }));
-    if (result.status === 'generated') successful++;
-    else if (result.status !== 'no_shortlist') process.exitCode = 1;
-    if ('code' in result && ['openai_auth', 'openai_access', 'openai_schema', 'openai_unavailable', 'openai_quota'].includes(result.code || '')) break;
-  }
-  if (successful < (selected === 'all' ? 3 : 1)) process.exitCode = 1;
+  try {
+    for (const name of selectedCases) {
+      const result = await checkCase(live, ledger, name, history);
+      // The output uses built-in briefs and public sources. No Buffer client is opened.
+      console.log(JSON.stringify({ operation: 'editorial_smoke', reasoningModel: live.model.model, visionModel: live.model.visionModel, ...result }));
+      if (result.status === 'generated') successful++;
+    }
+    if (successful !== selectedCases.length) process.exitCode = 1;
+  } finally { store.db.close(); }
 }
 await main();

@@ -1,6 +1,8 @@
 import React, { useState, type FormEvent } from 'react';
 import type { Preset } from '../shared/domain.ts';
 import type { ReferenceDraft, ReferenceEntry } from '../shared/intake.ts';
+import type { OperationCost } from '../shared/api-usage.ts';
+import { UsageFeedback } from './usage.tsx';
 import { api, message } from './api.ts';
 import { IntakeMaterial, requestDraft } from './intake-material.tsx';
 import { TasteEditor } from './taste.tsx';
@@ -11,6 +13,7 @@ export function CreativeReferenceForm({ endpoint, preset, screenshotEnabled }: {
   const [entries, setEntries] = useState<ReferenceEntry[]>();
   const [draft, setDraft] = useState<ReferenceDraft>();
   const [busy, setBusy] = useState(false);
+  const [usage, setUsage] = useState<OperationCost | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
@@ -57,7 +60,7 @@ export function CreativeReferenceForm({ endpoint, preset, screenshotEnabled }: {
         directionLabel="What you like" action="Draft creative guidance" screenshotEnabled={screenshotEnabled} busy={busy}
         onDraft={async material => {
           setBusy(true); setError(''); setNotice('');
-          try { setDraft(await requestDraft<ReferenceDraft>(endpoint, material, { presetId: preset.id })); }
+          try { setDraft(await requestDraft<ReferenceDraft>(endpoint, material, { presetId: preset.id }, setUsage)); }
           finally { setBusy(false); }
         }} />
       <button className="button quiet" type="button" disabled={busy} onClick={() => {
@@ -65,6 +68,7 @@ export function CreativeReferenceForm({ endpoint, preset, screenshotEnabled }: {
           observedOn: null, observation: '', hypothesis: '', experiment: '', metrics: '', confidence: 'low' });
       }}>Enter guidance manually</button>
     </div>
+    {usage && <p className="usage-feedback" role="status"><UsageFeedback cost={usage} /></p>}
     {draft && <form className="small-form" onSubmit={save}>
       <label>Creative hypothesis<textarea name="hypothesis" rows={2} maxLength={500} defaultValue={draft.hypothesis} required /></label>
       <div className="form-columns"><label>Scope<select name="presetId" defaultValue={preset.id}>

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, BookOpen, Bookmark, Compass, Copy, ExternalLink, Sparkles, X, Image, LoaderCircle, Plus, SlidersHorizontal } from 'lucide-react';
 import { contentLanguages, storyFormats, type Bootstrap, type Idea, type Preset, type StoryFormat, type Story, type Workspace } from '../shared/domain.ts';
+import type { OperationCost } from '../shared/api-usage.ts';
+import { UsageFeedback } from './usage.tsx';
 import { api, brandPath, message, RequestError } from './api.ts';
 import { CreativeReferenceForm } from './reference.tsx';
 import { PresetEditor } from './presets.tsx';
@@ -30,6 +32,7 @@ export function Discover({ data, brand, stories, reviewing, onIdeas, onUpdate, o
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [usage, setUsage] = useState<OperationCost | null>(null);
   const review = stories.find(story => story.id === reviewing && story.status === 'candidate');
   const reviewPreset = review?.presetId;
   const preset = presets.find(item => item.id === presetId) || presets[0];
@@ -73,7 +76,7 @@ export function Discover({ data, brand, stories, reviewing, onIdeas, onUpdate, o
     return () => { active = false; };
   }, [presetsEndpoint]);
 
-  function pick(preset: Preset) { localStorage.setItem('mi-discover-preset:' + brand, preset.id); setPreset(preset.id); setSavedOnly(false); setLimit(9); setError(''); setNotice(''); }
+  function pick(preset: Preset) { localStorage.setItem('mi-discover-preset:' + brand, preset.id); setPreset(preset.id); setSavedOnly(false); setLimit(9); setError(''); setNotice(''); setUsage(null); }
   function savedPreset(saved: Preset) {
     setPresets(items => items.some(item => item.id === saved.id)
       ? items.map(item => item.id === saved.id ? saved : item) : [...items, saved]);
@@ -87,9 +90,9 @@ export function Discover({ data, brand, stories, reviewing, onIdeas, onUpdate, o
 
   async function discover(event: FormEvent) {
     event.preventDefault();
-    setWorking(true); setError(''); setNotice('');
+    setWorking(true); setError(''); setNotice(''); setUsage(null);
     try {
-      const results = await api<Story[]>(query + '/discover', { method: 'POST', body: { presetId: preset.id, direction, language: language || preset.language, ...(format ? { format } : {}) } });
+      const results = await api<Story[]>(query + '/discover', { method: 'POST', onUsage: setUsage, body: { presetId: preset.id, direction, language: language || preset.language, ...(format ? { format } : {}) } });
       onIdeas(results);
       if (results.length) { setSavedOnly(false); setLimit(9); }
       setNotice(results.length ? results.length + (results.length === 1 ? ' idea added.' : ' ideas added.') : 'No new ideas for this brief. Try a more specific direction.');
@@ -127,6 +130,7 @@ export function Discover({ data, brand, stories, reviewing, onIdeas, onUpdate, o
       close={() => setEditor(null)} saved={savedPreset} />}
     {error && <div className="error" role="alert">{error}</div>}
     {!data.providers.research && !error && <div className="inline-note" role="status">AI discovery needs an OpenAI connection. You can start with an original source below.</div>}
+    {usage && <p className="usage-feedback" role="status"><UsageFeedback cost={usage} /></p>}
     <section className="discover-results" aria-labelledby="ideas-heading">
       <div className="section-line"><div><h2 id="ideas-heading">Story ideas</h2><span>{preset.name}</span>{notice && <span role="status">{notice}</span>}</div>
         {candidates.some(story => story.creative.savedForLater) && <button className="button quiet" aria-pressed={savedOnly} onClick={() => setSavedOnly(!savedOnly)}><Bookmark size={14} /> {savedOnly ? 'Show all ideas' : 'Saved for later'}</button>}</div>

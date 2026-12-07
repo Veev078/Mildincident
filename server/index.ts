@@ -3,6 +3,8 @@ import { configuration } from './config.ts';
 import { accessSync, constants, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { claimRuntimeRelease, runtimeRelease } from './runtime-release.ts';
+import { OpenAIEditorial } from './providers/openai.ts';
+import type { OpenAIUsage } from './openai-usage.ts';
 
 process.umask(0o077);
 const config = configuration();
@@ -14,7 +16,7 @@ if (process.env.MI_RENDER_STAGING === '1') {
   if (!statSync(mount).isDirectory()) throw new Error('Attach the V2 persistent disk at /var/data before starting.');
   accessSync(mount, constants.W_OK);
 }
-const { app, store } = createApp(config);
+const { app, store, usage } = createApp(config);
 const release = runtimeRelease(process.env);
 let runtimeTimer: NodeJS.Timeout | undefined;
 const runtimeShutdown = new AbortController();
@@ -29,9 +31,30 @@ const server = app.listen(config.port, config.host, () => {
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
+      if (release.usage) {
+        const provider = new OpenAIEditorial(config.openaiKey, config.reasoningModel, config.visionModel);
+        let recorded = false;
+        let measured: OpenAIUsage | undefined;
+        try {
+          await usage.run({ operation: 'verification' }, accounting => {
+            measured = accounting;
+            return provider.checkAccess();
+          }, {
+            maxRequests: 1, providerLimits: { deadline: performance.now() + 12_000 },
+            onComplete: cost => {
+              recorded = true;
+              log({ ...cost, operation: 'editorial_runtime', stage: 'usage_check',
+                inputTokens: measured?.inputTokens, outputTokens: measured?.outputTokens, webSearches: measured?.searchRequests });
+            },
+          });
+        } catch (error) {
+          if (!recorded) throw error;
+        }
+        return;
+      }
       log({ stage: 'release', status: 'starting' });
       const { runRuntimeCheck } = await import('./check-runtime.ts');
-      await runRuntimeCheck(config, log, runtimeShutdown.signal);
+      await runRuntimeCheck(config, log, runtimeShutdown.signal, usage);
     } catch {
       log({ stage: 'release', status: 'failed', code: 'runtime_check_failed' });
     }
