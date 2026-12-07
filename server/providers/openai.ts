@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import {
   commissionSchema, editorialSketchSchema, storyFormats, contentLanguages, type DiscoveryRequest, httpsUrl, ideaSchema, leadSchema, sourceSchema, text,
@@ -10,6 +11,7 @@ import { referencePitchSchema, sourcePitchSchema } from '../../shared/intake.ts'
 import { reportFindings, tasteDirections, type TasteContext } from '../../shared/taste.ts';
 import { assessmentSchema, reviewBatchSize, reviewVersion, scoutLeadSchema, type IndependentAssessment, type ReviewCandidate, type ScoutLead, type ScoutPlan, type Widening } from '../editorial-selection.ts';
 import { credentialedJson, originalHost, publicUrl } from './http.ts';
+import { limitResponse, limitsFor } from './openai-limits.ts';
 
 const Sketch = commissionSchema.omit({ scores: true, sketch: true }).extend({
   pitch: text(540), sketch: editorialSketchSchema.omit({ hingeSources: true }).extend({
@@ -121,7 +123,7 @@ export function strictResponseSchema(schema: z.ZodType): SchemaNode {
 }
 
 type ResponseOptions<T> = {
-  search?: boolean; optionalSearch?: boolean; vision?: boolean; outputTokens?: number;
+  search?: boolean; optionalSearch?: boolean; vision?: boolean; outputTokens?: number; searchCalls?: number;
   recover?: (value: unknown) => T | undefined;
 };
 type ModelInput = string | Array<{ role: string; content: Array<Record<string, string>> }>;
@@ -178,16 +180,26 @@ export class OpenAIEditorial {
   readonly key: string | undefined;
   readonly model: string;
   readonly visionModel: string;
+  private readonly admission;
 
   constructor(key: string | undefined, model: string, visionModel: string) {
     this.key = key;
     this.model = model;
     this.visionModel = visionModel;
+    this.admission = limitsFor(key);
+  }
+
+  searchPaused() { return Boolean(this.admission.paused(true)); }
+
+  async checkAccess(search = false) {
+    await this.structured(search ? 'verify_search_access' : 'verify_model_access', z.object({ ok: z.literal(true) }),
+      search ? 'Use one web search for OpenAI API documentation, then return ok true.' : 'Return ok true.',
+      'Connection check.', { search, searchCalls: 1, outputTokens: search ? 300 : 90 });
   }
 
   private async structured<T>(
     operation: string, schema: z.ZodType<T>, instructions: string, input: ModelInput,
-    { search = false, optionalSearch = false, vision = false, outputTokens = 1200, recover }: ResponseOptions<T> = {},
+    { search = false, optionalSearch = false, vision = false, outputTokens = 1200, searchCalls, recover }: ResponseOptions<T> = {},
   ): Promise<{ value: T; urls: Set<string> }> {
     if (!this.key) throw new AppError(503, 'openai_config', 'AI research is unavailable. Configure OPENAI_API_KEY to use live discovery, vision and caption refinement.');
     const format = strictResponseSchema(schema);
@@ -196,17 +208,17 @@ export class OpenAIEditorial {
         const scope = usageContext.getStore();
         const usage = scope?.usage;
         const limits = scope?.limits;
-        const remainingMs = (limits?.deadline ?? Infinity) - performance.now();
-        if (scope && (scope.usage.requests >= scope.maxRequests || remainingMs <= 0 ||
-          (search && scope.usage.searchRequests >= (limits?.searchRequests ?? Infinity)) ||
-          scope.usage.inputTokens >= (limits?.inputTokens ?? Infinity) || scope.usage.outputTokens >= (limits?.outputTokens ?? Infinity))) {
-          throw new AppError(429, 'openai_smoke_budget', 'The provider request budget for this check was reached.');
-        }
         const model = vision ? this.visionModel : this.model;
-        if (usage) recordModelUsage(usage, model, { requests: 1 });
-        let reply;
-        try {
-          reply = await credentialedJson('https://api.openai.com/v1/responses', {
+        const reply = await this.admission.run(search, async () => {
+          for (let retry = 0; ; retry++) {
+            const remainingMs = (limits?.deadline ?? Infinity) - performance.now();
+            if (scope && (scope.usage.requests >= scope.maxRequests || remainingMs <= 0 ||
+                (search && scope.usage.searchRequests >= (limits?.searchRequests ?? Infinity)) ||
+                scope.usage.inputTokens >= (limits?.inputTokens ?? Infinity) || scope.usage.outputTokens >= (limits?.outputTokens ?? Infinity))) {
+              throw new AppError(429, 'openai_smoke_budget', 'The provider request budget for this check was reached.');
+            }
+            if (usage) recordModelUsage(usage, model, { requests: 1 });
+            const response = await credentialedJson('https://api.openai.com/v1/responses', {
             method: 'POST', headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' },
             body: JSON.stringify({
               model,
@@ -216,13 +228,26 @@ export class OpenAIEditorial {
               input, max_output_tokens: attempt ? Math.min(outputTokens + 1000, 8000) : outputTokens,
               text: { format: { type: 'json_schema', name: operation, strict: true, schema: format } },
               ...(search ? { tools: [{ type: 'web_search', search_context_size: 'medium' }],
-                tool_choice: optionalSearch ? 'auto' : { type: 'web_search' }, max_tool_calls: optionalSearch ? 3 : 4, include: ['web_search_call.action.sources'] } : {}),
+                tool_choice: optionalSearch ? 'auto' : { type: 'web_search' }, max_tool_calls: searchCalls ?? (optionalSearch ? 3 : 4), include: ['web_search_call.action.sources'] } : {}),
             }),
-          }, Math.ceil(Math.min(remainingMs, search ? 60_000 : 30_000)));
-        } catch (error) {
+            }, Math.ceil(Math.min(remainingMs, search ? 60_000 : 30_000)));
+            if (response.status !== 429 && response.status !== 402) return response;
+            const signal = limitResponse(response.body, response.headers);
+            const reason = response.status === 402 ? 'quota' : signal.reason;
+            console.warn(JSON.stringify({ provider: 'openai', operation, httpStatus: response.status, restriction: reason, search,
+              retryAfterSeconds: signal.retryMs ? Math.ceil(signal.retryMs / 1000) : undefined,
+              rateHeaders: Boolean(response.headers?.has('x-ratelimit-remaining-requests') || response.headers?.has('x-ratelimit-remaining-tokens')) }));
+            if (retry === 0 && reason === 'rate' && signal.retryMs > 0 && signal.retryMs <= 1500 && remainingMs > 5000) {
+              await delay(signal.retryMs + 100);
+              continue;
+            }
+            throw this.admission.pause(search, reason, signal.retryMs);
+          }
+        }).catch(error => {
+          if (error instanceof AppError) throw error;
           if (error instanceof SyntaxError) throw new AppError(502, 'openai_response', 'OpenAI returned an unreadable HTTP response. Verify the API connection.');
           throw new AppError(502, 'openai_unavailable', 'AI could not be reached. Verify the OpenAI network grant and retry.');
-        }
+        });
         if (!reply.ok) throwProviderError(reply.status, reply.body, operation);
         const parsed = Output.safeParse(reply.body);
         if (!parsed.success) throw new AppError(502, 'openai_response', 'OpenAI returned an unrecognized response envelope.');

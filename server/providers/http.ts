@@ -169,10 +169,15 @@ export class PublicHttp {
   }
 }
 
-export async function credentialedJson(url: string, options: RequestInit, wait = 15_000) {
+export async function credentialedJson(url: string, options: RequestInit, wait = 15_000): Promise<{
+  status: number; ok: boolean; body: unknown; headers?: Headers;
+}> {
   const response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(wait) });
   const bytes = await limitedBody(response, 6_000_000);
-  return { status: response.status, ok: response.ok, body: JSON.parse(bytes.toString('utf8')) as unknown };
+  let body: unknown;
+  try { body = JSON.parse(bytes.toString('utf8')); }
+  catch (error) { if (response.ok) throw error; }
+  return { status: response.status, ok: response.ok, body, headers: response.headers };
 }
 
 export function originalHost(url: string, subject: string) {
