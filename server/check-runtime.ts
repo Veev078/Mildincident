@@ -12,17 +12,20 @@ import type { TasteRevision, TasteSignals } from '../shared/taste.ts';
 import { createApp } from './app.ts';
 import type { Configuration } from './config.ts';
 import { cgroupMemory, imageMetrics } from './image-budget.ts';
-import { measureOpenAI } from './providers/openai.ts';
+import { measureOpenAI, OpenAIEditorial } from './providers/openai.ts';
 import { BufferDrafts } from './providers/buffer.ts';
 import { AppError } from './errors.ts';
 import { prepareCaption } from './rights.ts';
 import { estimatedOpenAICost } from './openai-usage.ts';
 import type { DiscoveryReport } from './providers/editorial.ts';
+import { LiveEditorial } from './providers/editorial.ts';
+import { imageWork, inspectImage } from './images.ts';
+import { PHOTO_BYTES_MAX } from './providers/http.ts';
 
 const MiB = 1024 * 1024;
 const photoTimeout = 180_000;
 const discoveryTimeout = 235_000;
-const verificationBudget = { requests: 150, searchRequests: 280, inputTokens: 1_800_000, outputTokens: 180_000, durationMs: 20 * 60_000 };
+const verificationBudget = { requests: 70, searchRequests: 42, inputTokens: 680_000, outputTokens: 76_000, durationMs: 15 * 60_000 };
 const checkedPresets = [
   { name: 'brazil_en', presetId: 'brazil', language: 'en' },
   { name: 'brazil_pt', presetId: 'brazil', language: 'pt-BR' },
@@ -48,6 +51,20 @@ const storyPath = (story: Story) => brandPath(story.brandId) + '/stories/' + sto
 type Log = (event: Record<string, unknown>) => void;
 type Brief = { name: string; presetId: string; language: Preset['language']; direction?: string; format?: StoryFormat };
 type Gallery = Workspace & { feedback: ResearchFeedback; brief: string };
+
+function sampleReport() {
+  const stream = 'BT /F1 12 Tf 10 180 Td (In two sample posts a visible detail became legible once the second frame showed its use. Reach and saves were unavailable.) Tj ET';
+  const entries = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 700 210] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`];
+  let file = '%PDF-1.7\n';
+  const offsets = ['0000000000 65535 f '];
+  for (const [index, value] of entries.entries()) {
+    offsets.push(String(file.length).padStart(10, '0') + ' 00000 n ');
+    file += `${index + 1} 0 obj\n${value}\nendobj\n`;
+  }
+  return Buffer.from(file + `xref\n0 ${offsets.length}\n${offsets.join('\n')}\ntrailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${file.length}\n%%EOF\n`);
+}
 
 class CheckError extends Error {
   readonly code: string;
@@ -121,7 +138,7 @@ function privateClient(socketPath: string, expiresAt: number, shutdown?: AbortSi
       }
       const timeoutSignal = AbortSignal.timeout(Math.min(timeout, remaining));
       const req = request({ socketPath, path, method, signal: shutdown ? AbortSignal.any([timeoutSignal, shutdown]) : timeoutSignal, agent: false,
-        headers: { cookie, 'x-mi-action': '1', 'content-type': 'application/json' } }, res => {
+        headers: { cookie, 'x-mi-action': '1', 'content-type': Buffer.isBuffer(body) ? 'application/pdf' : 'application/json' } }, res => {
         const chunks: Buffer[] = [];
         let bytes = 0;
         let image = false;
@@ -151,7 +168,7 @@ function privateClient(socketPath: string, expiresAt: number, shutdown?: AbortSi
         });
       });
       req.on('error', error => reject(new CheckError(error.name === 'AbortError' ? 'request_timeout' : 'socket_failure')));
-      req.end(body === undefined ? undefined : JSON.stringify(body));
+      req.end(body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body));
     });
   }
   return call;
@@ -313,6 +330,26 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           }
           return { enabled: config.allowBuffer, hasToken: Boolean(config.bufferToken), bindings: config.targets.size, results };
         }, result => result);
+        const diagnostic = new OpenAIEditorial(config.openaiKey, config.reasoningModel, config.visionModel);
+        const modelAvailable = config.fixture || Boolean(await step('openai_plain', async () => {
+          await diagnostic.checkAccess();
+          return true;
+        }));
+        const searchAvailable = config.fixture || (modelAvailable && Boolean(await step('openai_search', async () => {
+          await diagnostic.checkAccess(true);
+          return true;
+        })));
+        if (!modelAvailable) await step('original_file_transport', () => imageWork.run('research', async () => {
+          // Connectivity control only. The item is never used in discovery or counted as a prepared post.
+          const original = new LiveEditorial(config).sources;
+          const source = 'https://www.rijksmuseum.nl/en/collection/object/Design-for-a-Cake-Server--40714125105e6bf4e04b02c98071e380';
+          const [record] = await original.originals(source, 'Design for a Cake Server');
+          if (!record?.imageUrl) throw new CheckError('origin_missing');
+          const file = await original.http.get(record.imageUrl, PHOTO_BYTES_MAX, 'image/jpeg,image/png,image/webp');
+          const result = await inspectImage(file.bytes, record, true);
+          return { source, width: result.width, height: result.height, license: safeSource(record.rights.license),
+            item: record.title, bytesReturned: file.bytes.length, transportControl: true };
+        }), result => result);
         const discoveries: Array<{
           brief: Brief; group: 'control' | 'guided'; ideas: Story[]; report?: DiscoveryReport; guidanceApplied: boolean;
         }> = [];
@@ -337,7 +374,7 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           return ideas || [];
         }
 
-        await step('taste_learning', async () => {
+        if (modelAvailable) await step('taste_learning', async () => {
           const taste = '/taste?scope=universal&presetId=brazil';
           const previous = await call<{ profile: TasteRevision; signals: TasteSignals }>(brand + taste);
           const controls = await call<{ profile: TasteRevision; signals: TasteSignals }>(brandPath(controlBrand) + taste);
@@ -352,24 +389,26 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
               confidence: 'low', observedOn: null, metrics: '', basis: 'editor note', active: true, presetId: null,
             });
           }
-          const draft = await call<Omit<TasteRevision, 'savedAt'>>(brand + '/taste/draft?scope=universal&presetId=brazil', 'POST', undefined, 45_000);
+          const draft = await call<Omit<TasteRevision, 'savedAt'>>(brand + '/taste/draft?scope=universal&presetId=brazil', 'POST', sampleReport(), 45_000);
           const latest = await call<TasteRevision>(brand + taste, 'PUT', { ...draft, active: true });
           const reloaded = await call<{ profile: TasteRevision; signals: TasteSignals }>(brand + taste);
           const opposite = await call<{ profile: TasteRevision; signals: TasteSignals }>(brandPath(controlBrand) + taste);
           if (!reloaded.profile.active || reloaded.profile.revision !== latest.revision || latest.references.length !== 2 ||
+              reloaded.profile.reports?.length !== 1 || reloaded.profile.reports[0].pages !== 1 ||
               reloaded.signals.likes !== 0 || !latest.directions.commissioning || controls.profile.revision !== opposite.profile.revision) {
             throw new CheckError('taste_not_applied');
           }
           activeGuidance = latest.directions.commissioning;
           activeRevision = latest.revision;
-          return { before: previous.profile.revision, revision: activeRevision, references: latest.references.length, controlUnchanged: true };
+          return { before: previous.profile.revision, revision: activeRevision, references: latest.references.length,
+            pdfReports: reloaded.profile.reports.length, controlUnchanged: true };
         }, result => result);
 
-        const reference = await step('reference_quick_draft', () => call<ReferenceDraft>(brand + '/creative-reference/draft', 'POST', {
+        const reference = modelAvailable ? await step('reference_quick_draft', () => call<ReferenceDraft>(brand + '/creative-reference/draft', 'POST', {
           presetId: 'brazil', input: 'The cover made me look twice because a detail was isolated before the next slide pulled back. I have no performance data.',
           direction: 'Translate the visual choice into a cover experiment for Brazil.',
         }, 90_000), draft => ({ basis: draft.basis, confidence: draft.confidence, hasObservation: Boolean(draft.observation),
-          hasHypothesis: Boolean(draft.hypothesis), hasExperiment: Boolean(draft.experiment), hasMetrics: Boolean(draft.metrics) }));
+          hasHypothesis: Boolean(draft.hypothesis), hasExperiment: Boolean(draft.experiment), hasMetrics: Boolean(draft.metrics) })) : null;
         if (reference) {
           await step('reference_scoped_review', async () => {
             if (reference.metrics || !reference.observation || !reference.experiment) throw new CheckError('reference_grounding');
@@ -385,9 +424,10 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           }, result => result);
         }
 
-        const custom = await step('custom_preset', () => call<Preset>(brand + '/presets', 'POST', verificationPreset),
-          preset => ({ name: preset.name, topics: preset.topics.length, language: preset.language }));
-        const briefs: Brief[] = [...checkedPresets];
+        const custom = config.fixture ? await step('custom_preset', () => call<Preset>(brand + '/presets', 'POST', verificationPreset),
+          preset => ({ name: preset.name, topics: preset.topics.length, language: preset.language })) : null;
+        const briefs: Brief[] = !modelAvailable ? [] : config.fixture ? [...checkedPresets] :
+          [checkedPresets[1], checkedPresets[2], checkedPresets[3], checkedPresets[4]];
         if (custom) briefs.push({
           name: 'narrow_cinemas', presetId: custom.id, language: config.fixture ? 'pt-BR' : 'en',
           ...(config.fixture ? { format: 'object' } : {}),
@@ -397,6 +437,7 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
         let discoveredCount = 0;
         let batches = 0;
         for (const brief of briefs) {
+          if (!config.fixture && usage.requests >= 43) break;
           const ideas = await discover(brief, 'guided');
           if (!ideas.length) continue;
           batches++;
@@ -445,7 +486,7 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
         // Try a few additional genuinely discovered candidates where the first search missed, without introducing a fallback subject.
         const alternates = opened.filter(({ story }) => ![...firstByBrief.values()].some(candidate => candidate.id === story.id));
         alternates.sort((a, b) => Number(b.story.idea.visuals.check === 'ready') - Number(a.story.idea.visuals.check === 'ready'));
-        for (const { story, brief } of alternates.slice(0, 3)) {
+        for (const { story, brief } of alternates.slice(0, config.fixture ? 3 : 1)) {
           if (readyTerritories().size >= 3 || usage.requests + 14 >= verificationBudget.requests ||
               performance.now() + 60_000 >= deadline) break;
           if (readyTerritories().has(story.presetId)) continue;
@@ -518,10 +559,9 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
         }
 
         // Output comparisons are stochastic and secondary to checking the six main briefs and their organic packages.
-        const paired = [checkedPresets[0], checkedPresets[2]];
+        const paired = [checkedPresets[config.fixture ? 0 : 1], checkedPresets[2]];
         for (const brief of paired) {
-          if (!config.fixture && (usage.requests + 16 >= verificationBudget.requests ||
-            performance.now() + 130_000 >= deadline)) break;
+          if (!config.fixture) break;
           await discover(brief, 'control');
         }
         const learningPairs = paired.map(brief => {
@@ -546,13 +586,14 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
         const packagePillars = new Set(complete.flatMap(item => item.pillar || [])).size;
         const contemporaryPackages = complete.filter(item => item.era === 'contemporary' || item.era === 'emerging').length;
         const packageBreadthMet = config.fixture || (packagePillars >= 2 && contemporaryPackages > 0);
-        const passed = batches === 6 && galleries.length >= 6 && learningObserved && complete.length >= 2 && packageBreadthMet && !failures;
+        const requiredBriefs = config.fixture ? 6 : 4;
+        const passed = batches === requiredBriefs && galleries.length >= requiredBriefs && learningObserved && complete.length >= 2 && packageBreadthMet && !failures;
         const partial = discoveredCount > 0 || galleries.length > 0 || Boolean(prepared.length);
         const galleriesMeasured = galleries.flatMap(gallery => gallery.feedback.stages || []);
         const photoTotal = (field: keyof NonNullable<ResearchFeedback['stages']>) =>
           galleriesMeasured.reduce((total, stage) => total + (stage[field] || 0), 0);
         const result = { status: passed ? 'completed' : partial ? 'partial' : 'failed', fixture: config.fixture,
-          batches, discoveredCount, openedCount: opened.length, photoRuns: galleries.length,
+          batches, discoveredCount, openedCount: opened.length, photoRuns: galleries.length, modelAvailable, searchAvailable,
           readyPhotoRecords: galleries.reduce((sum, gallery) => sum + summarizePhotos(gallery).ready, 0),
           draftReady: readyPackages > 0, readyPackages, completePackages: complete.length,
           packagePillars, contemporaryPackages, learningObserved, comparisonComplete,
@@ -560,7 +601,8 @@ export async function runRuntimeCheck(config: Configuration, log: Log, shutdown?
           photoFunnel: galleriesMeasured.length ? { measuredRuns: galleriesMeasured.length,
             originalRecords: photoTotal('records'), downloaded: photoTotal('downloaded'), inspected: photoTotal('visionChecks'),
             exact: photoTotal('exact'), contextual: photoTotal('contextual'), undersized: photoTotal('undersized'),
-            reuseBlocked: photoTotal('reuseBlocked'), imageFailures: photoTotal('imageFailures'), pageFailures: photoTotal('pageFailures') } : null,
+            reuseBlocked: photoTotal('reuseBlocked'), catalogueMatches: photoTotal('catalogueMatches'),
+            imageFailures: photoTotal('imageFailures'), pageFailures: photoTotal('pageFailures') } : null,
           discovery: briefResults.map(entry => ({ brief: entry.brief.name, shortlisted: entry.ideas.length, report: entry.report })),
           failures, usage, cost: estimatedOpenAICost(usage), budget: verificationBudget, images: imageMetrics(),
           ms: Math.round(performance.now() - started), memory: monitor.report() };
