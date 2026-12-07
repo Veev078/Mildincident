@@ -400,3 +400,12 @@ test('independent review can verify a public source when direct fetch fails, usi
   assert.equal(verified.verifiedBySearch, true);
   assert.equal(reviewResult(candidate, verified).decision, 'PASS');
 });
+
+test('a stalled OpenAI response is reported as a timeout without another paid request', async t => {
+  const provider = new OpenAIEditorial('fixture-key', 'gpt-5.4-mini', 'gpt-5.4-mini');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    throw new DOMException('The request deadline elapsed.', 'TimeoutError');
+  });
+  await assert.rejects(provider.checkAccess(), { code: 'openai_timeout', status: 504 });
+  assert.equal(fetch.mock.callCount(), 1);
+});

@@ -31,7 +31,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
   const publicationRun = mode === 'global' || mode === 'brasil';
   const brand = mode === 'brasil' ? brazilPublication : mode === 'global' ? globalPublication : config.brands[0].id;
   const started = performance.now();
-  const deadline = started + (mode === 'brazil' || publicationRun ? 170_000 : 210_000);
+  const deadline = started + (publicationRun ? 190_000 : mode === 'brazil' ? 175_000 : 210_000);
   const presetIds = mode === 'brazil' || mode === 'brasil' ? ['brazil'] :
     mode === 'global' ? ['forgotten-pop-culture'] : ['forgotten-pop-culture', 'brazil'];
   const publishLog = log;
@@ -96,6 +96,12 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
   if (mode === 'originals' || !config.openaiKey || performance.now() >= deadline) {
     log({ stage: 'visual_originals_summary', providerRequests: 0, ...timing() });
     return;
+  }
+  if (publicationRun) {
+    const settings = store.publication(brand);
+    const preset = store.preset(brand, presetIds[0]);
+    log({ stage: 'publication_context', name: settings.name, writing: preset.language,
+      researchLanguages: preset.researchLanguages, destination: config.targets.get(brand)?.handle ?? null });
   }
   let measured: OpenAIUsage | undefined;
   await ledger.run({ operation: 'verification', brandId: brand, ...(presetIds.length === 1 ? { presetId: presetIds[0] } : {}) }, async usage => {

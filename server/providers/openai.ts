@@ -212,6 +212,8 @@ export class OpenAIEditorial {
   ): Promise<{ value: T; urls: Set<string> }> {
     if (!this.key) throw new AppError(503, 'openai_config', 'AI research is unavailable. Configure OPENAI_API_KEY to use live discovery, vision and caption refinement.');
     const format = strictResponseSchema(schema);
+    // Fully grounded batches still generate several structured stories in one response.
+    const requestTimeout = search ? 60_000 : operation === 'discover' ? 55_000 : operation === 'editorial_review' ? 45_000 : 30_000;
     return measured('openai', operation, async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         const scope = usageContext.getStore();
@@ -255,7 +257,7 @@ export class OpenAIEditorial {
             try {
               const response = await credentialedJson('https://api.openai.com/v1/responses', {
                 method: 'POST', headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' }, body,
-              }, Math.ceil(Math.min(remainingMs, search ? 60_000 : 30_000)));
+              }, Math.ceil(Math.min(remainingMs, requestTimeout)));
               if (response.status !== 429 && response.status !== 402) {
                 if (!response.ok) throwProviderError(response.status, response.body, operation);
                 const parsed = Output.safeParse(response.body);
@@ -299,6 +301,9 @@ export class OpenAIEditorial {
           }
         }).catch(error => {
           if (error instanceof AppError) throw error;
+          if (error instanceof Error && error.name === 'TimeoutError') {
+            throw new AppError(504, 'openai_timeout', 'OpenAI took too long to complete this step. Wait a moment before retrying.');
+          }
           if (error instanceof SyntaxError) throw new AppError(502, 'openai_response', 'OpenAI returned an unreadable HTTP response. Verify the API connection.');
           throw new AppError(502, 'openai_unavailable', 'AI could not be reached. Verify the OpenAI network grant and retry.');
         });
