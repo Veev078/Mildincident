@@ -798,3 +798,51 @@ test('publication-scoped notes are private and universal guidance requires an ex
   await checked(route, 'POST', { scope: 'universal', entry: note });
   assert.ok(store.tasteContext('mildincident', 'art-design', 'photography', 'fabrication').knowledge?.some(item => item.note === note.note));
 });
+
+test('binds only a distinct verified existing destination and reloads the binding', async t => {
+  const { login, call, checked, config, drafts } = await setup(t);
+  await login();
+  const checks: string[] = [];
+  t.mock.method(drafts, 'check', async (target: Target) => {
+    checks.push(target.channelId);
+    if (target.channelId === 'invalid') throw new AppError(409, 'buffer_channel_mismatch', 'Fixture verification failed.');
+  });
+  const target = { organizationId: 'example-org', channelId: 'regional-instagram', handle: 'regional.example' };
+  const path = '/brands/separate/publication/destination';
+  assert.equal((await call(brand + '/publication/destination', 'POST', target)).status, 409);
+  assert.equal((await call(path, 'POST', { ...target, channelId: 'fixture-instagram' })).status, 409);
+  assert.equal((await call(path, 'POST', { ...target, channelId: 'invalid' })).status, 409);
+  assert.deepEqual(await checked(path, 'POST', target), { draftTarget: target.handle });
+  assert.equal((await call(path, 'POST', { ...target, channelId: 'another-channel' })).status, 409);
+  assert.deepEqual(checks, ['invalid', target.channelId]);
+  const reopened = new Store(config.databasePath, true, config.brands);
+  try {
+    assert.deepEqual(reopened.publicationTargets().get('separate'), target);
+    assert.equal(reopened.publicationTargets().has('mildincident-brasil'), false);
+  } finally { reopened.db.close(); }
+  assert.equal(drafts.creates, 0);
+});
+
+test('a verified Discover cover persists as a selectable Studio asset and appears in scoped production metrics', async t => {
+  const { login, checked, call, store } = await setup(t);
+  await login();
+  const preset = store.preset('mildincident', 'art-design');
+  const idea = fixtureIdeas(preset, '', [])[0];
+  idea.visuals = { ...idea.visuals, check: 'ready', strength: 'strong' };
+  const file = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: 'slateblue' } }).jpeg().toBuffer();
+  const cover = await inspectImage(file, { ...fixturePhoto(idea, 0), vision: true, fileState: 'verified' }, true);
+  cover.preview = await sharp(file).resize(320).jpeg().toBuffer();
+  const [saved] = store.addIdeas('mildincident', preset, '', [idea], undefined, new Map([[idea, cover]]));
+  assert.equal(saved.idea.visuals.hasPreview, true);
+  assert.equal((await call(brand + '/stories/' + saved.id + '/cover')).status, 200);
+  await checked(brand + '/stories/' + saved.id + '/decision', 'POST', { revision: saved.revision, decision: 'approved' });
+  const workspace = await checked<Workspace>(brand + '/stories/' + saved.id);
+  assert.equal(workspace.assets[0].eligibility.status, 'ready');
+  assert.equal(workspace.assets[0].hasImage, true);
+  const metrics = await checked<import('../shared/production-metrics.ts').ProductionMetrics>(brand + '/production-metrics');
+  assert.equal(metrics.shortlisted, 1);
+  assert.equal(metrics.eligible, 1);
+  assert.equal(metrics.selected, 1);
+  const brasil = await checked<typeof metrics>('/brands/mildincident-brasil/production-metrics');
+  assert.equal(brasil.eligible, 0);
+});

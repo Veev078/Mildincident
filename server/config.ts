@@ -4,7 +4,10 @@ import { identifier, presetInput, text, type Brand, type Preset } from '../share
 import presetsJson from '../config/presets.json' with { type: 'json' };
 import previousPresetsJson from '../config/presets-v1.json' with { type: 'json' };
 
-export type Target = { organizationId: string; channelId: string; handle: string };
+export const bufferTarget = z.object({
+  organizationId: text(100), channelId: text(100), handle: text(100),
+}).strict();
+export type Target = z.infer<typeof bufferTarget>;
 export type Configuration = {
   databasePath: string; fixture: boolean; host: string; port: number;
   password: string; sessionKey: string; secureCookies: boolean;
@@ -33,7 +36,7 @@ export function startingPresets(publication: string) {
 export const previousPresets = readPresets(previousPresetsJson);
 const brandsSchema = z.array(z.object({
   id: identifier, name: text(70),
-  target: z.object({ organizationId: text(100), channelId: text(100), handle: text(100) }).optional(),
+  target: bufferTarget.strip().optional(),
 })).min(1).max(20);
 
 export function configuration(env: NodeJS.ProcessEnv = process.env): Configuration {

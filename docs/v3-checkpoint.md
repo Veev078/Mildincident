@@ -1,0 +1,9 @@
+# MILDINCIDENT V3 checkpoint
+
+The existing MILDINCIDENT edition retains its ID, name, archive, and configured Instagram destination. Brasil is an editable internal publication name with a Portuguese-first brief. Publication settings, verified destination bindings and scoped notes use the existing SQLite metadata store. Additional publications start with their own presets and archive. Research adaptation copies story facts and source leads into a new candidate. The destination, captions, permissions, compositions, approvals and feedback stay with their respective publication.
+
+Intelligence draws on four December 7 Muse reports. The Brazil audience synthesis used 18 studies with uneven regional coverage. The Instagram observations used public engagement proxies over limited windows. The playbook identified visual sourcing paths with different levels of verification, and its track list did not verify Instagram availability. The integration brief's suggested editorial forms inform experiments alongside established editorial judgment. The four reports contribute scoped guidance with provenance and limitations. The private original PDFs are separate from paper-derived guidance and remain outside Git.
+
+Cover research follows cited originals, a bounded exact-subject secondary index and item-level permission records. A verified eligible cover can enter Studio as an asset in the same transaction as the shortlisted idea. Uncertain links and small or restricted originals remain research. The existing rendition and handoff gates still apply. Operation costs are estimates from the existing ledger. No usage limits are changed.
+
+The Render commit trailer `Editorial-Publications: mildincident-studio` enables one bounded check per publication on the existing service. Fresh discovery, preselected source regressions and fixture runs are reported separately. Fresh packages remain transient and there is no Buffer handoff in this check.

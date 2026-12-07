@@ -1,13 +1,13 @@
 import { KnowledgeStore } from './knowledge.ts';
 import type { KnowledgeUse } from '../shared/knowledge.ts';
-import { publicationDefaults, type PublicationProfile, type PublicationSettings } from '../shared/publications.ts';
+import { globalPublication, publicationDefaults, type PublicationProfile, type PublicationSettings } from '../shared/publications.ts';
 import { textSlide, type Slide } from '../shared/domain.ts';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { emptyCreative, presetInput, type CaptionBasis, type CreativeReference, type CreativeGuidance, type Asset, type Brand, type Creative, type DiscoveryHistory, type Idea, type Media, type MusicChoice, type PhotoEvidence, type PhotoResearchProgress, type Preset, type PresetInput, type Receipt, type ReceiptState, type Story } from '../shared/domain.ts';
-import { presets, previousPresets, startingPresets, type Target } from './config.ts';
+import { bufferTarget, presets, previousPresets, startingPresets, type Target } from './config.ts';
 import { AppError } from './errors.ts';
 import { sourceHost } from './editorial-selection.ts';
 import { canPreview, imageRights } from './rights.ts';
@@ -218,6 +218,22 @@ export class Store {
       .all().map(row => ({ id: String(row.id), name: String(row.name) }));
   }
 
+  publicationTargets() {
+    const prefix = 'publication-target/';
+    return new Map(this.db.prepare('SELECT key,value FROM workspace_meta WHERE key>=? AND key<?')
+      .all(prefix, prefix + '\uffff').map(row => [String(row.key).slice(prefix.length), bufferTarget.parse(JSON.parse(String(row.value)))]));
+  }
+
+  bindPublication(brand: string, target: Target, provisioned: ReadonlyMap<string, Target>) {
+    this.transaction(() => {
+      const bindings = [...this.publicationTargets(), ...provisioned];
+      if (bindings.some(([id, existing]) => id === brand || existing.channelId === target.channelId)) {
+        throw new AppError(409, 'destination_in_use', 'This publication or Instagram channel already has a destination binding.');
+      }
+      this.db.prepare('INSERT INTO workspace_meta VALUES (?,?)').run('publication-target/' + brand, JSON.stringify(target));
+    });
+  }
+
   createPublication(profile: PublicationProfile) {
     return this.transaction(() => {
       const id = 'publication-' + randomUUID();
@@ -248,6 +264,9 @@ export class Store {
     return this.transaction(() => {
       const previous = this.publication(brand);
       if (previous.revision !== revision) throw new AppError(409, 'publication_conflict', 'The publication changed. Reload its settings.');
+      if (brand === globalPublication && profile.name !== previous.name) {
+        throw new AppError(409, 'publication_name_locked', 'The existing MILDINCIDENT publication keeps its name.');
+      }
       const key = 'publication-profile/' + brand;
       const next = { ...profile, revision: revision + 1 };
       this.db.prepare('INSERT INTO workspace_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')

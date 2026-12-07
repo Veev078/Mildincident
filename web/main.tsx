@@ -303,8 +303,9 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
       onBack={reviewId => navigate('/discover' + (reviewId ? '?story=' + encodeURIComponent(reviewId) : ''))} />}
     {(active === 'archive' || active === 'studio' && !id) && <StoryList key={active + '/' + brand} mode={active === 'archive' ? 'archive' : 'studio'}
       brand={brand} stories={stories} pending={loadingStories} loadError={loadError} retry={reloadStories} navigate={navigate} onUpdate={updateStory} onRemove={removeStories} />}
-    {active === 'intelligence' && <Intelligence key={brand} publication={currentBrand} vision={data.providers.vision}
+    {active === 'intelligence' && <Intelligence key={brand} publication={currentBrand} vision={data.providers.vision} buffer={data.providers.draft}
       updated={settings => setPublications(items => items.map(item => item.id === brand ? { ...item, name: settings.name, settings } : item))}
+      bound={draftTarget => setPublications(items => items.map(item => item.id === brand ? { ...item, draftTarget } : item))}
       created={value => { setPublications(items => [...items, value]); switchBrand(value.id); navigate('/intelligence'); }} />}
     {active === 'insights' && <Insights key={brand} publication={currentBrand} />}
     {!['discover', 'studio', 'archive', 'intelligence', 'insights'].includes(active) && <main className="page secondary-page" id="main-content">

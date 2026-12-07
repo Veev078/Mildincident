@@ -1,7 +1,7 @@
 import { publicationMetrics } from './production-metrics.ts';
 import { knowledgeInput, knowledgeScope } from '../shared/knowledge.ts';
 import type { Idea } from '../shared/domain.ts';
-import { publicationProfile } from '../shared/publications.ts';
+import { globalPublication, publicationProfile } from '../shared/publications.ts';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -11,7 +11,7 @@ import {
   permissionSchema, privatePermissionSchema, presetInput, text, type Bootstrap, type DiscoveryRequest, type MusicChoice, type Workspace,
 } from '../shared/domain.ts';
 import { authentication } from './auth.ts';
-import { presets, type Configuration } from './config.ts';
+import { bufferTarget, presets, type Configuration } from './config.ts';
 import { recordCreatorGrant } from './creator-rights.ts';
 import { publicAsset, publicReceipt, Store, type AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
@@ -70,8 +70,15 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   const live = new LiveEditorial(config);
   const editorial = overrides.editorial || (config.fixture ? new FixtureEditorial() : live);
   const draftProvider = config.fixture ? overrides.drafts || new FixtureDrafts() : new BufferDrafts(config.bufferToken);
-  const publication = new Publication(store, config, draftProvider);
   const publications = new Map([...config.brands, ...store.managedPublications()].map(brand => [brand.id, brand]));
+  const provisioned = new Map(config.targets);
+  const targets = new Map(provisioned);
+  for (const [brandId, target] of store.publicationTargets()) {
+    if (brandId === globalPublication || !publications.has(brandId) || targets.has(brandId) ||
+        [...targets.values()].some(existing => existing.channelId === target.channelId)) continue;
+    targets.set(brandId, target);
+  }
+  const publication = new Publication(store, { ...config, targets }, draftProvider);
   const usage = new UsageLedger(store);
   const production = new StudioProduction(store, editorial, usage);
 
@@ -105,7 +112,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
       fixture: config.fixture, presets,
       brands: [...publications.values()].map(brand => {
         const settings = store.publication(brand.id);
-        return { ...brand, name: settings.name, settings, draftTarget: config.targets.get(brand.id)?.handle ?? null };
+        return { ...brand, name: settings.name, settings, draftTarget: targets.get(brand.id)?.handle ?? null };
       }),
       providers: { research: editorial.research, vision: editorial.vision, caption: editorial.caption, music: editorial.music,
         draft: config.allowBuffer && (config.fixture || Boolean(config.bufferToken)) },
@@ -159,6 +166,20 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.put(brandRoute + '/publication', (req, res) => {
     const { revision, profile } = z.object({ revision: z.number().int().nonnegative(), profile: publicationProfile }).strict().parse(req.body);
     res.json(store.savePublication(getBrand(req), revision, profile));
+  });
+  app.post(brandRoute + '/publication/destination', async (req, res) => {
+    const brand = getBrand(req);
+    const target = bufferTarget.parse(req.body);
+    if (brand === globalPublication || targets.has(brand) || [...targets.values()].some(existing => existing.channelId === target.channelId)) {
+      throw new AppError(409, 'destination_in_use', 'This publication or Instagram channel already has a destination binding.');
+    }
+    if (!config.allowBuffer || (!config.fixture && !config.bufferToken)) {
+      throw new AppError(503, 'buffer_config', 'Buffer connection is unavailable in this workspace.');
+    }
+    await draftProvider.check(target);
+    store.bindPublication(brand, target, provisioned);
+    targets.set(brand, target);
+    res.status(201).json({ draftTarget: target.handle });
   });
   const knowledgeRoute = brandRoute + '/knowledge';
   const knowledgeSelection = (req: Request, scope: string, preset?: string) => {

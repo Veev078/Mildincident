@@ -2,14 +2,14 @@ import React, { useEffect, useState, type FormEvent } from 'react';
 import { BookOpen, Plus } from 'lucide-react';
 import { contentLanguages, type Bootstrap, type Preset } from '../shared/domain.ts';
 import { knowledgeUses, type KnowledgeEntry, type KnowledgeInput } from '../shared/knowledge.ts';
-import { publicationDefaults, type PublicationProfile, type PublicationSettings } from '../shared/publications.ts';
+import { globalPublication, publicationDefaults, type PublicationProfile, type PublicationSettings } from '../shared/publications.ts';
 import { CreativeReferenceForm } from './reference.tsx';
 import { api, brandPath, message } from './api.ts';
 
 type Publication = Bootstrap['brands'][number];
 
-export function Intelligence({ publication, vision, updated, created }: {
-  publication: Publication; vision: boolean;
+export function Intelligence({ publication, vision, buffer, updated, created, bound }: {
+  publication: Publication; vision: boolean; buffer: boolean; bound: (handle: string) => void;
   updated: (value: PublicationSettings) => void; created: (value: Publication) => void;
 }) {
   const [presets, setPresets] = useState<Preset[]>([]);
@@ -47,6 +47,16 @@ export function Intelligence({ publication, vision, updated, created }: {
       setFilter('all'); setAdding(false);
     } catch (problem) { setError(message(problem)); } finally { setBusy(false); }
   }
+  async function bind(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true); setError('');
+    try {
+      const result = await api<{ draftTarget: string }>(route + '/publication/destination', {
+        method: 'POST', body: Object.fromEntries(new FormData(event.currentTarget)),
+      });
+      bound(result.draftTarget);
+    } catch (problem) { setError(message(problem)); } finally { setBusy(false); }
+  }
   const scopeLabel = (scope: string) => scope === 'universal' ? 'Universal' : scope.startsWith('preset/') ? 'Preset' : publication.name;
   const matching = notes.filter(item => filter === 'all' || item.uses.includes(filter as KnowledgeInput['uses'][number]));
   return <main className="page secondary-page intelligence-page" id="main-content">
@@ -61,6 +71,16 @@ export function Intelligence({ publication, vision, updated, created }: {
           <dt>Research</dt><dd>{(publication.settings?.researchLanguages || ['en']).map(language => contentLanguages[language]).join(', ')}</dd>
           <dt>Destination</dt><dd>{publication.draftTarget ? '@' + publication.draftTarget.replace(/^@/, '') : 'No publishing destination'}</dd>
         </dl>
+        {buffer && publication.id !== globalPublication && !publication.draftTarget && <details className="sources">
+          <summary>Set a Buffer destination</summary>
+          <form className="small-form" onSubmit={bind}>
+            <p className="note">Choose an Instagram channel already connected to Buffer. Studio verifies it before binding it to this publication.</p>
+            <label>Organization ID<input name="organizationId" required maxLength={100} /></label>
+            <label>Channel ID<input name="channelId" required maxLength={100} /></label>
+            <label>Instagram handle<input name="handle" required maxLength={100} /></label>
+            <button className="button" disabled={busy}>Verify and bind channel</button>
+          </form>
+        </details>}
         {!!presets.length && <label>Research preset<select value={preset?.id || ''} onChange={event => setPreset(event.target.value)}>
           {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
         {preset && <CreativeReferenceForm key={preset.id} endpoint={route + '/creative-reference'} preset={preset} screenshotEnabled={vision} />}
@@ -95,15 +115,15 @@ export function Intelligence({ publication, vision, updated, created }: {
       </section>
     </div>
     {editing && <PublicationEditor key={editing} initial={editing === 'profile' ? publication.settings : undefined}
-      endpoint={route + '/publication'} close={() => setEditing(undefined)} saved={value => {
+      lockedName={editing === 'profile' && publication.id === globalPublication} endpoint={route + '/publication'} close={() => setEditing(undefined)} saved={value => {
         if ('id' in value) created(value); else updated(value);
         setEditing(undefined);
       }} />}
   </main>;
 }
 
-function PublicationEditor({ initial, endpoint, close, saved }: {
-  initial?: PublicationSettings; endpoint: string; close: () => void; saved: (value: PublicationSettings | Publication) => void;
+function PublicationEditor({ initial, endpoint, close, saved, lockedName }: {
+  initial?: PublicationSettings; endpoint: string; lockedName: boolean; close: () => void; saved: (value: PublicationSettings | Publication) => void;
 }) {
   const [form, setForm] = useState<PublicationProfile>(initial || publicationDefaults('', ''));
   const [busy, setBusy] = useState(false);
@@ -120,7 +140,7 @@ function PublicationEditor({ initial, endpoint, close, saved }: {
   return <section className="intelligence-panel publication-editor" aria-label={initial ? 'Publication settings' : 'New publication'}>
     <h2>{initial ? 'Publication settings' : 'New publication'}</h2>
     <form className="small-form" onSubmit={submit}>
-      <label>Workspace name<input required value={form.name} maxLength={70} onChange={e => set('name', e.target.value)} /></label>
+      <label>Workspace name<input required readOnly={lockedName} value={form.name} maxLength={70} onChange={e => set('name', e.target.value)} /></label>
       <div className="form-columns">
         <label>Writing language<select value={form.language} onChange={e => set('language', e.target.value as PublicationProfile['language'])}>
           {Object.entries(contentLanguages).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
