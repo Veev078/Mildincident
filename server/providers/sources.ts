@@ -144,6 +144,12 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   const genericTitle = generic.test(normalized(idea.subject)) || Boolean(byline && generic.test(normalized(byline[1])));
   const namedAlias = idea.aliases.some(alias => !generic.test(normalized(alias)) && contains(wording, normalized(alias)));
   const matchingMaker = idea.context.some(name => contains(normalized(photo.creator), normalized(name)));
+  const targetModel = modelIdentity(idea);
+  const picturedModel = targetModel ? modelIdentity({ ...idea, subject: photo.title, aliases: [] }) : '';
+  if (targetModel && picturedModel && normalized(targetModel) !== normalized(picturedModel) &&
+      normalized(targetModel).split(' ')[0] === normalized(picturedModel).split(' ')[0]) {
+    return { relevance: 'rejected', matchNote: 'The original image title identifies a different model from the same maker.' } as const;
+  }
   if (!hits || (genericTitle && !namedAlias && !(when && where && (matchingMaker || workAndMaker)))) {
     return { relevance: 'uncertain', matchNote: 'The original image record does not identify this exact subject.' } as const;
   }
@@ -931,7 +937,7 @@ async function finnaOriginals(source: URL, http: PublicHttp) {
     const creator = array(record.nonPresenterAuthors).map(object).filter(author => roles.test(string(author.role)))
       .map(author => string(author.name || author.author)).filter(Boolean).join(' and ').slice(0, 180);
     const photo = evidence(source.href, { imageUrl, title: limited(record.title, 230),
-      creator, date: limited(String(record.year || ''), 100), description: array(record.summary).map(string).join(' ').slice(0, 1500) },
+      creator, date: limited(String(record.year || ''), 100), description: (string(record.summary) || array(record.summary).map(string).join(' ')).slice(0, 1500) },
     license ? itemRights(source.href, license, 'Finna documents this license on the individual image record.',
       restrictions(limited(rights.description))) : undefined);
     return [{ ...photo, alternateFiles: medium && medium !== imageUrl ? [medium] : [] }];

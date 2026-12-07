@@ -91,6 +91,7 @@ test('settled creative profile can be edited, paused and restored', async ({ pag
   await page.getByLabel('Guidance scope').selectOption('universal');
   const existing = await page.request.get('/api/brands/mildincident/taste?scope=universal&presetId=art-design');
   const base: number = (await existing.json()).profile.revision;
+  await page.getByText('Advanced guidance', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Story taste' }).fill('Open on a familiar object and give away one documented surprise.');
   await page.getByLabel('Apply this profile').check();
   await page.getByRole('button', { name: 'Save profile' }).click();

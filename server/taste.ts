@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { emptyDirections, type Reaction, type TasteContext, type TasteRevision, type TasteSignals } from '../shared/taste.ts';
+import { emptyDirections, type Reaction, type ResearchLibraryEntry, type TasteContext, type TasteRevision, type TasteSignals } from '../shared/taste.ts';
 import type { Story } from '../shared/domain.ts';
 import type { ReferenceEntry } from '../shared/intake.ts';
 import { AppError } from './errors.ts';
@@ -40,6 +40,27 @@ export class TasteStore {
     return this.db.prepare(`SELECT value FROM workspace_meta WHERE key>=? AND key<? ORDER BY
       json_extract(value,'$.revision') DESC LIMIT 10`).all(prefix, prefix + '\uffff')
       .map(row => JSON.parse(String(row.value)) as TasteRevision);
+  }
+
+  reportLibrary(brand: string): ResearchLibraryEntry[] {
+    const prefix = this.profileKey(brand, '');
+    const versions = this.db.prepare(`SELECT key, value FROM workspace_meta WHERE key>=? AND key<?
+      AND json_array_length(value,'$.reports') > 0 ORDER BY json_extract(value,'$.revision')`)
+      .all(prefix, prefix + '\uffff');
+    const entries = new Map<string, ResearchLibraryEntry>();
+    const active = new Map<string, Set<string>>();
+    for (const row of versions) {
+      const scope = String(row.key).slice(prefix.length).match(/^(universal|brand|preset\/[^/]+)(?:\/\d+)?$/)?.[1];
+      if (!scope) continue;
+      const profile = JSON.parse(String(row.value)) as TasteRevision;
+      if (row.key === prefix + scope && profile.active) active.set(scope, new Set(profile.reports?.map(report => report.fingerprint)));
+      for (const report of profile.reports || []) {
+        const key = scope + '/' + report.fingerprint;
+        if (!entries.has(key)) entries.set(key, { ...report, scope, applied: false, importedAt: report.importedAt || profile.savedAt });
+      }
+    }
+    return [...entries.values()].map(report => ({ ...report, applied: active.get(report.scope)?.has(report.fingerprint) || false }))
+      .sort((a, b) => (b.importedAt || '').localeCompare(a.importedAt || ''));
   }
 
   save(brand: string, scope: string, revision: number, edit: Pick<TasteRevision, 'active' | 'directions' | 'references' | 'reports'>) {

@@ -1,16 +1,17 @@
 import type { PhotoEvidence, Preset, Rights, RightsEvidence } from '../shared/domain.ts';
 
 const cropCredit = 'Cropped and resized';
+const nativeCredit = 'Presented at native size';
 const compositionCredit = 'Composed with editorial text';
 const supportedLicense = /^https?:\/\/creativecommons\.org\/(?:(publicdomain)\/(zero|mark)\/1\.0|(licenses)\/(by)\/(1\.0|2\.0|2\.5|3\.0|4\.0))(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
 const ownedUploadLicense = 'Creator-owned file';
 const ownedUploadStatement = 'The editor confirmed ownership and the rights to edit and use this upload on commercial social channels.';
 export const privateGrantLicense = 'Creator permission';
 const creditText = {
-  en: { heading: 'Image credits', crop: cropCredit, composition: compositionCredit },
-  'pt-BR': { heading: 'Créditos das imagens', crop: 'Imagem recortada e redimensionada', composition: 'Composição com texto editorial' },
-  es: { heading: 'Créditos de las imágenes', crop: 'Imagen recortada y redimensionada', composition: 'Composición con texto editorial' },
-  fr: { heading: 'Crédits des images', crop: 'Image recadrée et redimensionnée', composition: 'Composition avec texte éditorial' },
+  en: { heading: 'Image credits', crop: cropCredit, composition: compositionCredit, native: nativeCredit },
+  'pt-BR': { heading: 'Créditos das imagens', crop: 'Imagem recortada e redimensionada', composition: 'Composição com texto editorial', native: 'Apresentada em tamanho nativo' },
+  es: { heading: 'Créditos de las imágenes', crop: 'Imagen recortada y redimensionada', composition: 'Composición con texto editorial', native: 'Presentada en tamaño nativo' },
+  fr: { heading: 'Crédits des images', crop: 'Image recadrée et redimensionnée', composition: 'Composition avec texte éditorial', native: 'Présentée à sa taille d’origine' },
 };
 
 export function ownedUploadRights(source: string): RightsEvidence {
@@ -101,14 +102,18 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organ
     context ? 'Context · ' + context + ' · ' + credit : credit, true);
 }
 
-export function slideCredit(credit: string, composed: boolean) {
-  return credit && composed ? [credit, compositionCredit].join(' · ') : credit;
+export function slideCredit(credit: string, composed: boolean, native = false) {
+  if (!credit) return credit;
+  const parts = credit.split(' · ').filter(part => !native || part !== cropCredit);
+  if (native) parts.push(nativeCredit);
+  if (composed) parts.push(compositionCredit);
+  return parts.join(' · ');
 }
 
 export function prepareCaption(caption: string, credits: string[], language: Preset['language'] = 'en') {
   const unique = [...new Set(credits.filter(Boolean))];
   const labels = creditText[language];
   const lines = unique.map(credit => credit.split(' · ').map(part =>
-    part === cropCredit ? labels.crop : part === compositionCredit ? labels.composition : part).join(' · '));
+    part === cropCredit ? labels.crop : part === compositionCredit ? labels.composition : part === nativeCredit ? labels.native : part).join(' · '));
   return lines.length ? caption.trimEnd() + '\n\n' + labels.heading + '\n' + lines.join('\n') : caption.trimEnd();
 }

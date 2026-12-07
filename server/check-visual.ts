@@ -1,0 +1,142 @@
+import { randomUUID } from 'node:crypto';
+import { AppError } from './errors.ts';
+import { emptyCreative, type Asset, type Idea, type Preset, type Story } from '../shared/domain.ts';
+import { suggestedSequence } from '../shared/production.ts';
+import { type Configuration } from './config.ts';
+import type { Store } from './db.ts';
+import { editorialResolution, imageMetrics, imageWork, inspectImage, nativeArtifact, renderSlide } from './images.ts';
+import { knownOpenAIMicros } from './openai-usage.ts';
+import { LiveEditorial } from './providers/editorial.ts';
+import { PHOTO_BYTES_MAX } from './providers/http.ts';
+import { identify, stripCandidateHints } from './providers/sources.ts';
+import { imageRights } from './rights.ts';
+import type { UsageLedger } from './usage-ledger.ts';
+
+const diagnostic = {
+  phone: [
+    'https://commons.wikimedia.org/wiki/File:Nokia_7600.jpg',
+    'https://www.finna.fi/Record/vantaa.esine:1006:12',
+    'https://www.mobilephonemuseum.com/phone-detail/nokia-7600',
+    'https://nokiadesignarchive.aalto.fi/?node=A0437',
+  ],
+  aircraft: 'https://ge.globo.com/futebol/copa-do-mundo/noticia/2026/06/01/por-que-caminhoes-de-bombeiro-jogaram-agua-no-aviao-da-selecao-entenda-tradicao.ghtml',
+};
+const code = (error: unknown) => error instanceof AppError ? error.code : 'unexpected';
+const rss = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
+
+export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void) {
+  const live = new LiveEditorial(config);
+  const brand = config.brands[0].id;
+  const started = performance.now();
+  const deadline = started + 210_000;
+  const timing = () => ({ elapsedMs: Math.round(performance.now() - started), rssMiB: rss(), memory: imageMetrics() });
+  const brief = (preset: Preset, idea: Idea): Story => ({ id: randomUUID(), brandId: brand, presetId: preset.id,
+    preset, direction: '', status: 'approved', idea, caption: '', creative: emptyCreative(), revision: 1,
+    media: { frame: 'portrait', slides: [] }, createdAt: '', updatedAt: '' });
+  const phone = brief(store.preset(brand, 'forgotten-pop-culture'), {
+    title: 'When phones were fashion accessories', subject: 'Nokia 7600 fashion handset', kind: 'object',
+    date: '2003', place: 'Finland', context: ['Finnish handset'], aliases: ['Nokia 7600'],
+    angle: 'Nokia wrapped a phone in a leaf-shaped body with keys flanking the screen.',
+    sources: [{ title: 'Mobile Phone Museum', url: diagnostic.phone[2], evidence: 'A catalogue entry for the Nokia 7600.' }],
+    visuals: { note: 'The phone and its unusual keypad layout.', strength: 'promising', leads: [] },
+  });
+  const aircraft = brief(store.preset(brand, 'brazil'), {
+    title: 'A water salute for Brazil’s team', subject: 'Water salute for the Brazilian national team aircraft', kind: 'event',
+    date: '2026-06-01', place: 'Brazil', context: ['seleção brasileira', 'Corpo de Bombeiros'], aliases: ['batismo do avião da seleção brasileira'],
+    angle: 'Airport firefighters used water cannons in a traditional aviation salute.',
+    sources: [{ title: 'ge', url: diagnostic.aircraft, evidence: 'The publisher identifies the tradition as an airport fire truck water salute.' }],
+    visuals: { note: 'The actual aircraft under a water arch at the airport.', strength: 'promising', leads: [] },
+  });
+
+  for (const test of [...diagnostic.phone.map(url => ({ url, story: phone })), { url: diagnostic.aircraft, story: aircraft }]) {
+    try {
+      const records = await live.sources.originals(test.url, test.story.idea.subject);
+      const frame = records.find(item => identify(test.story.idea, item).relevance === 'exact') || records[0];
+      const result = frame?.imageUrl ? await imageWork.run('research', async () => {
+        const response = await live.sources.http.get(frame.imageUrl!, PHOTO_BYTES_MAX, 'image/jpeg,image/png,image/webp');
+        const decoded = await inspectImage(response.bytes, stripCandidateHints(frame), true);
+        const match = identify(test.story.idea, frame);
+        const rights = imageRights({ ...frame, relevance: match.relevance }, true);
+        return { width: decoded.width, height: decoded.height, match: match.relevance,
+          license: frame.rights.license || null, rights: rights.status, creator: frame.creator || undefined };
+      }).catch(error => ({ fileError: code(error), metadata: frame.sourceSize, license: frame.rights.license || null })) : null;
+      log({ stage: 'photo_source', url: test.url, records: records.length, result, ...timing() });
+    } catch (error) { log({ stage: 'photo_source', url: test.url, error: code(error), ...timing() }); }
+  }
+  try {
+    const evidence = await live.sources.support(diagnostic.aircraft, 'caminhões bombeiros avião seleção saudação água tradição');
+    log({ stage: 'aircraft_evidence', retrieved: Boolean(evidence), firefighters: /bombeir/i.test(evidence || ''),
+      waterSalute: /água|water salute/i.test(evidence || ''), priestClaim: /padre|sacerdot/i.test(evidence || '') });
+  } catch (error) { log({ stage: 'aircraft_evidence', error: code(error) }); }
+
+  if (!config.openaiKey || performance.now() >= deadline) return;
+  await ledger.run({ operation: 'verification', brandId: brand }, async usage => {
+    const step = async <T>(stage: string, run: () => Promise<T>) => {
+      const previous = knownOpenAIMicros(usage), requests = usage.requests;
+      try { return await run(); }
+      catch (error) { log({ stage, error: code(error) }); return undefined; }
+      finally { log({ stage: stage + '_usage', requests: usage.requests - requests,
+        estimatedUsd: (knownOpenAIMicros(usage) - previous) / 1_000_000, ...timing() }); }
+    };
+    const access = await step('photo_check_access', async () => { await live.model.checkAccess(); return true; });
+    if (!access) return 'failed' as const;
+    let completed = 0;
+    for (const presetId of ['forgotten-pop-culture', 'brazil']) {
+      if (performance.now() >= deadline) break;
+      const preset = store.preset(brand, presetId);
+      const history = store.discoveryHistory(brand);
+      const ideas = await step('fresh_discovery_' + presetId, () => live.discover({
+        preset, direction: '', previous: history.map(item => item.subject), history, taste: store.tasteContext(brand, presetId),
+      }, report => log({ stage: 'photo_check_discovery', presetId, ...report })));
+      if (!ideas?.length) continue;
+      log({ stage: 'fresh_shortlist', presetId, ideas: ideas.map(idea => ({ title: idea.title,
+        pitch: idea.commission?.pitch, pillar: idea.commission?.sketch?.pillar, cover: idea.visuals.check })) });
+      const selected = [...ideas].sort((a, b) => Number(b.visuals.check === 'ready') - Number(a.visuals.check === 'ready'))[0];
+      const story = brief(preset, selected);
+      const ready: Array<Asset & { bytes: Buffer }> = [];
+      const photos = await step('fresh_photos_' + presetId, () => live.photos(story, '', undefined, { imageLimit: 5, onAsset: image => {
+        const { evidence, width, height, bytes } = image;
+        if (!bytes) return;
+        const eligibility = imageRights(evidence, true);
+        if (eligibility.status === 'ready') ready.push({ ...evidence, width, height, bytes, id: randomUUID(), hasImage: true, eligibility });
+      } }));
+      log({ stage: 'fresh_photo_yield', presetId, funnel: photos?.feedback.stages,
+        ready: ready.map(asset => ({ source: asset.source, width: asset.width, height: asset.height, relevance: asset.relevance })) });
+      if (!ready.length) continue;
+      story.media = suggestedSequence(ready, 'portrait', story.idea);
+      const selectedPhotos = story.media.slides.map(slide => ready.find(asset => asset.id === slide.id)!);
+      const copy = await step('fresh_caption_' + presetId, () => live.write(story, preset, { mode: 'draft', photos: selectedPhotos }));
+      if (!copy) continue;
+      story.caption = copy.text;
+      const tracks = await step('fresh_music_' + presetId, () => live.soundtrack(story, selectedPhotos, ''));
+      const renders = [];
+      for (const [index, asset] of selectedPhotos.entries()) {
+        if (!editorialResolution(asset.width, asset.height) && !nativeArtifact(asset, asset.width, asset.height)) continue;
+        const cover = presetId === 'brazil' && index === 0;
+        const slide = story.media.slides[index];
+        const bytes = await imageWork.run('preview', () => renderSlide(asset.bytes, story.media.frame, cover ? {
+          ...slide, composition: { style: 'cover', headline: story.idea.title.slice(0, 120), label: story.idea.place.slice(0, 55),
+            position: 'bottom', alignment: 'left', size: 'medium', contrast: 'paper' },
+        } : slide, nativeArtifact(asset, asset.width, asset.height)));
+        renders.push({ presentation: cover ? 'cover' : 'photography only', bytes: bytes.length });
+      }
+      if (tracks?.length && renders.length) completed++;
+      log({ stage: 'fresh_package', presetId, title: story.idea.title, caption: story.caption,
+        soundtrack: tracks?.[0] ? tracks[0].artist + ' · ' + tracks[0].title : null, renders, ...timing() });
+    }
+    if (performance.now() < deadline && usage.requests + 4 < 34 && knownOpenAIMicros(usage) < 570_000) {
+      const diagnosticPhoto = await step('phone_research', () => live.photos(phone, '', undefined, {
+        imageLimit: 3,
+        onAsset: image => {
+          if (!image.evidence.vision && !image.bytes) return;
+          log({ stage: 'phone_match', source: image.evidence.source, width: image.width, height: image.height,
+            relevance: image.evidence.relevance, inspected: image.evidence.vision, reuse: imageRights(image.evidence, Boolean(image.bytes)).status });
+        },
+      }));
+      log({ stage: 'phone_research_result', funnel: diagnosticPhoto?.feedback.stages });
+    }
+    log({ stage: 'visual_check_summary', completed, ...timing() });
+    return completed >= 2 ? 'success' as const : completed ? 'partial' as const : 'failed' as const;
+  }, { maxRequests: 34, maxUsd: .65, providerLimits: { deadline, searchRequests: 20 }, outcome: result => result,
+    onComplete: cost => log({ ...cost, operation: 'editorial_runtime', stage: 'visual_check_billing', ...timing() }) });
+}

@@ -19,8 +19,11 @@ export const reportFindings = z.object({
 export const reportSummary = reportFindings.extend({
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/), name: z.string().trim().min(1).max(140),
   pages: z.number().int().positive().max(120),
+  importedAt: z.iso.datetime().optional(),
 }).strict();
 export type ReportSummary = z.infer<typeof reportSummary>;
+export type ResearchLibraryEntry = ReportSummary & { scope: string; applied: boolean };
+export type ReportDraft = Omit<TasteRevision, 'savedAt'> & { duplicates?: string[]; skipped?: string[] };
 export type TasteRevision = { revision: number; active: boolean; directions: TasteDirections; references: string[]; reports?: ReportSummary[]; savedAt: string };
 export type TasteSignals = {
   likes: number; passes: number; prefer: string[]; avoid: string[]; references: number;

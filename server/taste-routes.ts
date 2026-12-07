@@ -1,9 +1,9 @@
 import express, { type Express, type Request, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { identifier } from '../shared/domain.ts';
-import { reportSummary, tasteDirections, tasteScope, type TasteRevision } from '../shared/taste.ts';
+import { reportSummary, tasteDirections, tasteScope, type ReportDraft, type TasteRevision } from '../shared/taste.ts';
 import { AppError } from './errors.ts';
-import { imageWork } from './images.ts';
+import { imageWork, readImageUpload } from './images.ts';
 import { museBytes, readMusePdf } from './muse-pdf.ts';
 import type { Store } from './db.ts';
 import type { OpenAIEditorial } from './providers/openai.ts';
@@ -13,7 +13,7 @@ import { usageHeader, type UsageLedger } from './usage-ledger.ts';
 const selector = z.object({ scope: tasteScope, presetId: identifier });
 let uploadingPdf = false;
 const admitPdf: RequestHandler = (req, res, next) => {
-  if (!req.is('application/pdf')) return next();
+  if (!req.is(['application/pdf', 'multipart/form-data'])) return next();
   if (uploadingPdf) return next(new AppError(409, 'research_busy', 'Another research report is being read. Try again shortly.'));
   uploadingPdf = true;
   res.once('close', () => { uploadingPdf = false; });
@@ -22,7 +22,7 @@ const admitPdf: RequestHandler = (req, res, next) => {
 const saveProfile = z.object({
   revision: z.number().int().nonnegative(), active: z.boolean(), directions: tasteDirections,
   references: z.array(z.string().max(90)).max(250).default([]),
-  reports: z.array(reportSummary).max(12).optional(),
+  reports: z.array(reportSummary).max(250).optional(),
 }).strict();
 
 export function registerTaste(app: Express, route: string, brandOf: (req: Request) => string, store: Store,
@@ -38,11 +38,11 @@ export function registerTaste(app: Express, route: string, brandOf: (req: Reques
     const { brand, key, lens } = selection(req);
     const references = store.tasteReferences(brand, lens);
     res.json({ profile: store.taste.profile(brand, key), history: store.taste.history(brand, key),
-      signals: store.taste.signals(brand, lens, references) });
+      signals: store.taste.signals(brand, lens, references), library: store.taste.reportLibrary(brand) });
   });
-  app.post(path + '/draft', admitPdf, express.raw({ type: 'application/pdf', limit: museBytes }), async (req, res) => {
+  app.post(path + '/draft', admitPdf, express.raw({ type: ['application/pdf', 'multipart/form-data'], limit: 2 * museBytes + 12 * 1024 }), async (req, res) => {
     const { brand, scope, presetId, key, lens } = selection(req);
-    const operation = req.is('application/pdf') ? 'pdf-import' : 'profile-draft';
+    const operation = req.is(['application/pdf', 'multipart/form-data']) ? 'pdf-import' : 'profile-draft';
     const draft = await production.once(brand + '/taste', () => usage.run({ operation, brandId: brand, presetId }, async () => {
       const current = store.taste.profile(brand, key);
       const all = store.tasteReferences(brand, lens);
@@ -60,25 +60,69 @@ export function registerTaste(app: Express, route: string, brandOf: (req: Reques
         recentReportFindings: current.reports?.slice(-3).map(({ observations, experiment, limitations }) => ({ observations, experiment, limitations })),
         references: newEntries.map(({ observation, hypothesis, experiment, confidence }) => ({ observation, hypothesis, experiment, confidence })),
       };
-      if (req.is('application/pdf')) {
-        const file = req.body;
-        req.body = undefined;
-        const { fingerprint, pages, material } = await imageWork.run('pdf', () => readMusePdf(file));
-        if (current.reports?.some(report => report.fingerprint === fingerprint)) {
-          throw new AppError(409, 'research_duplicate', 'This report is already in the current profile revision.');
+      if (operation === 'pdf-import') {
+        const batch = Boolean(req.is('multipart/form-data'));
+        const read = async () => {
+          const files: Array<{ name: string; data: File | Buffer }> = [];
+          if (batch) {
+            const form = await readImageUpload(req).catch(() => {
+              throw new AppError(400, 'research_pdf', 'Choose up to three text PDFs.');
+            });
+            for (const file of form.getAll('reports')) {
+              if (!(file instanceof File) || file.size > museBytes) throw new AppError(415, 'research_pdf', 'Choose text PDFs under 6 MB each.');
+              files.push({ name: file.name, data: file });
+            }
+          } else {
+            let name = '';
+            try { name = decodeURIComponent(req.get('x-mi-report-name') || ''); } catch {}
+            files.push({ name, data: req.body });
+          }
+          req.body = undefined;
+          if (!files.length || files.length > 3) throw new AppError(413, 'research_count', 'Choose up to three PDFs at a time.');
+          const unique: Array<Awaited<ReturnType<typeof readMusePdf>> & { name: string }> = [];
+          const duplicates: string[] = [];
+          const skipped: string[] = [];
+          const seen = new Set(store.taste.reportLibrary(brand).filter(report => report.scope === key).map(report => report.fingerprint));
+          for (const { data, name: original } of files) {
+            const name = original.replace(/[\u0000-\u001f\u007f/\\]/g, '').trim().slice(0, 140) || 'Research report';
+            try {
+              const report = await readMusePdf(data instanceof File ? Buffer.from(await data.arrayBuffer()) : data);
+              if (seen.has(report.fingerprint)) { duplicates.push(name); continue; }
+              seen.add(report.fingerprint);
+              unique.push({ ...report, name });
+            } catch (error) {
+              if (!batch || !(error instanceof AppError)) throw error;
+              skipped.push(name + ' · ' + error.message);
+            }
+          }
+          return { unique, duplicates, skipped };
+        };
+        const { unique, duplicates, skipped } = await imageWork.run('pdf', read);
+        if (!batch && duplicates.length) throw new AppError(409, 'research_duplicate', 'This report is already in this scope’s research library.');
+        if (!unique.length) return { revision: current.revision, directions: current.directions, references: current.references,
+          reports: current.reports, active: current.active, duplicates, skipped } satisfies ReportDraft;
+        const before = current.reports || [];
+        if (before.length + unique.length > 250) throw new AppError(409, 'research_limit', 'This profile’s report library has reached its import limit.');
+        const documents = unique.map(({ name, material }, index) => ({ document: index + 1, name,
+          material: material.map(page => ({ ...page, text: page.text.slice(0, Math.max(250, Math.floor(48_000 / unique.length / material.length))) })) }));
+        const reviewed = store.fixture ? {
+          directions: { ...current.directions, commissioning: [current.directions.commissioning,
+            ...unique.map(item => item.material[0].text.slice(0, 180))].filter(Boolean).join(' ').slice(0, 420) },
+          findings: unique.map((item, index) => ({ document: index + 1, observations: item.material[0].text.slice(0, 300),
+            experiment: 'Test one documented editorial choice across two stories.', limitations: 'The supplied report is qualitative evidence.' })),
+        } : unique.length === 1 ? await model.synthesizeReport({ ...input, material: unique[0].material })
+          .then(({ directions, ...findings }) => ({ directions, findings: [{ ...findings, document: 1 }] }))
+          : await model.synthesizeReports({ ...input, documents });
+        const findings = new Map(reviewed.findings.map(({ document, ...finding }) => [document, finding]));
+        if (findings.size !== unique.length || unique.some((_, index) => !findings.has(index + 1))) {
+          throw new AppError(502, 'research_summary', 'AI did not return a finding for every report. Try a smaller batch.');
         }
-        const label = req.get('x-mi-report-name');
-        let name = 'Research report';
-        if (label) {
-          try { name = decodeURIComponent(label).replace(/[\u0000-\u001f\u007f/\\]/g, '').trim().slice(0, 140) || name; } catch {}
-        }
-        const { directions, ...findings } = store.fixture ? {
-          observations: material[0].text.slice(0, 300), experiment: 'Test one documented editorial choice across two stories.',
-          limitations: 'The supplied report is qualitative evidence.',
-          directions: { ...current.directions, commissioning: [current.directions.commissioning, material[0].text.slice(0, 180)].filter(Boolean).join(' ').slice(0, 420) },
-        } : await model.synthesizeReport({ ...input, material });
-        const reports = [...(current.reports || []), { fingerprint, name, pages, ...findings }].slice(-12);
-        return { revision: current.revision, directions, references, reports, active: current.active } satisfies Omit<TasteRevision, 'savedAt'>;
+        const importedAt = new Date().toISOString();
+        const reports = [...before, ...unique.map(({ name, pages, fingerprint }, index) => ({
+          name, pages, fingerprint, importedAt, ...findings.get(index + 1)!,
+        }))];
+        return { revision: current.revision, directions: reviewed.directions, references, reports, active: current.active,
+          ...(batch ? { duplicates, skipped } : {}) } satisfies ReportDraft;
       }
       const directions = store.fixture ? {
         commissioning: [...new Set([...Object.values(current.directions).filter(Boolean),

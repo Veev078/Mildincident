@@ -8,7 +8,7 @@ import { currentOpenAIUsage, hasOpenAIAudit, measureOpenAI, type UsageAudit, typ
 
 type Context = { operation: UsageOperation; brandId?: string; presetId?: string; storyId?: string };
 type Observation<T> = {
-  maxRequests?: number; providerLimits?: UsageLimits;
+  maxRequests?: number; providerLimits?: UsageLimits; maxUsd?: number;
   outcome?: (value: T) => 'success' | 'partial' | 'failed';
   onComplete?: (cost: OperationCost) => void;
 };
@@ -140,7 +140,13 @@ export class UsageLedger {
         if (final) throw new AppError(409, 'api_operation_closed', 'This operation already finished. Retry it from the workspace.');
         const amount = micros ?? 0;
         this.store.transaction(() => {
-          try { this.guard(this.clock(), micros); }
+          try {
+            if (options.maxUsd !== undefined && (micros === null ||
+              knownOpenAIMicros(usage) + reserved + unconfirmed + amount > Math.round(options.maxUsd * microsPerDollar))) {
+              throw new AppError(429, 'api_verification_limit', 'This verification reached its own spending allowance.');
+            }
+            this.guard(this.clock(), micros);
+          }
           catch (error) { if (error instanceof AppError) blocked = error; throw error; }
           pending++;
           reserved += amount;

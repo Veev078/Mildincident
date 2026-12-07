@@ -31,6 +31,11 @@ const server = app.listen(config.port, config.host, () => {
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
+      if (release.photography) {
+        const { runVisualCheck } = await import('./check-visual.ts');
+        await runVisualCheck(config, store, usage, log);
+        return;
+      }
       if (release.usage) {
         const provider = new OpenAIEditorial(config.openaiKey, config.reasoningModel, config.visionModel);
         let recorded = false;

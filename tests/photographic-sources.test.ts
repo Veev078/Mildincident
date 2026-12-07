@@ -355,7 +355,7 @@ test('a short product designation routes image research without publisher wordin
   assert.match(original.alternateFiles?.[0] || '', /size=medium/);
   assert.equal(imageRights({ ...original, relevance: 'exact' }, true).status, 'ready');
   assert.equal(imageRights({ ...other, relevance: 'exact' }, true).status, 'research');
-  assert.equal(identify(subject, { ...original, title: 'Matkapuhelin Nokia 7601' }).relevance, 'uncertain');
+  assert.equal(identify(subject, { ...original, title: 'Matkapuhelin Nokia 7601', description: 'The successor to the Nokia 7600.' }).relevance, 'rejected');
 });
 
 test('publisher caption, signed responsive file and ImageObject remain attached to a single frame', () => {

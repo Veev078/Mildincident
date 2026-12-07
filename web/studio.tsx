@@ -153,7 +153,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   const replacement = sequence.slides.flatMap(slide => ready.find(asset => asset.id === slide.id) || [])
     .concat(ready).find(asset => !chosen.some(item => item.id === asset.id));
   const finalCaption = bundle?.approvedCaption ?? prepareCaption(caption,
-    chosen.filter(asset => asset.eligibility.status === 'ready').map(asset => slideCredit(asset.eligibility.credit, Boolean(media.slides.find(slide => slide.id === asset.id)?.composition))), bundle?.story.preset.language);
+    chosen.filter(asset => asset.eligibility.status === 'ready').map(asset => slideCredit(asset.eligibility.credit, Boolean(media.slides.find(slide => slide.id === asset.id)?.composition), asset.fileState === 'native')), bundle?.story.preset.language);
   const captionLength = [...finalCaption].length;
   const provisional = (captionEdit?.basis ?? bundle?.story.creative.captionBasis) === 'provisional';
   const oper = (name: string) => busy.includes(name);
