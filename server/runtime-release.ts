@@ -12,21 +12,25 @@ export function renderRelease(env: NodeJS.ProcessEnv) {
 
 export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderRelease>>, message: string, path = artifact) {
   const trailers = message.split(/\r?\n/);
-  const photography = trailers.includes('Editorial-Photography: ' + release.service);
+  const visual = trailers.includes('Editorial-Brazil: ' + release.service) ? 'brazil'
+    : trailers.includes('Editorial-Originals: ' + release.service) ? 'originals'
+    : trailers.includes('Editorial-Photography: ' + release.service) ? 'both' : undefined;
   const usage = trailers.includes('Editorial-Usage: ' + release.service);
-  if (!photography && !usage && !trailers.includes('Editorial-Runtime: ' + release.service)) return false;
+  if (!visual && !usage && !trailers.includes('Editorial-Runtime: ' + release.service)) return false;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, JSON.stringify(photography ? { ...release, photography: true } : usage ? { ...release, usage: true } : release), { mode: 0o600 });
+  writeFileSync(path, JSON.stringify(visual ? { ...release, visual } : usage ? { ...release, usage: true } : release), { mode: 0o600 });
   return true;
 }
 
-export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; photography?: true }) | null {
+export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' }) | null {
   const release = renderRelease(env);
   if (!release || env.MI_RENDER_STAGING !== '1') return null;
   try {
     const contents = readFileSync(path, 'utf8');
-    const photoRelease = { ...release, photography: true as const };
-    if (contents === JSON.stringify(photoRelease)) return photoRelease;
+    for (const visual of ['both', 'originals', 'brazil'] as const) {
+      const visualRelease = { ...release, visual };
+      if (contents === JSON.stringify(visualRelease)) return visualRelease;
+    }
     const usageRelease = { ...release, usage: true as const };
     if (contents === JSON.stringify(usageRelease)) return usageRelease;
     return contents === JSON.stringify(release) ? { ...release } : null;

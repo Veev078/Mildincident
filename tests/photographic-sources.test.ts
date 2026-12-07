@@ -373,3 +373,29 @@ test('publisher caption, signed responsive file and ImageObject remain attached 
   assert.equal(images[0].creator, 'Fixture Camera');
   assert.equal(imageRights({ ...images[0], relevance: 'exact' }, true).status, 'research');
 });
+
+test('an originating file page can recover exact metadata when the catalogue API omits the item', async t => {
+  const address = 'https://commons.wikimedia.org/wiki/File:Alder-foot-timer.jpg';
+  const http = new PublicHttp([], 'fixture-test-contact');
+  t.mock.method(http, 'json', () => Promise.resolve({ query: { pages: [] } }));
+  t.mock.method(http, 'get', () => Promise.resolve({ url: address, contentType: 'text/html', bytes: Buffer.from(
+    '<div id="file"><a href="https://upload.wikimedia.org/wikipedia/commons/c/c6/Alder-foot-timer.jpg"><img src="/thumbnail"></a></div>' +
+    '<table><tr><td id="fileinfotpl_desc">Description</td><td>Alder foot timer</td></tr>' +
+    '<tr><td id="fileinfotpl_aut">Author</td><td>Aino Fixture</td></tr></table>' +
+    '<div class="licensetpl"><a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a></div>',
+  ) }));
+  const [file] = await new OriginalSources(http).originals(address, 'Alder foot timer');
+  assert.match(file.imageUrl || '', /upload\.wikimedia\.org/);
+  assert.equal(file.creator, 'Aino Fixture');
+  assert.equal(imageRights({ ...file, relevance: 'exact' }, true).status, 'ready');
+});
+
+test('an exact single-frame gallery declaration binds the thumbnail to the larger original', () => {
+  const html = '<article><h1>A portable timer</h1><figure><a class="w-lightbox"><img src="/small.jpg" alt="Alder timer">' +
+    '<script class="w-json" type="application/json">{"items":[{"type":"image","url":"/original.jpg","width":1800}]}</script>' +
+    '</a><figcaption>Alder timer switch</figcaption></figure></article>';
+  const [photo] = parseOriginalPage(html, 'https://publisher.example.org/alder-timer');
+  assert.equal(photo.imageUrl, 'https://publisher.example.org/original.jpg');
+  assert.deepEqual(photo.alternateFiles, ['https://publisher.example.org/small.jpg']);
+  assert.equal(imageRights({ ...photo, relevance: 'exact' }, true).status, 'research');
+});

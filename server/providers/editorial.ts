@@ -38,7 +38,7 @@ const coverQualityMinimum = 6;
 
 export type DiscoveryReport = {
   version: string; broad: boolean; widened: boolean; wideningError?: string;
-  rawLeads: number; uniqueLeads: number; developedLeads: number; screenedOutLeads: number; scoutFailures: number;
+  rawLeads: number; citedLeads?: number; sourceRecoveredLeads?: number; uniqueLeads: number; developedLeads: number; screenedOutLeads: number; scoutFailures: number;
   visualLeads: number; leadSources: number;
   grounded: number; duplicates: number; assessed: number; passed: number; held: number; rejected: number;
   excerpts: number; independentlyVerified: number; originalsChecked: number; coverAttempts: number; coverFiles: number; coverVision: number;
@@ -307,7 +307,28 @@ export class LiveEditorial implements EditorialProvider {
         }
       }
       const leads = intake.flatMap(result => result.status === 'fulfilled' ? result.value.leads : []);
+      report.citedLeads = leads.length;
       scouted = screenLeads(leads, history);
+      if (scouted.length < (broad ? 6 : 3)) {
+        const next = screenLeads(intake.flatMap(result => result.status === 'fulfilled' ? result.value.directCandidates || [] : []), history);
+        const tried = new Set(leads.map(lead => originalPageKey(lead.source)));
+        const alternatives = next.filter(lead => {
+          const key = originalPageKey(lead.source);
+          if (tried.has(key)) return false;
+          tried.add(key);
+          return true;
+        }).slice(0, 5);
+        const verified = (await Promise.all(alternatives.map(async lead => {
+          const excerpt = await this.sources.support(lead.source, lead.subject + ' ' + lead.detail).catch(() => null);
+          const anchors = [...new Set(normalized(lead.subject).split(' '))].filter(part => part.length >= 4);
+          const words = new Set(normalized(excerpt || '').split(' '));
+          if (!excerpt || !anchors.length || anchors.filter(part => words.has(part)).length < Math.min(2, anchors.length)) return [];
+          checkedSources.set(lead.source, excerpt);
+          return [lead];
+        }))).flat();
+        report.sourceRecoveredLeads = verified.length;
+        scouted = screenLeads([...leads, ...verified], history);
+      }
       report.rawLeads = intake.reduce((total, result) => total + (result.status === 'fulfilled' ? result.value.raw : 0), 0);
       report.scoutFailures = intake.filter(result => result.status === 'rejected').length;
       report.uniqueLeads = scouted.length;

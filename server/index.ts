@@ -24,16 +24,16 @@ const server = app.listen(config.port, config.host, () => {
   console.log('MILDINCIDENT ' + (config.fixture ? 'fixture workspace' : 'Studio') + ' listening on port ' + config.port);
   if (!release || config.fixture) return;
   const log = (event: Record<string, unknown>) => console.info(JSON.stringify({ operation: 'editorial_runtime', commit: release.commit, ...event }));
-  if (!config.openaiKey) {
+  if (!config.openaiKey && release.visual !== 'originals') {
     log({ stage: 'release', status: 'skipped', code: 'openai_runtime_missing' });
     return;
   }
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
-      if (release.photography) {
+      if (release.visual) {
         const { runVisualCheck } = await import('./check-visual.ts');
-        await runVisualCheck(config, store, usage, log);
+        await runVisualCheck(config, store, usage, log, release.visual);
         return;
       }
       if (release.usage) {

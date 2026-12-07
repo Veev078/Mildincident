@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { AppError } from './errors.ts';
 import { emptyCreative, type Asset, type Idea, type Preset, type Story } from '../shared/domain.ts';
 import { suggestedSequence } from '../shared/production.ts';
@@ -24,12 +25,20 @@ const diagnostic = {
 const code = (error: unknown) => error instanceof AppError ? error.code : 'unexpected';
 const rss = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
 
-export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void) {
+export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void, mode: 'both' | 'originals' | 'brazil' = 'both') {
   const live = new LiveEditorial(config);
   const brand = config.brands[0].id;
   const started = performance.now();
-  const deadline = started + 210_000;
-  const timing = () => ({ elapsedMs: Math.round(performance.now() - started), rssMiB: rss(), memory: imageMetrics() });
+  const deadline = started + (mode === 'brazil' ? 175_000 : 210_000);
+  const presetIds = mode === 'brazil' ? ['brazil'] : ['forgotten-pop-culture', 'brazil'];
+  const cgroupMiB = (field: 'current' | 'max') => {
+    try {
+      const bytes = Number(readFileSync('/sys/fs/cgroup/memory.' + field, 'utf8'));
+      return Number.isFinite(bytes) ? Math.round(bytes / 1024 / 1024) : null;
+    } catch { return null; }
+  };
+  const timing = () => ({ elapsedMs: Math.round(performance.now() - started), rssMiB: rss(),
+    cgroupMiB: cgroupMiB('current'), memoryLimitMiB: cgroupMiB('max'), memory: imageMetrics() });
   const brief = (preset: Preset, idea: Idea): Story => ({ id: randomUUID(), brandId: brand, presetId: preset.id,
     preset, direction: '', status: 'approved', idea, caption: '', creative: emptyCreative(), revision: 1,
     media: { frame: 'portrait', slides: [] }, createdAt: '', updatedAt: '' });
@@ -53,8 +62,15 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       const records = await live.sources.originals(test.url, test.story.idea.subject);
       const frame = records.find(item => identify(test.story.idea, item).relevance === 'exact') || records[0];
       const result = frame?.imageUrl ? await imageWork.run('research', async () => {
-        const response = await live.sources.http.get(frame.imageUrl!, PHOTO_BYTES_MAX, 'image/jpeg,image/png,image/webp');
-        const decoded = await inspectImage(response.bytes, stripCandidateHints(frame), true);
+        const read = async (file: string) => {
+          const response = await live.sources.http.get(file, PHOTO_BYTES_MAX, 'image/jpeg,image/png,image/webp');
+          return inspectImage(response.bytes, stripCandidateHints(frame), true);
+        };
+        let decoded = await read(frame.imageUrl!);
+        if (!editorialResolution(decoded.width, decoded.height) && frame.alternateFiles?.length) {
+          const bigger = await read(frame.alternateFiles[0]).catch(() => null);
+          if (bigger && Math.min(bigger.width, bigger.height) > Math.min(decoded.width, decoded.height)) decoded = bigger;
+        }
         const match = identify(test.story.idea, frame);
         const rights = imageRights({ ...frame, relevance: match.relevance }, true);
         return { width: decoded.width, height: decoded.height, match: match.relevance,
@@ -69,8 +85,11 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       waterSalute: /água|water salute/i.test(evidence || ''), priestClaim: /padre|sacerdot/i.test(evidence || '') });
   } catch (error) { log({ stage: 'aircraft_evidence', error: code(error) }); }
 
-  if (!config.openaiKey || performance.now() >= deadline) return;
-  await ledger.run({ operation: 'verification', brandId: brand }, async usage => {
+  if (mode === 'originals' || !config.openaiKey || performance.now() >= deadline) {
+    log({ stage: 'visual_originals_summary', providerRequests: 0, ...timing() });
+    return;
+  }
+  await ledger.run({ operation: 'verification', brandId: brand, ...(mode === 'brazil' ? { presetId: 'brazil' } : {}) }, async usage => {
     const step = async <T>(stage: string, run: () => Promise<T>) => {
       const previous = knownOpenAIMicros(usage), requests = usage.requests;
       try { return await run(); }
@@ -81,7 +100,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
     const access = await step('photo_check_access', async () => { await live.model.checkAccess(); return true; });
     if (!access) return 'failed' as const;
     let completed = 0;
-    for (const presetId of ['forgotten-pop-culture', 'brazil']) {
+    for (const presetId of presetIds) {
       if (performance.now() >= deadline) break;
       const preset = store.preset(brand, presetId);
       const history = store.discoveryHistory(brand);
@@ -90,7 +109,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       }, report => log({ stage: 'photo_check_discovery', presetId, ...report })));
       if (!ideas?.length) continue;
       log({ stage: 'fresh_shortlist', presetId, ideas: ideas.map(idea => ({ title: idea.title,
-        pitch: idea.commission?.pitch, pillar: idea.commission?.sketch?.pillar, cover: idea.visuals.check })) });
+        pitch: idea.commission?.pitch, source: idea.commission?.sketch?.hingeSources[0], pillar: idea.commission?.sketch?.pillar, cover: idea.visuals.check })) });
       const selected = [...ideas].sort((a, b) => Number(b.visuals.check === 'ready') - Number(a.visuals.check === 'ready'))[0];
       const story = brief(preset, selected);
       const ready: Array<Asset & { bytes: Buffer }> = [];
@@ -124,7 +143,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       log({ stage: 'fresh_package', presetId, title: story.idea.title, caption: story.caption,
         soundtrack: tracks?.[0] ? tracks[0].artist + ' · ' + tracks[0].title : null, renders, ...timing() });
     }
-    if (performance.now() < deadline && usage.requests + 4 < 34 && knownOpenAIMicros(usage) < 570_000) {
+    if (mode === 'both' && performance.now() < deadline && usage.requests + 4 < 34 && knownOpenAIMicros(usage) < 570_000) {
       const diagnosticPhoto = await step('phone_research', () => live.photos(phone, '', undefined, {
         imageLimit: 3,
         onAsset: image => {
@@ -136,7 +155,8 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       log({ stage: 'phone_research_result', funnel: diagnosticPhoto?.feedback.stages });
     }
     log({ stage: 'visual_check_summary', completed, ...timing() });
-    return completed >= 2 ? 'success' as const : completed ? 'partial' as const : 'failed' as const;
-  }, { maxRequests: 34, maxUsd: .65, providerLimits: { deadline, searchRequests: 20 }, outcome: result => result,
+    return completed >= presetIds.length ? 'success' as const : completed ? 'partial' as const : 'failed' as const;
+  }, { maxRequests: mode === 'brazil' ? 18 : 34, maxUsd: mode === 'brazil' ? .35 : .65,
+    providerLimits: { deadline, searchRequests: mode === 'brazil' ? 12 : 20 }, outcome: result => result,
     onComplete: cost => log({ ...cost, operation: 'editorial_runtime', stage: 'visual_check_billing', ...timing() }) });
 }

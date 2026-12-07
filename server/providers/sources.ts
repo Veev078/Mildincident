@@ -292,10 +292,13 @@ async function commonsOriginal(url: URL, http: PublicHttp): Promise<PhotoEvidenc
   const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
   endpoint.search = new URLSearchParams({ action: 'query', titles: title, prop: 'imageinfo', iiprop: 'url|size|extmetadata',
     iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
-  const response = object(await http.json(endpoint));
+  const response = object(await http.json(endpoint).catch(() => null));
   const record = object(array(object(response.query).pages)[0]);
-  if (normalized(string(record.title)) !== normalized(title)) return null;
-  return commonsRecord(url, record);
+  const metadata = normalized(string(record.title)) === normalized(title) ? commonsRecord(url, record) : null;
+  if (metadata) return metadata;
+  // Some older files and redirects are exposed by the canonical file page before the API.
+  const reply = await http.get(url.href, 1_500_000, 'text/html').catch(() => null);
+  return reply && /html/i.test(reply.contentType) ? commonsFilePage(reply.bytes.toString('utf8'), reply.url, title) : null;
 }
 
 function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
@@ -325,8 +328,26 @@ function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
   return { ...candidate, sourceSize: sourceSizeHint, alternateFiles };
 }
 
+function commonsFilePage(html: string, address: string, requested: string): PhotoCandidate | null {
+  const url = new URL(address);
+  if (!commonsFile(url) || normalized(decodeURIComponent(url.pathname.slice(6))) !== normalized(requested)) return null;
+  const $ = load(stripLayout(html));
+  const file = $('#file a[href]').first();
+  const imageUrl = clean(file.attr('href'), url.href);
+  if (!imageUrl || new URL(imageUrl).hostname !== 'upload.wikimedia.org') return null;
+  const licenses = [...new Set($('.licensetpl a[href]').slice(0, 30).toArray().map(node => clean($(node).attr('href'), url.href))
+    .filter(link => /^https:\/\/creativecommons\.org\/(?:licenses|publicdomain)\//i.test(link)).map(licenseKey))];
+  const license = licenses.length === 1 ? licenses[0] : '';
+  const description = limited($('#fileinfotpl_desc').closest('tr').children().last().text(), 1500);
+  const creator = limited($('#fileinfotpl_aut').closest('tr').children().last().text(), 180);
+  const flags = restrictions(limited($('#fileinfotpl_perm').closest('tr').children().last().text()));
+  if (licenses.length > 1) flags.push('The file page has conflicting license declarations.');
+  return evidence(url.href, { imageUrl, title: requested.slice(5, -4), date: '', description, creator },
+    license || flags.length ? itemRights(url.href, license, 'The file’s own license block documents these terms.', flags) : undefined);
+}
+
 const stripLayout = (html: string) => html.replace(
-  /<script\b(?![^>]*\bapplication\/ld\+json\b)[^>]*>[\s\S]*?<\/script\s*>|<(style|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '',
+  /<script\b(?![^>]*\bapplication\/ld\+json\b|[^>]*\bclass=["']w-json["'])[^>]*>[\s\S]*?<\/script\s*>|<(style|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '',
 );
 
 const flickrHost = (url: URL) => ['www.flickr.com', 'flickr.com'].includes(url.hostname);
@@ -648,8 +669,17 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     const resized = variants.find(entry => entry.width >= 800 && entry.width <= 1800) || variants.find(entry => entry.width >= 800);
     const anchor = image.closest('a[download],a[data-fancybox],a[data-lightbox]');
     const original = anchor.find('img').length === 1 ? clean(anchor.attr('href'), url) : '';
+    const lightbox = image.closest('a.w-lightbox');
+    let galleryOriginal = '';
+    if (lightbox.find('img').length === 1) {
+      try {
+        const items = array(object(JSON.parse(lightbox.find('script.w-json').first().text())).items);
+        // A single frame in the surrounding lightbox explicitly links this display and original.
+        if (items.length === 1 && string(object(items[0]).type) === 'image') galleryOriginal = clean(object(items[0]).url, url);
+      } catch {}
+    }
     return [...new Set([
-      resized?.url, image.attr('data-full'), image.attr('data-original'), image.attr('data-full-src'), image.attr('data-large-file'), image.attr('data-zoom-image'),
+      galleryOriginal, resized?.url, image.attr('data-full'), image.attr('data-original'), image.attr('data-full-src'), image.attr('data-large-file'), image.attr('data-zoom-image'),
       original && rasterFile.test(new URL(original).pathname) ? original : '',
       image.attr('data-src'), image.attr('data-lazy-src'), image.attr('src'), ...variants.map(entry => entry.url),
     ].map(value => clean(value, url)).filter(Boolean))].slice(0, 4);
@@ -1074,7 +1104,10 @@ export class OriginalSources {
       const photo = await commonsOriginal(parsed, this.http);
       return photo ? [photo] : [];
     }
-    if (finnaItem(parsed)) return finnaOriginals(parsed, this.http);
+    if (finnaItem(parsed)) {
+      const records = await finnaOriginals(parsed, this.http).catch(() => []);
+      if (records.length) return records;
+    }
     if (!originalHost(parsed.href, subject)) return [];
     const adapter = archiveAdapters.find(item => item.matches(parsed));
     if (adapter) {
