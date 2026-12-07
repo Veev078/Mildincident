@@ -1,3 +1,4 @@
+import type { PublicationSettings } from './publications.ts';
 import type { OperationCost } from './api-usage.ts';
 import { z } from 'zod';
 import type { Reaction, TasteContext } from './taste.ts';
@@ -99,6 +100,7 @@ export const privatePermissionSchema = z.object({
 export type Idea = z.infer<typeof ideaSchema> & {
   batch?: string;
   batchRank?: number;
+  fromDiscovery?: true;
   visuals: { check?: z.infer<typeof coverCheck>; preview?: string; hasPreview?: boolean; previewAlt?: string; coverCredit?: string; coverSource?: string; coverQuality?: number };
 };
 export type EditorialSketch = z.infer<typeof editorialSketchSchema>;
@@ -195,6 +197,8 @@ export type PhotoEvidence = {
   sourceName: string;
   imageUrl: string | null;
   creator: string;
+  creatorContact?: string;
+  permissionPendingAt?: string;
   date: string;
   title: string;
   description: string;
@@ -266,7 +270,7 @@ export type PhotoResearchProgress = {
 };
 export type Bootstrap = {
   fixture: boolean;
-  brands: Array<Brand & { draftTarget: string | null }>;
+  brands: Array<Brand & { draftTarget: string | null; settings?: PublicationSettings }>;
   presets: Preset[];
   providers: { research: boolean; vision: boolean; caption: boolean; draft: boolean; music: boolean };
 };

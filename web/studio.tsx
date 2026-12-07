@@ -1,3 +1,4 @@
+import { EnglishReview } from './translation.tsx';
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, Image, Layers,
@@ -14,7 +15,7 @@ import { Feedback } from './feedback.tsx';
 import { ComposeSlide, compositionDefaults, useCompositionPreview } from './composition.tsx';
 
 type StudioProps = {
-  id: string; brand: Brand & { draftTarget: string | null }; data: Bootstrap;
+  id: string; brand: Bootstrap['brands'][number]; data: Bootstrap; publications?: Bootstrap['brands'];
   onBack: (reviewId?: string) => void; onUpdate: (story: Story) => void;
 };
 type Suggestion = { text: string; method: string; basis: CaptionBasis; range?: [number, number]; base: string; mode: CaptionOptions['mode'] };
@@ -34,8 +35,10 @@ export const photoPath = (endpoint: string, asset: Asset, media?: Media) => {
 };
 const hasPreview = (asset: Asset) => asset.hasPreview ?? (asset.hasImage && ['exact', 'contextual'].includes(asset.relevance));
 
-export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
+export function Studio({ id, brand, data, publications = data.brands, onBack, onUpdate }: StudioProps) {
   const endpoint = brandPath(brand.id) + '/stories/' + id;
+  const designDefaults = { ...compositionDefaults, contrast: brand.settings?.slideContrast || compositionDefaults.contrast,
+    alignment: brand.settings?.slideAlignment || compositionDefaults.alignment };
   const draftKey = 'mi-studio-edits:' + brand.id + '/' + id;
   const [recovered] = useState<SavedStudioEdits>(() => {
     try { return JSON.parse(sessionStorage.getItem(draftKey) || 'null') || { caption: null, media: null }; }
@@ -285,7 +288,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   function addTextSlide() {
     if (!bundle || media.slides.length >= 10) return;
     const idea = bundle.story.idea;
-    const composition: Composition = { ...compositionDefaults, position: 'center', style: 'text', headline: (idea.detail || idea.title).length <= 120
+    const composition: Composition = { ...designDefaults, position: 'center', style: 'text', headline: (idea.detail || idea.title).length <= 120
       ? idea.detail || idea.title : idea.title.slice(0, 120) };
     setMedia(current => ({ ...current, slides: [...current.slides, { id: crypto.randomUUID(), x: 50, y: 50, composition }] }));
     setFocusOn(media.slides.length);
@@ -323,6 +326,9 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
   }
   const checkPermission = (asset: Asset, request: PermissionRequest) => action('permission', async () => {
     receive(await api<Workspace>(endpoint + '/assets/' + asset.id + '/permission', { method: 'POST', body: request }));
+  });
+  const markPermissionPending = (asset: Asset) => action('permission', async () => {
+    receive(await api<Workspace>(endpoint + '/assets/' + asset.id + '/permission-pending', { method: 'POST', body: {} }));
   });
   function photoReplacement() {
     if (!replacement) {
@@ -418,7 +424,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
                   onChange={event => setMedia({ ...media, slides: media.slides.map((slide, i) => i === activeIndex ? { ...slide, [axis]: Number(event.target.value) } : slide) })} /></label>)}
             </div>}
             {(textSlide(activeSlide) || displayed?.eligibility.edits) &&
-              <ComposeSlide slide={activeSlide} headline={story.idea.title} locked={locked} edit={editComposition} />}
+              <ComposeSlide slide={activeSlide} headline={story.idea.title} locked={locked} edit={editComposition} defaults={designDefaults} />}
             <div className="filmstrip" aria-label="Carousel order">{media.slides.map((slide, i) => {
               const asset = assets.find(item => item.id === slide.id);
               return <div className={'film-slide ' + (activeIndex === i ? 'current' : '')} key={slide.id}>
@@ -476,7 +482,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
             : libraryAssets.length > 0 && <div className="photo-grid">{libraryAssets.map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint} brand={brand.name}
               locked={locked} selected={chosen.some(item => item.id === asset.id)} full={media.slides.length >= 10}
               like={() => findPhotos(asset.id)} use={() => addPhoto(asset)} searching={photoBusy}
-              onPermission={request => checkPermission(asset, request)} />)}</div>}
+              onPermission={request => checkPermission(asset, request)} onPending={() => markPermissionPending(asset)} />)}</div>}
           {leads.length > 0 && <details className="research-details photo-leads"><summary>Sources without previews <span>{leads.length}</span></summary>
             <ul>{leads.map(asset => <li key={asset.id}>
               {asset.source.startsWith('https://') ? <a href={asset.source} target="_blank" rel="noreferrer">{asset.title} <ExternalLink size={12} /></a> : <strong>{asset.title}</strong>}
@@ -485,7 +491,7 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
                   : asset.fileState === 'verified' ? 'Preview unavailable' : 'Source lead'} · {asset.sourceName}{asset.creator ? ' · ' + asset.creator : ''}</small>
               <p>{asset.matchNote || asset.eligibility.reason}</p>
               {!locked && ['verified', 'native'].includes(asset.fileState || '') && asset.relevance === 'exact' && asset.imageUrl
-                && <DocumentedPermission asset={asset} brand={brand.name} onPermission={request => checkPermission(asset, request)} />}
+                && <DocumentedPermission asset={asset} brand={brand.name} onPermission={request => checkPermission(asset, request)} onPending={() => markPermissionPending(asset)} />}
             </li>)}</ul>
           </details>}
         </section>
@@ -555,13 +561,50 @@ export function Studio({ id, brand, data, onBack, onUpdate }: StudioProps) {
         </section>
         <section className="panel story-sources"><details className="sources">
           <summary>Story sources and visual direction <span>{story.idea.sources.length}</span></summary>
+          {story.preset.language === 'pt-BR' && <EnglishReview endpoint={endpoint} revision={story.revision} />}
           <p><strong>Visual direction</strong><span>{story.idea.commission?.cover || story.idea.visuals.note}</span></p>
           {story.idea.why && <p><strong>Editorial context</strong><span>{story.idea.why}</span></p>}
           {story.idea.sources.map(source => <p key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.title} <ExternalLink size={13} /></a><span>{source.evidence}</span></p>)}
         </details></section>
+        {publications.some(item => item.id !== brand.id) && <AdaptResearch story={story} publications={publications.filter(item => item.id !== brand.id)} />}
       </div>
     </div>
   </main>;
+}
+
+function AdaptResearch({ story, publications }: { story: Story; publications: Bootstrap['brands'] }) {
+  const [target, setTarget] = useState('');
+  const [presets, setPresets] = useState<Array<{ id: string; name: string }>>([]);
+  const [presetId, setPreset] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!target) return;
+    const controller = new AbortController();
+    setPresets([]); setPreset('');
+    api<Array<{ id: string; name: string }>>(brandPath(target) + '/presets', { signal: controller.signal }).then(values => {
+      setPresets(values); setPreset(values[0]?.id || '');
+    }).catch(error => { if (!controller.signal.aborted) setNotice(message(error)); });
+    return () => controller.abort();
+  }, [target]);
+  async function adapt(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setNotice('');
+    try {
+      await api(brandPath(target) + '/adapt-story', { method: 'POST', body: { fromPublication: story.brandId, storyId: story.id, presetId } });
+      setNotice('Research added as a new idea in ' + publications.find(item => item.id === target)?.name + '.');
+    } catch (error) { setNotice(message(error)); } finally { setBusy(false); }
+  }
+  return <section className="panel story-sources"><details className="sources">
+    <summary>Adapt research for another publication</summary>
+    <form className="small-form" onSubmit={adapt}>
+      <label>Destination publication<select value={target} onChange={event => { setTarget(event.target.value); setNotice(''); }} disabled={busy}>
+        <option value="">Choose publication</option>{publications.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      {presets.length > 0 && <label>Destination preset<select value={presetId} onChange={event => setPreset(event.target.value)} disabled={busy}>
+        {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+      <button className="button" disabled={busy || !target || !presetId}>Copy story research</button>
+      {notice && <p className="note" role="status">{notice}</p>}
+    </form>
+  </details></section>;
 }
 
 function AssetImage({ src, alt, lazy = false }: { src: string; alt: string; lazy?: boolean }) {
@@ -570,9 +613,9 @@ function AssetImage({ src, alt, lazy = false }: { src: string; alt: string; lazy
     : <img src={src} alt={alt} loading={lazy ? 'lazy' : 'eager'} decoding="async" onError={() => setFailed(src)} />;
 }
 
-function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, like, use, onPermission }: {
+function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, like, use, onPermission, onPending }: {
   asset: Asset; endpoint: string; brand: string; locked: boolean; selected: boolean; full: boolean; searching: boolean;
-  like: () => void; use: () => void; onPermission: (input: PermissionRequest) => Promise<void>;
+  like: () => void; use: () => void; onPermission: (input: PermissionRequest) => Promise<void>; onPending: () => Promise<void>;
 }) {
   const canUse = asset.hasImage && ['exact', 'contextual'].includes(asset.relevance);
   return <article className="photo-card">
@@ -599,17 +642,22 @@ function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, 
         {asset.rights.statement && <p>{asset.rights.url.startsWith('https://') ? <a href={asset.rights.url} target="_blank" rel="noreferrer">Reuse evidence <ExternalLink size={12} /></a> : <strong>Reuse evidence</strong>}
           <span>{asset.rights.statement}</span><span>Checked {asset.rights.checkedAt.slice(0, 10)}</span></p>}
         {(canUse || asset.fileState === 'verified' || asset.fileState === 'native') && asset.relevance === 'exact' && !asset.pageContextOnly && asset.eligibility.status !== 'ready' && !locked
-          && <DocumentedPermission asset={asset} brand={brand} onPermission={onPermission} />}
+          && <DocumentedPermission asset={asset} brand={brand} onPermission={onPermission} onPending={onPending} />}
       </details>
     </div>
   </article>;
 }
 
-function DocumentedPermission({ asset, brand, onPermission }: { asset: Asset; brand: string; onPermission: (input: PermissionRequest) => Promise<void> }) {
+function DocumentedPermission({ asset, brand, onPermission, onPending }: {
+  asset: Asset; brand: string; onPermission: (input: PermissionRequest) => Promise<void>; onPending: () => Promise<void>;
+}) {
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState(asset.imageUrl ? 'public' : 'email');
   const [submitting, setSubmitting] = useState(false);
+  const [language, setLanguage] = useState<'en' | 'pt-BR'>('en');
   const draft = `Hello, could you grant ${brand} permission to crop and publish “${asset.title}” (${asset.imageUrl || asset.source}) in an organic Instagram post? Please confirm you hold the rights to this exact image, the public credit you want, and any expiry date. If you also permit paid Instagram promotion, please state that separately.`;
+  const portuguese = 'Olá! Você autoriza ' + brand + ' a recortar e publicar a imagem “' + asset.title + '” (' +
+    (asset.imageUrl || asset.source) + ') em uma publicação orgânica no Instagram? Confirme se detém os direitos sobre esta imagem e informe o crédito e a validade da autorização. Caso permita impulsionamento, indique isso separadamente.';
   async function record(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const body = new FormData(event.currentTarget);
@@ -643,7 +691,12 @@ function DocumentedPermission({ asset, brand, onPermission }: { asset: Asset; br
       </>}
       <button className="button" disabled={submitting}>Check permission</button>
       <details className="sources"><summary>Draft a permission request</summary>
-        <label>Request to send yourself<textarea readOnly rows={4} value={draft} /></label></details>
+        {asset.creatorContact && <p><a href={asset.creatorContact} target="_blank" rel="noreferrer">Published creator contact <ExternalLink size={12} /></a></p>}
+        <label>Request language<select value={language} onChange={event => setLanguage(event.target.value as typeof language)}>
+          <option value="en">English</option><option value="pt-BR">Português brasileiro</option></select></label>
+        <label>Editable request<textarea key={language} rows={4} defaultValue={language === 'pt-BR' ? portuguese : draft} /></label>
+        {asset.permissionPendingAt ? <p className="note">Permission pending · {asset.permissionPendingAt.slice(0, 10)}</p>
+          : <button className="button quiet" type="button" disabled={submitting} onClick={onPending}>Mark permission pending</button>}</details>
     </form>}
   </div>;
 }

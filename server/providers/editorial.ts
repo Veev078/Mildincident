@@ -41,7 +41,7 @@ export type DiscoveryReport = {
   rawLeads: number; citedLeads?: number; sourceRecoveredLeads?: number; uniqueLeads: number; developedLeads: number; screenedOutLeads: number; scoutFailures: number;
   visualLeads: number; leadSources: number;
   grounded: number; duplicates: number; assessed: number; passed: number; held: number; rejected: number;
-  excerpts: number; independentlyVerified: number; originalsChecked: number; coverAttempts: number; coverFiles: number; coverVision: number;
+  excerpts: number; independentlyVerified: number; originalsChecked: number; coverAttempts: number; coverFiles: number; visualIndexLookups?: number; coverVision: number;
   confirmedCovers: number; eligibleCovers: number; catalogueLookups?: number; excellent: number; elapsedMs: number;
   scoutMs: number; developmentMs: number; reviewMs: number; feasibilityMs: number;
   pathways?: ReturnType<typeof sourcePathways>;
@@ -87,17 +87,18 @@ export class LiveEditorial implements EditorialProvider {
     return inspectImage(reply.bytes, { ...stripCandidateHints(photo), imageUrl: reply.url }, true);
   }
 
-  private async assessCover(idea: PitchedIdea, preset: Preset, report: DiscoveryReport, fileBudget: number): Promise<PitchedIdea> {
+  private async assessCover(idea: PitchedIdea, preset: Preset, report: DiscoveryReport, fileBudget: number, save?: (asset: AssetWrite) => void): Promise<PitchedIdea> {
     const itemPages = idea.commission.items.flatMap(item => item.evidenceUrls);
     const pages = [...new Set([...idea.visuals.leads.map(lead => lead.url), ...itemPages, ...idea.commission.sketch.hingeSources])]
       .filter(url => originalHost(url, idea.subject)).slice(0, 2);
     const checked = await Promise.allSettled(pages.map(page => this.sources.originals(page, idea.subject)));
     const records = checked.flatMap(result => result.status === 'fulfilled' ? result.value : []);
     let unavailable = checked.some(result => result.status === 'rejected');
-    if (report.coverFiles < 4 && records.some(record => identify(idea, record).relevance === 'exact') &&
-      !records.some(record => record.rights.kind !== 'lead')) {
+    if (report.coverAttempts < fileBudget && (report.visualIndexLookups || 0) < 3 && !records.some(record => identify(idea, record).relevance === 'exact' &&
+      imageRights({ ...record, relevance: 'exact' }, true).status === 'ready')) {
+      report.visualIndexLookups = (report.visualIndexLookups || 0) + 1;
       try {
-        const alternate = await this.sources.searchIndex(visualSearchPlan(idea, preset.researchLanguages.includes('pt-BR')).query, idea.subject);
+        const alternate = await this.sources.searchIndex(visualSearchPlan(idea, preset.researchLanguages.includes('pt-BR')).query, modelIdentity(idea) || idea.subject);
         const index = alternate.find(url => !pages.includes(url));
         if (index) records.push(...await this.sources.originals(index, idea.subject));
       } catch { unavailable = true; }
@@ -139,7 +140,13 @@ export class LiveEditorial implements EditorialProvider {
       report.coverAttempts++;
       try {
         const cover = await imageWork.run('cover', async (): Promise<Cover | undefined> => {
-          const photo = await this.download(record);
+          let photo = await this.download(record).catch(() => null);
+          if ((!photo || !editorialResolution(photo.width, photo.height)) && record.alternateFiles?.[0] && report.coverAttempts < fileBudget) {
+            report.coverAttempts++;
+            const variant = await this.download(record, record.alternateFiles[0]).catch(() => null);
+            if (variant && (!photo || Math.min(variant.width, variant.height) > Math.min(photo.width, photo.height))) photo = variant;
+          }
+          if (!photo) return;
           report.coverFiles++;
           if (!photo.bytes) return;
           research ||= { check: 'research', strength: 'limited', coverSource: record.source };
@@ -151,10 +158,18 @@ export class LiveEditorial implements EditorialProvider {
           if (record.relevance !== 'exact' && !record.verifiedContext && !confirmSparseRecord(subject, record, vision.visibleIdentity)) return;
           photo.evidence.relevance = record.verifiedContext ? 'contextual' : 'exact';
           photo.evidence.vision = true;
+          photo.evidence.visualScore = vision.quality;
+          photo.evidence.viewpoint = vision.viewpoint;
+          photo.evidence.matchNote += ' ' + vision.detail;
+          const resolution = editorialResolution(photo.width, photo.height);
+          const native = nativeArtifact(photo.evidence, photo.width, photo.height);
+          photo.evidence.fileState = resolution ? 'verified' : native ? 'native' : 'small';
+          if (idea.commission.items.length && photo.evidence.relevance === 'exact') photo.evidence.itemSubject = subject.subject;
           const right = imageRights(photo.evidence, true);
-          const ready = (editorialResolution(photo.width, photo.height) || nativeArtifact(photo.evidence, photo.width, photo.height)) &&
-            right.status === 'ready';
-          const preview = ready || canPreview(photo.evidence) ? (await thumbnail(jpeg)).toString('base64') : undefined;
+          const ready = (resolution || native) && right.status === 'ready';
+          const previewBytes = ready || canPreview(photo.evidence) ? await thumbnail(jpeg) : undefined;
+          if (ready && save) save({ ...photo, preview: previewBytes });
+          const preview = previewBytes?.toString('base64');
           return { check: ready ? 'ready' : record.verifiedContext ? 'research' : 'exact', strength: ready ? 'strong' : 'promising', preview,
             previewAlt: preview ? photo.evidence.title : undefined, coverCredit: ready ? right.credit : undefined,
             coverSource: photo.evidence.source, coverQuality: vision.quality };
@@ -171,7 +186,8 @@ export class LiveEditorial implements EditorialProvider {
     return { ...idea, visuals: { ...idea.visuals, ...(best || research || { check, strength: 'limited' }) } };
   }
 
-  async discover(request: DiscoveryRequest, onReport?: (report: DiscoveryReport) => void) {
+  async discover(request: DiscoveryRequest, onReport?: (report: DiscoveryReport) => void,
+    onCover?: (idea: PitchedIdea, asset: AssetWrite) => void) {
     const start = performance.now();
     const { preset, previous } = request;
     const history = request.history || previous.map(subject => ({ subject }));
@@ -188,12 +204,19 @@ export class LiveEditorial implements EditorialProvider {
     const attempted = new Set<ScoutLead>();
     const considered: DiscoveryHistory[] = [];
     const checkedCovers = new Set<ReviewedIdea>();
+    const reusable = new Map<ReviewedIdea, AssetWrite>();
+    let retainedBytes = 0;
     const assessCovers = async (entries: ReviewedIdea[], budget: number) => {
       const phaseStarted = performance.now();
       const pending = entries.filter(entry => !checkedCovers.has(entry));
       for (let index = 0; index < pending.length; index += 2) {
         await Promise.all(pending.slice(index, index + 2).map(async entry => {
-          entry.idea = await this.assessCover(entry.idea, preset, report, budget);
+          entry.idea = await this.assessCover(entry.idea, preset, report, budget, onCover ? asset => {
+            const size = (asset.bytes?.length || 0) + (asset.preview?.length || 0);
+            if (retainedBytes + size > 8 * 1024 * 1024) return;
+            reusable.set(entry, asset);
+            retainedBytes += size;
+          } : undefined);
           checkedCovers.add(entry);
           report.originalsChecked++;
         }));
@@ -357,7 +380,11 @@ export class LiveEditorial implements EditorialProvider {
       }
       // The widened source mix can make an earlier reviewed pitch a better fit.
       await assessCovers(selected, 12);
-      return selected.map(({ idea }) => idea);
+      return selected.map(entry => {
+        const cover = reusable.get(entry);
+        if (cover) onCover?.(entry.idea, cover);
+        return entry.idea;
+      });
     } finally {
       report.elapsedMs = Math.round(performance.now() - start);
       onReport?.(report);

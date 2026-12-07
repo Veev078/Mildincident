@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import policy from '../config/editorial.json' with { type: 'json' };
 import { editorialEras, editorialGrains, editorialPillars, httpsUrl, text, type DiscoveryHistory, type DiscoveryRequest, type PitchedIdea } from '../shared/domain.ts';
-import { presets } from './config.ts';
+import { brazilPublication } from '../shared/publications.ts';
+import { presets, startingPresets } from './config.ts';
 import { normalized } from './providers/sources.ts';
 
 export const reviewVersion = 'editorial-review-v4';
@@ -153,7 +154,9 @@ const broadTopicSignals = [
 export function isBroadBrief({ preset, direction, format }: DiscoveryRequest) {
   if (direction.trim() || format) return false;
   const current = presets.find(item => item.id === preset.id);
-  if (current && current.niche === preset.niche && JSON.stringify(current.topics) === JSON.stringify(preset.topics)) return true;
+  const localDefault = startingPresets(brazilPublication)[0];
+  const defaults = preset.id === localDefault.id ? [current, localDefault] : [current];
+  if (defaults.some(profile => profile?.niche === preset.niche && JSON.stringify(profile.topics) === JSON.stringify(preset.topics))) return true;
   if (current && current.niche !== preset.niche) return false;
   const themes = preset.topics.map(normalized);
   const acrossThemes = broadTopicSignals.filter(signal => themes.some(theme => signal.test(theme))).length;

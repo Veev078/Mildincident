@@ -2,6 +2,7 @@ export const usageOperations = {
   discovery: 'Story discovery',
   photos: 'Photo research',
   caption: 'Caption',
+  translation: 'Private translation',
   music: 'Music suggestions',
   'music-verify': 'Music catalogue check',
   'photo-intake': 'Photo intake',

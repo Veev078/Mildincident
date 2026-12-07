@@ -4,7 +4,7 @@ import { identifier } from '../shared/domain.ts';
 import { reportSummary, tasteDirections, tasteScope, type ReportDraft, type TasteRevision } from '../shared/taste.ts';
 import { AppError } from './errors.ts';
 import { imageWork, readImageUpload } from './images.ts';
-import { museBytes, readMusePdf } from './muse-pdf.ts';
+import { museBytes, readMusePdf, reportSections } from './muse-pdf.ts';
 import type { Store } from './db.ts';
 import type { OpenAIEditorial } from './providers/openai.ts';
 import type { StudioProduction } from './production.ts';
@@ -103,14 +103,28 @@ export function registerTaste(app: Express, route: string, brandOf: (req: Reques
           reports: current.reports, active: current.active, duplicates, skipped } satisfies ReportDraft;
         const before = current.reports || [];
         if (before.length + unique.length > 250) throw new AppError(409, 'research_limit', 'This profile’s report library has reached its import limit.');
+        const sections = new Map<number, NonNullable<z.infer<typeof reportSummary>['sections']>>();
+        for (const [index, report] of unique.entries()) {
+          if (report.pages <= 120) continue;
+          const parts = reportSections(report.material);
+          if (parts.length > 39) throw new AppError(413, 'research_sections', 'This report has too many text sections. Split it at an editorial chapter.');
+          const notes = [];
+          for (const { first, last, pages } of parts) {
+            const summary = store.fixture ? { observations: pages[0].text.slice(0, 300),
+              experiment: 'Review a specific editorial choice.', limitations: 'Qualitative evidence from this page range.' }
+              : await model.synthesizeReport({ scope, coverage: { first, last, total: report.pages }, material: pages });
+            notes.push({ first, last, note: [summary.observations, summary.experiment, summary.limitations].join(' ') });
+          }
+          sections.set(index, notes);
+        }
         const documents = unique.map(({ name, material }, index) => ({ document: index + 1, name,
-          material: material.map(page => ({ ...page, text: page.text.slice(0, Math.max(250, Math.floor(48_000 / unique.length / material.length))) })) }));
+          material: sections.get(index) || material.map(page => ({ ...page, text: page.text.slice(0, Math.max(250, Math.floor(48_000 / unique.length / material.length))) })) }));
         const reviewed = store.fixture ? {
           directions: { ...current.directions, commissioning: [current.directions.commissioning,
             ...unique.map(item => item.material[0].text.slice(0, 180))].filter(Boolean).join(' ').slice(0, 420) },
           findings: unique.map((item, index) => ({ document: index + 1, observations: item.material[0].text.slice(0, 300),
             experiment: 'Test one documented editorial choice across two stories.', limitations: 'The supplied report is qualitative evidence.' })),
-        } : unique.length === 1 ? await model.synthesizeReport({ ...input, material: unique[0].material })
+        } : unique.length === 1 ? await model.synthesizeReport({ ...input, material: documents[0].material })
           .then(({ directions, ...findings }) => ({ directions, findings: [{ ...findings, document: 1 }] }))
           : await model.synthesizeReports({ ...input, documents });
         const findings = new Map(reviewed.findings.map(({ document, ...finding }) => [document, finding]));
@@ -119,7 +133,7 @@ export function registerTaste(app: Express, route: string, brandOf: (req: Reques
         }
         const importedAt = new Date().toISOString();
         const reports = [...before, ...unique.map(({ name, pages, fingerprint }, index) => ({
-          name, pages, fingerprint, importedAt, ...findings.get(index + 1)!,
+          name, pages, fingerprint, importedAt, ...findings.get(index + 1)!, ...(sections.has(index) && { sections: sections.get(index) }),
         }))];
         return { revision: current.revision, directions: reviewed.directions, references, reports, active: current.active,
           ...(batch ? { duplicates, skipped } : {}) } satisfies ReportDraft;

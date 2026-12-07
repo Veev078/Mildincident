@@ -5,8 +5,8 @@ export const compositionDefaults: Omit<Composition, 'style' | 'headline'> = {
   label: '', size: 'medium', position: 'bottom', alignment: 'left', contrast: 'paper',
 };
 
-export function ComposeSlide({ slide, headline, locked, edit }: {
-  slide: Slide; headline: string; locked: boolean; edit: (composition?: Composition) => void;
+export function ComposeSlide({ slide, headline, locked, edit, defaults = compositionDefaults }: {
+  slide: Slide; headline: string; locked: boolean; defaults?: typeof compositionDefaults; edit: (composition?: Composition) => void;
 }) {
   const composition = slide.composition;
   const update = (change: Partial<Composition>) => {
@@ -18,7 +18,7 @@ export function ComposeSlide({ slide, headline, locked, edit }: {
       {composition?.style !== 'text' && <label>Presentation
         <select value={composition?.style || 'photo'} disabled={locked} onChange={event => {
           const style = event.target.value as 'photo' | 'cover' | 'overlay';
-          edit(style === 'photo' ? undefined : { ...compositionDefaults, headline: headline.slice(0, 120), ...composition, style });
+          edit(style === 'photo' ? undefined : { ...defaults, headline: headline.slice(0, 120), ...composition, style });
         }}>
           <option value="photo">Photography only</option><option value="cover">Editorial cover</option><option value="overlay">Context on photo</option>
         </select>

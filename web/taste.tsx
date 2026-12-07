@@ -68,7 +68,7 @@ export function TasteEditor({ endpoint, preset }: { endpoint: string; preset: Pr
             }
           });
         }} />
-        <span className="note">Up to three searchable PDFs. Review once, then save to this scope.</span>
+        <span className="note">Up to three searchable PDFs, 160 pages each. Longer reports are reviewed in page ranges.</span>
       </label>
       {!!edit.reports?.length && <details className="sources"><summary>Research summaries</summary>
         {edit.reports.map(report => <article key={report.fingerprint}>
@@ -76,6 +76,9 @@ export function TasteEditor({ endpoint, preset }: { endpoint: string; preset: Pr
           <p><strong>Observation</strong> {report.observations}</p>
           <p><strong>Experiment</strong> {report.experiment}</p>
           <p><strong>Limits</strong> {report.limitations}</p>
+          {!!report.sections?.length && <details className="sources"><summary>Page-range findings ({report.sections.length})</summary>
+            {report.sections.map((section, i) => <p key={i}><strong>Pages {section.first}–{section.last}</strong> {section.note}</p>)}
+          </details>}
         </article>)}
       </details>}
       <details className="sources" open={edit.savedAt === '' ? true : undefined}><summary>Advanced guidance</summary><div className="form-columns">{Object.entries(fields).map(([key, title]) => {

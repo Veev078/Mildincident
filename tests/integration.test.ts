@@ -740,3 +740,61 @@ test('mixed visual handoff uses the exact Studio render and preserves asset cred
   assert.equal(output.assets.filter(asset => asset.eligibility.status === 'ready').length,
     found.assets.filter(asset => asset.eligibility.status === 'ready').length);
 });
+
+test('publication creation and research adaptation keep the original identity, destination and editorial state private', async t => {
+  const { login, checked, call, store, config } = await setup(t);
+  await login();
+  const bootstrap = await checked<import('../shared/domain.ts').Bootstrap>('/bootstrap');
+  const original = bootstrap.brands.find(item => item.id === 'mildincident')!;
+  const brazil = bootstrap.brands.find(item => item.id === 'mildincident-brasil')!;
+  assert.equal(original.name, 'MILDINCIDENT');
+  assert.equal(original.draftTarget, 'fixture-instagram');
+  assert.equal(brazil.name, 'Brasil');
+  assert.equal(brazil.draftTarget, null);
+  assert.equal(brazil.settings?.language, 'pt-BR');
+  const created = await checked<typeof brazil>('/publications', 'POST', { ...original.settings, revision: undefined, name: 'Third edition' });
+  const updated = await checked<typeof brazil.settings>('/brands/' + created.id + '/publication', 'PUT', {
+    revision: created.settings!.revision, profile: { ...created.settings, revision: undefined, name: 'Renamed edition' },
+  });
+  assert.equal(updated?.name, 'Renamed edition');
+  const reopened = new Store(config.databasePath, true, config.brands);
+  assert.equal(reopened.publication(created.id).name, 'Renamed edition');
+  assert.ok(reopened.managedPublications().some(item => item.id === created.id));
+  reopened.db.close();
+
+  const [source] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'forgotten-pop-culture', direction: '' });
+  const path = brand + '/stories/' + source.id;
+  const { story } = await checked<Workspace>(path + '/decision', 'POST', { revision: source.revision, decision: 'approved' });
+  await checked(path, 'PATCH', { revision: story.revision, caption: 'A private original caption.' });
+  const cover = fixturePhoto(source.idea, 0);
+  store.addAsset(source.id, { evidence: cover, width: 0, height: 0, bytes: null, checksum: null, perceptualHash: null });
+  const brasil = '/brands/' + brazil.id;
+  assert.equal((await call(brasil + '/stories/' + source.id)).status, 404);
+  const adapted = await checked<Story>(brasil + '/adapt-story', 'POST', { fromPublication: original.id, storyId: source.id, presetId: 'brazil' });
+  assert.equal(adapted.preset.language, 'pt-BR');
+  assert.equal(adapted.idea.sources[0].url, source.idea.sources[0].url);
+  assert.equal(adapted.caption, '');
+  assert.equal(adapted.status, 'candidate');
+  assert.deepEqual(adapted.media.slides, []);
+  assert.equal(store.assetList(adapted.id).length, 0);
+  assert.match(store.get(original.id, source.id).caption, /private original/);
+  assert.equal((await call(brasil + '/adapt-story', 'POST', { fromPublication: original.id, storyId: source.id, presetId: 'brazil' })).status, 409);
+  assert.equal((await call(brasil + '/stories/' + adapted.id + '/draft', 'POST', { revision: adapted.revision, approve: true })).status, 409);
+});
+
+test('publication-scoped notes are private and universal guidance requires an explicit scope', async t => {
+  const { login, call, checked, store } = await setup(t);
+  await login();
+  const { knowledgeInput } = await import('../shared/knowledge.ts');
+  const note = knowledgeInput.parse({ title: 'Private alternate edition', kind: 'source', basis: 'documented evidence',
+    note: 'A dated source for the fabrication shop.', provenance: 'Supplied source record', limitations: 'One city',
+    confidence: 'medium', uses: ['photography'], tags: ['fabrication'] });
+  const route = '/brands/separate/knowledge';
+  await checked(route, 'POST', { scope: 'publication', entry: note });
+  assert.equal((await call(route, 'POST', { scope: 'publication', entry: note })).status, 409);
+  assert.ok(store.tasteContext('separate', 'art-design', 'photography', 'fabrication').knowledge?.some(item => item.note === note.note));
+  assert.ok(!store.tasteContext('mildincident', 'art-design', 'photography', 'fabrication').knowledge?.some(item => item.note === note.note));
+  assert.ok(!store.tasteContext('separate', 'art-design', 'writing', 'fabrication').knowledge?.some(item => item.note === note.note));
+  await checked(route, 'POST', { scope: 'universal', entry: note });
+  assert.ok(store.tasteContext('mildincident', 'art-design', 'photography', 'fabrication').knowledge?.some(item => item.note === note.note));
+});

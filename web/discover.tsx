@@ -1,3 +1,4 @@
+import { EnglishReview } from './translation.tsx';
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, BookOpen, Bookmark, Compass, Copy, ExternalLink, Sparkles, X, Image, LoaderCircle, Plus, SlidersHorizontal } from 'lucide-react';
 import { contentLanguages, storyFormats, type Bootstrap, type Idea, type Preset, type StoryFormat, type Story, type Workspace } from '../shared/domain.ts';
@@ -18,13 +19,16 @@ const photoLabels: Record<NonNullable<Idea['visuals']['check']>, string> = {
   ready: 'Reusable cover verified', exact: 'Original image found', research: 'Original file needs verification', lead: 'Original lead to check',
   limited: 'Limited photo leads', unavailable: 'Source check unavailable',
 };
-export function Discover({ data, brand, stories, reviewing, onIdeas, onUpdate, onOpen }: {
-  data: Bootstrap; brand: string; stories: Story[];
+export function Discover({ data, publication, brand, stories, reviewing, onIdeas, onUpdate, onOpen }: {
+  data: Bootstrap; publication?: Bootstrap['brands'][number]; brand: string; stories: Story[];
   reviewing: string | null;
   onIdeas: (stories: Story[]) => void; onUpdate: (story: Story) => void; onOpen: (id: string) => void;
 }) {
   const [presetId, setPreset] = useState(() => localStorage.getItem('mi-discover-preset:' + brand) || data.presets[0].id);
-  const [presets, setPresets] = useState(data.presets);
+  const [presets, setPresets] = useState(() => {
+    if (brand !== 'mildincident-brasil') return data.presets;
+    return data.presets.filter(item => item.id === 'brazil').map(item => ({ ...item, name: 'Cultura brasileira', language: 'pt-BR' as const }));
+  });
   const [editor, setEditor] = useState<'new' | Preset | null>(null);
   const [briefs, setBriefs] = useState(() => readBriefs(brand));
   const [savedOnly, setSavedOnly] = useState(false);
@@ -100,7 +104,7 @@ export function Discover({ data, brand, stories, reviewing, onIdeas, onUpdate, o
   }
   return <main className="page discover-page" id="main-content">
     <section className="discover-hero">
-      <div className="hero-text"><h1><Compass size={20} /> Discover<em>.</em></h1></div>
+      <div className="hero-text">{publication && <p className="eyebrow publication-title">{publication.name}</p>}<h1><Compass size={20} /> Discover<em>.</em></h1></div>
       <form className="brief" onSubmit={discover} aria-label="Research brief">
         <fieldset disabled={working}><legend>Editorial preset</legend><div className="presets">
           {presets.map(item => <button key={item.id} type="button" className={'preset ' + (preset.id === item.id ? 'selected' : '')}
@@ -244,6 +248,7 @@ function IdeaCard({ story, brandPath, onEdit, onOpen }: {
       <p>{story.idea.angle}</p>
       {story.idea.detail && story.idea.detail !== story.idea.angle && <p>{story.idea.detail}</p>}
       {story.idea.why && <p><strong>Editorial context</strong><span>{story.idea.why}</span></p>}
+      {story.preset.language === 'pt-BR' && <EnglishReview endpoint={brandPath + '/stories/' + story.id} revision={story.revision} />}
       <p><strong>Visual direction</strong><span>{story.idea.commission?.cover || story.idea.visuals.note}</span></p>
     </details>
     <details className="sources"><summary>Research sources <span>{story.idea.sources.length}</span></summary>

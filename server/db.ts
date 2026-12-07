@@ -1,10 +1,13 @@
+import { KnowledgeStore } from './knowledge.ts';
+import type { KnowledgeUse } from '../shared/knowledge.ts';
+import { publicationDefaults, type PublicationProfile, type PublicationSettings } from '../shared/publications.ts';
 import { textSlide, type Slide } from '../shared/domain.ts';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { emptyCreative, presetInput, type CaptionBasis, type CreativeReference, type CreativeGuidance, type Asset, type Brand, type Creative, type DiscoveryHistory, type Idea, type Media, type MusicChoice, type PhotoEvidence, type PhotoResearchProgress, type Preset, type PresetInput, type Receipt, type ReceiptState, type Story } from '../shared/domain.ts';
-import { presets, previousPresets, type Target } from './config.ts';
+import { presets, previousPresets, startingPresets, type Target } from './config.ts';
 import { AppError } from './errors.ts';
 import { sourceHost } from './editorial-selection.ts';
 import { canPreview, imageRights } from './rights.ts';
@@ -103,11 +106,13 @@ export class Store {
   readonly db: DatabaseSync;
   readonly fixture: boolean;
   readonly taste: TasteStore;
+  readonly knowledge: KnowledgeStore;
 
   constructor(path: string, fixture: boolean, brands: Brand[]) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     this.taste = new TasteStore(this.db);
+    this.knowledge = new KnowledgeStore(this.db);
     this.fixture = fixture;
     try {
       this.db.function('permitted_thumbnail', (value, hasImage, checksum) => {
@@ -186,7 +191,7 @@ export class Store {
         const addPreset = this.db.prepare('INSERT OR IGNORE INTO editorial_presets (brand_id,id,profile) VALUES (?,?,?)');
         for (const brand of brands) {
           addBrand.run(brand.id, brand.name);
-          for (const { id, revision: _revision, ...profile } of presets) addPreset.run(brand.id, id, JSON.stringify(profile));
+          for (const { id, revision: _revision, ...profile } of startingPresets(brand.id)) addPreset.run(brand.id, id, JSON.stringify(profile));
         }
       });
       this.db.exec('PRAGMA journal_mode = WAL;');
@@ -206,6 +211,49 @@ export class Store {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  managedPublications(): Brand[] {
+    return this.db.prepare(`SELECT id,name FROM brands JOIN workspace_meta ON key='managed-publication/' || id ORDER BY id`)
+      .all().map(row => ({ id: String(row.id), name: String(row.name) }));
+  }
+
+  createPublication(profile: PublicationProfile) {
+    return this.transaction(() => {
+      const id = 'publication-' + randomUUID();
+      const settings = { ...profile, revision: 1 };
+      this.db.prepare('INSERT INTO brands VALUES (?,?)').run(id, profile.name);
+      const save = this.db.prepare('INSERT INTO workspace_meta VALUES (?,?)');
+      save.run('managed-publication/' + id, '1');
+      save.run('publication-profile/' + id, JSON.stringify(settings));
+      const { id: _id, revision: _revision, ...base } = presets[0];
+      const preset = { ...base, name: profile.language === 'pt-BR' ? 'Cultura visual' : 'Culture and design',
+        audience: profile.audience || base.audience, tone: profile.identity || base.tone,
+        language: profile.language, researchLanguages: profile.researchLanguages, music: profile.music || base.music };
+      this.db.prepare('INSERT INTO editorial_presets (brand_id,id,profile) VALUES (?,?,?)').run(id, 'editorial', JSON.stringify(preset));
+      return { id, name: settings.name, settings, draftTarget: null };
+    });
+  }
+
+  publication(brand: string): PublicationSettings {
+    const key = 'publication-profile/' + brand;
+    const saved = this.db.prepare('SELECT value FROM workspace_meta WHERE key=?').get(key);
+    if (saved) return JSON.parse(String(saved.value)) as PublicationSettings;
+    const row = this.db.prepare('SELECT name FROM brands WHERE id=?').get(brand);
+    if (!row) throw new AppError(404, 'publication_missing', 'This publication is unavailable.');
+    return { ...publicationDefaults(brand, String(row.name)), revision: 0 };
+  }
+
+  savePublication(brand: string, revision: number, profile: PublicationProfile) {
+    return this.transaction(() => {
+      const previous = this.publication(brand);
+      if (previous.revision !== revision) throw new AppError(409, 'publication_conflict', 'The publication changed. Reload its settings.');
+      const key = 'publication-profile/' + brand;
+      const next = { ...profile, revision: revision + 1 };
+      this.db.prepare('INSERT INTO workspace_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+        .run(key, JSON.stringify(next));
+      return next;
+    });
   }
 
   list(brand: string) {
@@ -352,7 +400,12 @@ export class Store {
     return entries;
   }
 
-  tasteContext(brand: string, preset: string) { return this.taste.context(brand, preset, this.tasteReferences(brand, preset)); }
+  tasteContext(brand: string, preset: string, use: KnowledgeUse = 'discovery', query = '') {
+    const profile = this.publication(brand);
+    return { ...this.taste.context(brand, preset, this.tasteReferences(brand, preset)),
+      publication: { audience: profile.audience, identity: profile.identity, ...(use === 'music' && { music: profile.music }) },
+      knowledge: this.knowledge.context(brand, preset, use, query) };
+  }
 
   presets(brand: string): Preset[] {
     return this.db.prepare('SELECT id,revision,profile FROM editorial_presets WHERE brand_id=? ORDER BY rowid').all(brand).map(presetFrom);
@@ -379,7 +432,7 @@ export class Store {
     });
   }
 
-  addIdeas(brand: string, preset: Preset, direction: string, ideas: Idea[], openingId?: string) {
+  addIdeas(brand: string, preset: Preset, direction: string, ideas: Idea[], openingId?: string, verifiedCovers?: ReadonlyMap<Idea, AssetWrite>) {
     return this.transaction(() => {
       if (openingId) {
         const existing = this.db.prepare('SELECT id FROM stories WHERE brand_id=? AND id=?').get(brand, openingId);
@@ -405,8 +458,13 @@ export class Store {
         const id = openingId || randomUUID();
         const identity = [idea.subject, idea.date, idea.place].map(identityPart).join('|');
         const at = now();
-        const result = insert.run(id, brand, preset.id, direction, identity, openingId ? 'approved' : 'candidate', JSON.stringify({ ...idea, batch, batchRank: saved.length }), JSON.stringify(defaultMedia), at, at, JSON.stringify(preset));
+        const cover = verifiedCovers?.get(idea);
+        const acceptedCover = cover?.bytes && cover.checksum && imageRights(cover.evidence, true).status === 'ready' ? cover : undefined;
+        const result = insert.run(id, brand, preset.id, direction, identity, openingId ? 'approved' : 'candidate',
+          JSON.stringify({ ...idea, ...(acceptedCover && { visuals: { ...idea.visuals, preview: undefined } }),
+            batch, batchRank: saved.length, ...(verifiedCovers && { fromDiscovery: true }) }), JSON.stringify(defaultMedia), at, at, JSON.stringify(preset));
         if (result.changes) {
+          if (acceptedCover) this.addAsset(id, acceptedCover);
           if (openingId) this.db.prepare('INSERT INTO preference_events (story_id,brand_id,event,at) VALUES (?,?,?,?)').run(id, brand, 'approve', at);
           saved.push(this.get(brand, id));
           history.push(idea);

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, type FormEvent } from 'react';
 import { usageOperations, type OperationCost, type UsageDashboard, type UsagePeriod } from '../shared/api-usage.ts';
-import { api, message } from './api.ts';
+import type { ProductionMetrics } from '../shared/production-metrics.ts';
+import { api, brandPath, message } from './api.ts';
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
 const date = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
@@ -37,7 +38,18 @@ function Period({ label, period }: { label: string; period: UsagePeriod }) {
   </div>;
 }
 
-export function Insights() {
+export function Insights({ publication }: { publication?: { id: string; name: string } }) {
+  const [metrics, setMetrics] = useState<ProductionMetrics>();
+  const [metricsError, setMetricsError] = useState('');
+  const publicationId = publication?.id;
+  useEffect(() => {
+    if (!publicationId) return;
+    const controller = new AbortController();
+    api<ProductionMetrics>(brandPath(publicationId) + '/production-metrics', { signal: controller.signal })
+      .then(setMetrics).catch(error => { if (!controller.signal.aborted) setMetricsError(message(error)); });
+    return () => controller.abort();
+  }, [publicationId]);
+
   const [summary, setSummary] = useState<UsageDashboard | null>(null);
   const [daily, setDaily] = useState('');
   const [monthly, setMonthly] = useState('');
@@ -67,6 +79,23 @@ export function Insights() {
   }
   return <main className="page secondary-page usage-page" id="main-content">
     <div className="page-heading"><div><h1>Insights<span>.</span></h1></div></div>
+    {publication && <section className="intelligence-panel publication-metrics" aria-label="Publication production">
+      <h2>{publication.name} production</h2>
+      {metricsError && <p className="error" role="alert">{metricsError}</p>}
+      {metrics && <>
+        <div className="metric-strip">{[
+          ['Shortlisted', metrics.shortlisted], ['Selected for Studio', metrics.selected], ['Eligible images', metrics.eligible], ['Packages', metrics.completed],
+        ].map(([label, value]) => <div key={label}><strong>{value}</strong><span>{label}</span></div>)}</div>
+        <p className="note">Latest photo runs · {metrics.failures.source} source · {metrics.failures.file} file · {metrics.failures.resolution} resolution · {metrics.failures.relevance} match · {metrics.failures.reuse} reuse issues</p>
+        <details className="sources"><summary>Estimated cost per result</summary>
+          <p className="note">Logged publication spending divided by outcomes on retained stories.</p>
+          <dl className="publication-facts">
+            {([['Shortlisted idea', metrics.spend.perIdea], ['Relevant file', metrics.spend.perRelevant], ['Eligible image', metrics.spend.perEligible], ['Completed package', metrics.spend.perPackage]] as const)
+              .map(([label, value]) => <React.Fragment key={label}><dt>{label}</dt><dd>{value === null ? '—' : usd(value)}</dd></React.Fragment>)}
+          </dl>
+        </details>
+      </>}
+    </section>}
     <section aria-labelledby="api-usage" className="usage-section">
       <h2 id="api-usage">API Usage</h2>
       <p className="note">App estimates in USD across all brands. Official OpenAI billing may differ. Daily and monthly totals use Eastern time and the operation’s start date.</p>

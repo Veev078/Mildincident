@@ -3,16 +3,39 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 import { AppError } from './errors.ts';
 
 export const museBytes = 6 * 1024 * 1024;
-const maxPages = 120;
-type Material = { fingerprint: string; pages: number; material: Array<{ page: number; text: string }> };
-type PdfResult = { report: Material } | { error: 'pages' | 'unreadable' };
+export const maxMusePages = 160;
+const maxLongCharacters = 520_000;
+type Page = { page: number; text: string };
+type Material = { fingerprint: string; pages: number; material: Page[] };
+export function reportSections(pages: Page[]) {
+  const sections: Array<{ first: number; last: number; pages: Page[] }> = [];
+  let section: Page[] = [];
+  let length = 0;
+  const flush = () => {
+    if (section.length) sections.push({ first: section[0].page, last: section.at(-1)!.page, pages: section });
+    section = [];
+    length = 0;
+  };
+  for (const page of pages) {
+    for (let offset = 0; offset < page.text.length; offset += 22_000) {
+      const part = page.text.slice(offset, offset + 22_000);
+      if (section.length >= 18 || length + part.length > 32_000) flush();
+      section.push({ page: page.page, text: part });
+      length += part.length;
+    }
+  }
+  flush();
+  return sections;
+}
+
+type PdfResult = { report: Material } | { error: 'pages' | 'unreadable' | 'long_text' };
 
 async function extract(bytes: Uint8Array): Promise<PdfResult> {
   const { getDocumentProxy } = await import('unpdf');
   const pdf = await getDocumentProxy(bytes, { useSystemFonts: false, disableFontFace: true, useWorkerFetch: false });
   try {
     const pages = pdf.numPages;
-    if (pages > maxPages) return { error: 'pages' };
+    if (pages > maxMusePages) return { error: 'pages' };
     const hash = createHash('sha256');
     const cap = Math.min(1_850, Math.floor(26_000 / pages));
     const material: Material['material'] = [];
@@ -23,7 +46,8 @@ async function extract(bytes: Uint8Array): Promise<PdfResult> {
       const text = content.items.flatMap(item => 'str' in item ? [item.str] : []).join(' ').replace(/\s+/g, ' ').trim();
       hash.update(text + '\n');
       readable += text.length;
-      if (text) material.push({ page: number, text: text.length <= cap ? text :
+      if (pages > 120 && readable > maxLongCharacters) return { error: 'long_text' };
+      if (text) material.push({ page: number, text: pages > 120 || text.length <= cap ? text :
         text.slice(0, Math.ceil(cap * 0.65)).trimEnd() + ' […] ' + text.slice(-Math.floor(cap * 0.35)).trimStart() });
       page.cleanup();
     }
@@ -47,7 +71,7 @@ export async function readMusePdf(file: Buffer): Promise<Material> {
     const worker = new Worker(new URL('./muse-pdf.ts', import.meta.url), {
       execArgv: [], workerData: new Uint8Array(file), resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 12 },
     });
-    const timer = setTimeout(() => void worker.terminate(), 15_000);
+    const timer = setTimeout(() => void worker.terminate(), 40_000);
     try {
       const result = await new Promise<PdfResult>((resolve, reject) => {
         worker.once('message', resolve);
@@ -55,7 +79,8 @@ export async function readMusePdf(file: Buffer): Promise<Material> {
         worker.once('exit', () => reject(new Error('PDF worker ended')));
       }).catch((): PdfResult => ({ error: 'unreadable' }));
       if ('report' in result) return result.report;
-      if (result.error === 'pages') throw new AppError(413, 'research_pages', 'Upload up to 120 pages at a time.');
+      if (result.error === 'pages') throw new AppError(413, 'research_pages', 'Upload up to 160 pages at a time.');
+      if (result.error === 'long_text') throw new AppError(413, 'research_text_limit', 'This report exceeds 520,000 extracted characters. Split it at a section boundary.');
       throw new AppError(422, 'research_text', 'The PDF has no readable text. Paste an excerpt or use a searchable PDF.');
     } finally {
       clearTimeout(timer);

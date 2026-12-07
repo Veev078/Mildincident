@@ -719,6 +719,11 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
         figure.find('[itemprop=dateCreated]').first().attr('content') : undefined, 100),
       license: scoped ? clean(figure.find('a[rel~=license],a[itemprop=license],link[itemprop=license]').first().attr('href'), url) : '',
       usage: scoped ? limited(figure.find('[itemprop=usageInfo]').first().text(), 1100) : '',
+      contact: scoped ? figure.find('.photo-credit a[href],[itemprop=creator] a[href]').toArray().flatMap(link => {
+        const label = normalized($(link).text());
+        const href = clean($(link).attr('href'), url);
+        return href && /\b(contact|contato|contacto)\b/.test(label) ? [href] : [];
+      })[0] : undefined,
     }];
   }).slice(0, 26);
   const primaryAlt = limited(meta('og:image:alt'), 230);
@@ -767,6 +772,7 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
         date: limited(record.dateCreated || figure?.date, 100),
         description,
       }, rights);
+      if (figure?.contact) photo.creatorContact = figure.contact;
       if (imageUsage.some(privateThumbnailGrant)) photo.previewAllowed = true;
       const dimensions = sourceSize(record.width, record.height);
       const alternateFiles = figure?.alternates.filter(file => !figures.some(candidate => candidate.src === file && candidate !== figure));

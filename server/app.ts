@@ -1,3 +1,7 @@
+import { publicationMetrics } from './production-metrics.ts';
+import { knowledgeInput, knowledgeScope } from '../shared/knowledge.ts';
+import type { Idea } from '../shared/domain.ts';
+import { publicationProfile } from '../shared/publications.ts';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -9,7 +13,7 @@ import {
 import { authentication } from './auth.ts';
 import { presets, type Configuration } from './config.ts';
 import { recordCreatorGrant } from './creator-rights.ts';
-import { publicAsset, publicReceipt, Store } from './db.ts';
+import { publicAsset, publicReceipt, Store, type AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
 import { editorialResolution, imageUploadAdmission, imageWork, nativeArtifact, readImageUpload, releaseImageUpload, renderSlide, thumbnail } from './images.ts';
 import { registerIntake } from './intake.ts';
@@ -67,7 +71,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   const editorial = overrides.editorial || (config.fixture ? new FixtureEditorial() : live);
   const draftProvider = config.fixture ? overrides.drafts || new FixtureDrafts() : new BufferDrafts(config.bufferToken);
   const publication = new Publication(store, config, draftProvider);
-  const registered = new Set(config.brands.map(brand => brand.id));
+  const publications = new Map([...config.brands, ...store.managedPublications()].map(brand => [brand.id, brand]));
   const usage = new UsageLedger(store);
   const production = new StudioProduction(store, editorial, usage);
 
@@ -99,7 +103,10 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.get('/api/bootstrap', (_req, res) => {
     const bootstrap: Bootstrap = {
       fixture: config.fixture, presets,
-      brands: config.brands.map(brand => ({ ...brand, draftTarget: config.targets.get(brand.id)?.handle ?? null })),
+      brands: [...publications.values()].map(brand => {
+        const settings = store.publication(brand.id);
+        return { ...brand, name: settings.name, settings, draftTarget: config.targets.get(brand.id)?.handle ?? null };
+      }),
       providers: { research: editorial.research, vision: editorial.vision, caption: editorial.caption, music: editorial.music,
         draft: config.allowBuffer && (config.fixture || Boolean(config.bufferToken)) },
     };
@@ -114,11 +121,18 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     res.json(usage.saveLimits(limits));
   });
 
+  app.post('/api/publications', (req, res) => {
+    if (publications.size >= 20) throw new AppError(409, 'publication_limit', 'The workspace has reached its publication limit.');
+    const created = store.createPublication(publicationProfile.parse(req.body));
+    publications.set(created.id, { id: created.id, name: created.name });
+    res.status(201).json(created);
+  });
+
   const brandRoute = '/api/brands/:brand';
   const storyRoute = brandRoute + '/stories/:id';
   const getBrand = (req: Request) => {
     const brand = identifier.parse(req.params.brand);
-    if (!registered.has(brand)) throw new AppError(404, 'brand_missing', 'This brand is unavailable.');
+    if (!publications.has(brand)) throw new AppError(404, 'brand_missing', 'This brand is unavailable.');
     return brand;
   };
   const getStory = (req: Request) => store.get(getBrand(req), identifier.parse(req.params.id));
@@ -141,6 +155,35 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     if (story.status !== 'approved') throw new AppError(409, 'needs_selection', 'Select this story for Studio first.');
     return story;
   };
+  app.get(brandRoute + '/publication', (req, res) => { res.json(store.publication(getBrand(req))); });
+  app.put(brandRoute + '/publication', (req, res) => {
+    const { revision, profile } = z.object({ revision: z.number().int().nonnegative(), profile: publicationProfile }).strict().parse(req.body);
+    res.json(store.savePublication(getBrand(req), revision, profile));
+  });
+  const knowledgeRoute = brandRoute + '/knowledge';
+  const knowledgeSelection = (req: Request, scope: string, preset?: string) => {
+    const brand = getBrand(req);
+    if (preset) store.preset(brand, preset);
+    if (scope === 'preset' && !preset) throw new AppError(400, 'knowledge_scope', 'Choose a preset for this note.');
+    return scope === 'universal' ? scope : scope === 'publication' ? 'publication/' + brand : 'preset/' + brand + '/' + preset;
+  };
+  app.get(knowledgeRoute, (req, res) => {
+    const brand = getBrand(req);
+    const preset = identifier.optional().parse(req.query.presetId);
+    if (preset) store.preset(brand, preset);
+    res.json(store.knowledge.list(brand, preset));
+  });
+  app.post(knowledgeRoute, (req, res) => {
+    const input = z.object({ scope: knowledgeScope, presetId: identifier.optional(), entry: knowledgeInput }).strict().parse(req.body);
+    res.status(201).json(store.knowledge.add(knowledgeSelection(req, input.scope, input.presetId), input.entry));
+  });
+  app.delete(knowledgeRoute + '/:entry', (req, res) => {
+    const { scope, presetId } = z.object({ scope: knowledgeScope, presetId: identifier.optional() }).parse(req.query);
+    const id = z.string().regex(/^[a-f0-9]{64}$/).parse(req.params.entry);
+    store.knowledge.remove(knowledgeSelection(req, scope, presetId), id);
+    res.sendStatus(204);
+  });
+  app.get(brandRoute + '/production-metrics', (req, res) => { res.json(publicationMetrics(store, getBrand(req))); });
   const presetsRoute = brandRoute + '/presets';
   app.get(presetsRoute, (req, res) => { res.json(store.presets(getBrand(req))); });
   app.post(presetsRoute, (req, res) => { res.status(201).json(store.savePreset(getBrand(req), presetInput.parse(req.body))); });
@@ -162,6 +205,27 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   });
   registerIntake(app, brandRoute, getBrand, store, live, production, usage);
   registerTaste(app, brandRoute, getBrand, store, live.model, production, usage);
+  app.post(brandRoute + '/adapt-story', (req, res) => {
+    const brand = getBrand(req);
+    const input = z.object({ fromPublication: identifier, storyId: identifier, presetId: identifier }).strict().parse(req.body);
+    if (input.fromPublication === brand || !publications.has(input.fromPublication)) {
+      throw new AppError(400, 'adapt_publication', 'Choose a different publication for this research.');
+    }
+    const story = store.get(input.fromPublication, input.storyId);
+    if (story.trashedAt) throw new AppError(409, 'story_trashed', 'Restore this research before adapting it.');
+    const preset = store.preset(brand, input.presetId);
+    const labels = { en: 'Review the sources and write a new angle for this publication.',
+      'pt-BR': 'Revise as fontes e escreva um novo recorte para esta publicação.',
+      es: 'Revisa las fuentes y prepara un enfoque para esta publicación.',
+      fr: 'Relisez les sources et préparez un angle pour cette publication.' };
+    const { subject, aliases, context, sources, date, place, kind, visuals } = story.idea;
+    const [result] = store.addIdeas(brand, preset, '', [{
+      subject, title: subject.slice(0, 170), angle: labels[preset.language], aliases, context, sources, date, place, kind,
+      visuals: { note: labels[preset.language], leads: visuals.leads, strength: 'limited' },
+    }]);
+    if (!result) throw new AppError(409, 'adapt_duplicate', 'This publication already has the story or has removed it from discovery.');
+    res.status(201).json(result);
+  });
   app.get(brandRoute + '/stories', (req, res) => { res.json(store.list(getBrand(req))); });
   app.post(brandRoute + '/discover', async (req, res) => {
     const brand = getBrand(req);
@@ -172,13 +236,14 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
       const history = store.discoveryHistory(brand);
       const previous = history.map(story => story.subject);
       const discovery = { preset, direction: body.direction, previous, history,
-        format: body.format, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id) };
+        format: body.format, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id, 'discovery', [preset.niche, body.direction].join(' ')) };
       const observe = overrides.observeDiscovery;
       observe?.(brand, discovery);
-      const ideas = observe && editorial instanceof LiveEditorial
-        ? await editorial.discover(discovery, report => observe(brand, discovery, report))
+      const covers = new Map<Idea, AssetWrite>();
+      const ideas = editorial instanceof LiveEditorial
+        ? await editorial.discover(discovery, observe && (report => observe(brand, discovery, report)), (idea, asset) => covers.set(idea, asset))
         : await editorial.discover(discovery);
-      return store.addIdeas(brand, preset, body.direction, ideas);
+      return store.addIdeas(brand, preset, body.direction, ideas, undefined, covers);
     }, { onComplete: usageHeader(res) }));
     res.status(201).json(ideas);
   });
@@ -186,6 +251,24 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.get(storyRoute, (req, res) => {
     res.locals.operation = 'studio_open';
     res.json(workspace(req));
+  });
+  const translations = new Map<string, Awaited<ReturnType<LiveEditorial['model']['englishReview']>>>();
+  app.post(storyRoute + '/english-review', async (req, res) => {
+    const story = getStory(req);
+    if (story.trashedAt || story.preset.language !== 'pt-BR') throw new AppError(422, 'translation_scope', 'English review is available for active Portuguese copy.');
+    const key = story.id + ':' + story.revision;
+    const result = await production.once(story.id + '/translation', () => usage.run({
+      operation: 'translation', brandId: story.brandId, presetId: story.presetId, storyId: story.id,
+    }, async () => {
+      const cached = translations.get(key);
+      if (cached) return cached;
+      const output = config.fixture ? { title: 'Fixture English headline', pitch: 'Fixture English pitch.', caption: story.caption ? 'Fixture English caption.' : '' }
+        : await live.model.englishReview(story.idea.title, story.idea.angle, story.caption);
+      if (translations.size >= 40) translations.delete(translations.keys().next().value!);
+      translations.set(key, output);
+      return output;
+    }, { onComplete: usageHeader(res) }));
+    res.json(result);
   });
   app.get(storyRoute + '/cover', (req, res) => {
     const story = getStory(req);
@@ -365,7 +448,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     const evidenceAsset = publicAsset(asset);
     await production.once(story.id + '/permission', async () => {
       const evidence = req.body?.kind === 'private'
-        ? recordCreatorGrant(evidenceAsset, asset.checksum, privatePermissionSchema.parse(req.body), config.brands.find(brand => brand.id === story.brandId)!.name)
+        ? recordCreatorGrant(evidenceAsset, asset.checksum, privatePermissionSchema.parse(req.body), store.publication(story.brandId).name)
         : await live.sources.permission(evidenceAsset, permissionSchema.parse(req.body));
       const original = asset.hasImage ? null : await live.permittedOriginal(evidence, asset.checksum);
       store.transaction(() => {
@@ -378,6 +461,16 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
         else store.updateEvidence(currentStory, asset.id, evidence);
       });
     });
+    res.json(workspace(req));
+  });
+  app.post(storyRoute + '/assets/:asset/permission-pending', (req, res) => {
+    const story = studioStory(req);
+    const asset = store.asset(story.id, identifier.parse(req.params.asset), false);
+    if (asset.relevance !== 'exact' || asset.eligibility.status === 'ready' || !asset.checksum) {
+      throw new AppError(422, 'permission_asset', 'Choose a verified original that still requires permission.');
+    }
+    const { id: _id, hasImage: _image, hasPreview: _preview, width: _width, height: _height, eligibility: _eligibility, ...evidence } = publicAsset(asset);
+    store.transaction(() => store.updateEvidence(story, asset.id, { ...evidence, permissionPendingAt: new Date().toISOString() }));
     res.json(workspace(req));
   });
   app.post(storyRoute + '/render-slide', async (req, res) => {

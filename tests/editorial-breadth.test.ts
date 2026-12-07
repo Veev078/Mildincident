@@ -42,6 +42,7 @@ test('broad discovery constrains actual project profiles and research origins af
   }));
   const originals = t.mock.method(live.sources, 'originals', async () => []);
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'searchIndex', async () => []);
   t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   const result = await live.discover({ preset: brazil, direction: '', previous: [] });
   assert.equal(result.length, 3);
@@ -69,6 +70,7 @@ test('widening keeps distinct independently approved pitches that share a broad 
   const checked: string[] = [];
   t.mock.method(live.sources, 'originals', async (url: string) => { checked.push(url); return []; });
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'searchIndex', async () => []);
   t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   const result = await live.discover({ preset: brazil, direction: '', previous: [] });
   assert.deepEqual(new Set(result.map(idea => idea.subject)), new Set([film.subject, fashion.subject, current.subject]));
@@ -152,6 +154,7 @@ test('a thirty-lead broad intake deduplicates before grounding and independently
   });
   t.mock.method(live.sources, 'originals', async () => []);
   t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'searchIndex', async () => []);
   t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   let report: DiscoveryReport | undefined;
   const output = await live.discover({ preset: brazil, direction: '', previous: [] }, result => { report = result; });

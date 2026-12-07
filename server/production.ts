@@ -53,6 +53,7 @@ export class StudioProduction {
         (asset.checksum === photo.checksum || nearDuplicate(asset.perceptualHash, photo.perceptualHash)));
       if (prior) {
         const refreshed = photo.evidence;
+        if (prior.permissionPendingAt) refreshed.permissionPendingAt = prior.permissionPendingAt;
         if (!photo.checksum && (prior.hasImage || prior.hasPreview || prior.checksum)) return 'duplicate';
         if (photo.checksum && prior.checksum && prior.checksum !== photo.checksum) {
           const { id: _id, hasImage: _image, hasPreview: _preview, eligibility: _rights, width: _width, height: _height, ...evidence } = publicAsset(prior);
@@ -104,7 +105,7 @@ export class StudioProduction {
       };
       try {
         const result = await this.editorial.photos(story, direction, example, {
-          known, onAsset, taste: this.store.tasteContext(story.brandId, story.presetId),
+          known, onAsset, taste: this.store.tasteContext(story.brandId, story.presetId, 'photography', story.idea.subject + ' ' + direction),
           onProgress: (completed, total) => record({ completed, total, message: 'Checking original images.' }),
         });
         for (const asset of result.assets) onAsset(asset);
@@ -126,7 +127,7 @@ export class StudioProduction {
     }
     return this.once(story.id + '/caption', () => this.track(story, 'caption', async () => {
       const result = await this.editorial.write(story, story.preset, { ...options, photos, guidance: this.store.creativeGuidance(story.brandId),
-        taste: this.store.tasteContext(story.brandId, story.presetId) });
+        taste: this.store.tasteContext(story.brandId, story.presetId, 'writing', story.idea.subject + ' ' + story.idea.angle) });
       return { ...result, basis: photos.length ? 'photos' as const : 'provisional' as const };
     }, onComplete));
   }
@@ -134,7 +135,7 @@ export class StudioProduction {
   async soundtrack(story: Story, direction: string, onComplete?: (cost: OperationCost) => void) {
     this.store.assertWritable(story);
     return this.once(story.id + '/music', () => this.track(story, 'music', async () => {
-      const tracks = await this.editorial.soundtrack(story, this.selected(story), direction, this.store.tasteContext(story.brandId, story.presetId));
+      const tracks = await this.editorial.soundtrack(story, this.selected(story), direction, this.store.tasteContext(story.brandId, story.presetId, 'music', story.idea.subject + ' ' + direction));
       const current = this.current(story);
       if (!sameSelection(story, current) || current.caption !== story.caption) throw new AppError(409, 'music_input_changed', 'The carousel or caption changed. Refresh music for the latest version.');
       return this.store.updateCreative(story.brandId, story.id, creative => ({ ...creative, tracks }));

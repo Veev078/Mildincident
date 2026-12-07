@@ -1,3 +1,4 @@
+import { brazilPublication, globalPublication } from '../shared/publications.ts';
 import { z } from 'zod';
 import { identifier, presetInput, text, type Brand, type Preset } from '../shared/domain.ts';
 import presetsJson from '../config/presets.json' with { type: 'json' };
@@ -16,6 +17,19 @@ export type Configuration = {
 const readPresets = (entries: Array<{ id: string }>) =>
   entries.map(({ id, ...profile }): Preset => ({ id: identifier.parse(id), revision: 1, ...presetInput.parse(profile) }));
 export const presets = readPresets(presetsJson);
+export function startingPresets(publication: string) {
+  if (publication !== brazilPublication) return presets;
+  const brazil = presets.find(preset => preset.id === 'brazil')!;
+  return [{ ...brazil, name: 'Cultura brasileira', language: 'pt-BR' as const, researchLanguages: ['pt-BR', 'en'] as Preset['researchLanguages'],
+    niche: 'Cultura brasileira vista por quem a vive. Música, memória afetiva, modos de vestir, futebol, hábitos, internet e invenções locais.',
+    audience: 'Leitores brasileiros e lusófonos que reconhecem as cenas, os sons e os hábitos do país.',
+    geography: 'Brasil, em todas as regiões',
+    tone: 'Curioso, preciso e natural. Humor discreto quando o fato já faz a graça.',
+    storytelling: 'Comece por uma cena ou objeto familiar e conte um detalhe comprovado que muda o modo de olhar para ele.',
+    visual: 'Procure o fotógrafo, o acervo ou o arquivo original. A capa deve funcionar em tela pequena e o crédito precisa identificar a imagem.',
+    music: 'Comece pela cena e pelos sons do lugar. Considere gravações menos óbvias e o ritmo do carrossel.' }];
+
+}
 export const previousPresets = readPresets(previousPresetsJson);
 const brandsSchema = z.array(z.object({
   id: identifier, name: text(70),
@@ -25,8 +39,11 @@ const brandsSchema = z.array(z.object({
 export function configuration(env: NodeJS.ProcessEnv = process.env): Configuration {
   const fixture = env.MI_FIXTURE_MODE === '1';
   const brands = brandsSchema.parse(env.MI_BRANDS_JSON ? JSON.parse(env.MI_BRANDS_JSON) : [
-    { id: 'mildincident', name: 'MILDINCIDENT' },
+    { id: globalPublication, name: 'MILDINCIDENT' },
   ]);
+  if (brands.some(brand => brand.id === globalPublication) && !brands.some(brand => brand.id === brazilPublication)) {
+    brands.push({ id: brazilPublication, name: 'Brasil' });
+  }
   const targets = new Map<string, Target>();
   for (const { id, target } of brands) {
     if (target && !fixture) targets.set(id, target);

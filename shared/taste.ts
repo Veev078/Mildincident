@@ -1,3 +1,4 @@
+import type { KnowledgeEntry } from './knowledge.ts';
 import { z } from 'zod';
 
 export const tasteScope = z.enum(['universal', 'brand', 'preset']);
@@ -18,7 +19,9 @@ export const reportFindings = z.object({
 });
 export const reportSummary = reportFindings.extend({
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/), name: z.string().trim().min(1).max(140),
-  pages: z.number().int().positive().max(120),
+  pages: z.number().int().positive().max(160),
+  sections: z.array(z.object({ first: z.number().int().positive().max(160), last: z.number().int().positive().max(160),
+    note: z.string().trim().min(1).max(1700) })).max(39).optional(),
   importedAt: z.iso.datetime().optional(),
 }).strict();
 export type ReportSummary = z.infer<typeof reportSummary>;
@@ -30,6 +33,9 @@ export type TasteSignals = {
   craft: string[]; mechanisms: string[];
 };
 export type TasteContext = {
+  publication?: { audience: string; identity: string; music?: string };
+  knowledge?: Array<Pick<KnowledgeEntry, 'basis' | 'kind' | 'note' | 'provenance' | 'limitations' | 'confidence'>>;
+
   directions: Array<{ scope: z.infer<typeof tasteScope>; guidance: TasteDirections }>;
   observed: TasteSignals;
   foundation?: { version: string } & TasteDirections;

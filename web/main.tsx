@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Aperture, ArrowDownRight, ArrowLeft, ArrowRight, BarChart3, Compass, FolderOpen, Images, LogOut } from 'lucide-react';
+import { Aperture, ArrowDownRight, ArrowLeft, ArrowRight, BarChart3, BookOpen, Compass, FolderOpen, Images, LogOut } from 'lucide-react';
 import '@fontsource-variable/inter';
 import '@fontsource/instrument-serif';
 import '@fontsource/instrument-serif/400-italic.css';
@@ -8,6 +8,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import './style.css';
 import { preparationActive, type Bootstrap, type Story } from '../shared/domain.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
+import { Intelligence } from './intelligence.tsx';
 import { Insights } from './usage.tsx';
 import { Discover } from './discover.tsx';
 import { Studio } from './studio.tsx';
@@ -78,7 +79,10 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const archive = mode === 'archive';
-  const list = stories.filter(story => archive ? Boolean(story.trashedAt) === trash :
+  const [presetFilter, setPresetFilter] = useState('');
+  const [stateFilter, setStateFilter] = useState('');
+  const [since, setSince] = useState('');
+  const workspaceList = stories.filter(story => archive ? Boolean(story.trashedAt) === trash :
     !story.trashedAt && story.status === 'approved' && story.handoffState !== 'verified');
   const trashCount = stories.filter(story => story.trashedAt).length;
   const brandRoute = brandPath(brand);
@@ -135,12 +139,22 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
     if (story.caption.trim() || story.media.slides.length) return 'In progress';
     return 'Needs photos and caption';
   };
+  const list = workspaceList.filter(story => !archive || ((!presetFilter || story.presetId === presetFilter) &&
+    (!stateFilter || status(story) === stateFilter) && (!since || story.createdAt.slice(0, 10) >= since)));
   return <main className="page secondary-page archive-page" id="main-content">
     <div className="page-heading"><h1>{archive ? 'Archive' : 'Studio'}<span>.</span></h1>
       <NavLink to="/discover" onNavigate={navigate}><Compass size={16} /> Discover stories</NavLink></div>
     {archive && (trash || trashCount > 0) && <div className="tab-list archive-tabs" aria-label="Archive filter">
       <button aria-pressed={!trash} disabled={Boolean(busy)} onClick={() => { setTrash(false); resetConfirmation(); }}>Stories</button>
       <button aria-pressed={trash} disabled={Boolean(busy)} onClick={() => { setTrash(true); resetConfirmation(); }}>Trash {trashCount}</button>
+    </div>}
+    {archive && !trash && workspaceList.length > 0 && <div className="archive-filters">
+      <label>Preset<select value={presetFilter} onChange={event => setPresetFilter(event.target.value)}>
+        <option value="">All</option>{[...new Map(workspaceList.map(story => [story.presetId, story.preset.name]))].map(([id, name]) =>
+          <option key={id} value={id}>{name}</option>)}</select></label>
+      <label>Production state<select value={stateFilter} onChange={event => setStateFilter(event.target.value)}>
+        <option value="">All</option>{[...new Set(workspaceList.map(status))].map(state => <option key={state}>{state}</option>)}</select></label>
+      <label>Created since<input type="date" value={since} onChange={event => setSince(event.target.value)} /></label>
     </div>}
     {(error || loadError) && <div className="error" role="alert">{error || loadError} <button className="button quiet" onClick={retry}>Reload stories</button></div>}
     {notice && <p className="note" role="status">{notice}</p>}
@@ -155,7 +169,7 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
     </div>}
     {pending && list.length === 0 ? <p className="note" role="status">Loading stories…</p>
       : list.length === 0 && !loadError ? <section className="empty compact"><FolderOpen size={28} />
-        <h2>{archive ? trash ? 'Trash is empty' : 'Your archive is empty' : 'No posts in production'}</h2>
+        <h2>{archive ? trash ? 'Trash is empty' : workspaceList.length ? 'No stories match these filters' : 'Your archive is empty' : 'No posts in production'}</h2>
         <p>{archive ? 'Saved stories appear here.' : 'Choose an idea in Discover to start a post.'}</p></section>
       : <section className="archive-list" aria-label={archive ? 'Stories' : 'Posts in production'}>
         {list.map(story => <article key={story.id} className="archive-row">
@@ -202,7 +216,8 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
   const [loadError, setLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const removed = useRef(new Set<string>());
-  const currentBrand = data.brands.find(item => item.id === brand)!;
+  const [publications, setPublications] = useState(data.brands);
+  const currentBrand = publications.find(item => item.id === brand)!;
   const [path, search] = location.split('?');
   const active = path.split('/')[1] || 'discover';
   const id = path.split('/')[2];
@@ -261,7 +276,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
     try { await api('/session', { method: 'DELETE' }); loggedOut(); }
     catch (error) { setLoadError(message(error)); }
   }
-  return <>
+  return <div className={'publication-shell accent-' + (currentBrand.settings?.accent || 'oxblood')}>
     <a href="#main-content" className="skip">Skip to editor</a>
     <header className="topbar"><div className="topbar-inner">
       <NavLink to="/discover" onNavigate={navigate}><Wordmark /></NavLink>
@@ -269,28 +284,32 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
         <NavLink to="/discover" active={active === 'discover'} onNavigate={navigate}><Compass size={16} /> Discover</NavLink>
         <NavLink to="/studio" active={active === 'studio'} onNavigate={navigate}><Images size={16} /> Studio</NavLink>
         <NavLink to="/archive" active={active === 'archive'} onNavigate={navigate}><FolderOpen size={16} /> Archive</NavLink>
+        <NavLink to="/intelligence" active={active === 'intelligence'} onNavigate={navigate}><BookOpen size={16} /> Intelligence</NavLink>
         <NavLink to="/insights" active={active === 'insights'} onNavigate={navigate}><BarChart3 size={16} /> Insights</NavLink>
       </nav>
       <div className="workspace-tools">
         {data.fixture && <span className="fixture-label">Fixture mode</span>}
-        {data.brands.length > 1 && <select aria-label="Brand" value={brand} onChange={event => switchBrand(event.target.value)}>
-          {data.brands.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>}
+        <label className="publication-picker"><span className="sr-only">Publication</span><select value={brand} onChange={event => switchBrand(event.target.value)}>
+          {publications.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>
         <button className="button icon logout" onClick={logout} title="Sign out" aria-label="Sign out"><LogOut size={16} /></button>
       </div>
     </div></header>
     {loadError && active !== 'archive' && <div className="page error" role="alert">{loadError} <button className="button quiet" onClick={reloadStories}>Reload stories</button></div>}
-    {active === 'discover' && <Discover key={brand} data={data} brand={brand} stories={stories.filter(story => !story.trashedAt)}
+    {active === 'discover' && <Discover key={brand} data={data} publication={currentBrand} brand={brand} stories={stories.filter(story => !story.trashedAt)}
       reviewing={new URLSearchParams(search).get('story')} onIdeas={updateStories}
       onUpdate={updateStory} onOpen={id => { if (currentLocation() === location && activeBrand.current === brand) pick(id); }} />}
-    {active === 'studio' && id && <Studio key={brand + '/' + id} id={id} brand={currentBrand} data={data} onUpdate={updateStory}
+    {active === 'studio' && id && <Studio key={brand + '/' + id} id={id} brand={currentBrand} data={data} publications={publications} onUpdate={updateStory}
       onBack={reviewId => navigate('/discover' + (reviewId ? '?story=' + encodeURIComponent(reviewId) : ''))} />}
     {(active === 'archive' || active === 'studio' && !id) && <StoryList key={active + '/' + brand} mode={active === 'archive' ? 'archive' : 'studio'}
       brand={brand} stories={stories} pending={loadingStories} loadError={loadError} retry={reloadStories} navigate={navigate} onUpdate={updateStory} onRemove={removeStories} />}
-    {active === 'insights' && <Insights />}
-    {!['discover', 'studio', 'archive', 'insights'].includes(active) && <main className="page secondary-page" id="main-content">
+    {active === 'intelligence' && <Intelligence key={brand} publication={currentBrand} vision={data.providers.vision}
+      updated={settings => setPublications(items => items.map(item => item.id === brand ? { ...item, name: settings.name, settings } : item))}
+      created={value => { setPublications(items => [...items, value]); switchBrand(value.id); navigate('/intelligence'); }} />}
+    {active === 'insights' && <Insights key={brand} publication={currentBrand} />}
+    {!['discover', 'studio', 'archive', 'intelligence', 'insights'].includes(active) && <main className="page secondary-page" id="main-content">
       <section className="empty compact"><h1>Page unavailable</h1><button className="button" onClick={() => navigate('/discover')}><ArrowLeft size={16} /> Discover</button></section></main>}
-  </>;
+  </div>;
 }
 
 function App() {
