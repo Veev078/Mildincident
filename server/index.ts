@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { claimRuntimeRelease, runtimeRelease } from './runtime-release.ts';
 import { OpenAIEditorial } from './providers/openai.ts';
 import type { OpenAIUsage } from './openai-usage.ts';
+import { AppError } from './errors.ts';
 
 process.umask(0o077);
 const config = configuration();
@@ -33,7 +34,13 @@ const server = app.listen(config.port, config.host, () => {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
       if (release.visual) {
         const { runVisualCheck } = await import('./check-visual.ts');
-        await runVisualCheck(config, store, usage, log, release.visual);
+        if (release.visual === 'publications') {
+          for (const publication of ['global', 'brasil'] as const) {
+            if (runtimeShutdown.signal.aborted) break;
+            try { await runVisualCheck(config, store, usage, log, publication); }
+            catch (error) { log({ stage: 'publication_check_failed', publication, code: error instanceof AppError ? error.code : 'runtime_check_failed' }); }
+          }
+        } else await runVisualCheck(config, store, usage, log, release.visual);
         return;
       }
       if (release.usage) {

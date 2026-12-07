@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs';
 import { AppError } from './errors.ts';
 import { emptyCreative, type Asset, type Idea, type Preset, type Story } from '../shared/domain.ts';
 import { suggestedSequence } from '../shared/production.ts';
+import { brazilPublication, globalPublication } from '../shared/publications.ts';
 import { type Configuration } from './config.ts';
 import type { Store } from './db.ts';
 import { editorialResolution, imageMetrics, imageWork, inspectImage, nativeArtifact, renderSlide } from './images.ts';
-import { knownOpenAIMicros } from './openai-usage.ts';
+import { knownOpenAIMicros, type OpenAIUsage } from './openai-usage.ts';
 import { LiveEditorial } from './providers/editorial.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
 import { identify, stripCandidateHints } from './providers/sources.ts';
@@ -25,12 +26,16 @@ const diagnostic = {
 const code = (error: unknown) => error instanceof AppError ? error.code : 'unexpected';
 const rss = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
 
-export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void, mode: 'both' | 'originals' | 'brazil' = 'both') {
+export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void, mode: 'both' | 'originals' | 'brazil' | 'global' | 'brasil' = 'both') {
   const live = new LiveEditorial(config);
-  const brand = config.brands[0].id;
+  const publicationRun = mode === 'global' || mode === 'brasil';
+  const brand = mode === 'brasil' ? brazilPublication : mode === 'global' ? globalPublication : config.brands[0].id;
   const started = performance.now();
-  const deadline = started + (mode === 'brazil' ? 175_000 : 210_000);
-  const presetIds = mode === 'brazil' ? ['brazil'] : ['forgotten-pop-culture', 'brazil'];
+  const deadline = started + (mode === 'brazil' || publicationRun ? 170_000 : 210_000);
+  const presetIds = mode === 'brazil' || mode === 'brasil' ? ['brazil'] :
+    mode === 'global' ? ['forgotten-pop-culture'] : ['forgotten-pop-culture', 'brazil'];
+  const publishLog = log;
+  log = event => publishLog({ ...event, publication: brand });
   const cgroupMiB = (field: 'current' | 'max') => {
     try {
       const bytes = Number(readFileSync('/sys/fs/cgroup/memory.' + field, 'utf8'));
@@ -38,11 +43,11 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
     } catch { return null; }
   };
   const timing = () => ({ elapsedMs: Math.round(performance.now() - started), rssMiB: rss(),
-    cgroupMiB: cgroupMiB('current'), memoryLimitMiB: cgroupMiB('max'), memory: imageMetrics() });
+    cgroupMiB: cgroupMiB('current'), peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024), memoryLimitMiB: cgroupMiB('max'), memory: imageMetrics() });
   const brief = (preset: Preset, idea: Idea): Story => ({ id: randomUUID(), brandId: brand, presetId: preset.id,
     preset, direction: '', status: 'approved', idea, caption: '', creative: emptyCreative(), revision: 1,
     media: { frame: 'portrait', slides: [] }, createdAt: '', updatedAt: '' });
-  const phone = brief(store.preset(brand, 'forgotten-pop-culture'), {
+  const phone = brief(store.preset(globalPublication, 'forgotten-pop-culture'), {
     title: 'When phones were fashion accessories', subject: 'Nokia 7600 fashion handset', kind: 'object',
     date: '2003', place: 'Finland', context: ['Finnish handset'], aliases: ['Nokia 7600'],
     angle: 'Nokia wrapped a phone in a leaf-shaped body with keys flanking the screen.',
@@ -57,7 +62,10 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
     visuals: { note: 'The actual aircraft under a water arch at the airport.', strength: 'promising', leads: [] },
   });
 
-  for (const test of [...diagnostic.phone.map(url => ({ url, story: phone })), { url: diagnostic.aircraft, story: aircraft }]) {
+  const regressions = mode === 'global' ? [{ url: diagnostic.phone[1], story: phone }]
+    : mode === 'brasil' ? [{ url: diagnostic.aircraft, story: aircraft }]
+    : [...diagnostic.phone.map(url => ({ url, story: phone })), { url: diagnostic.aircraft, story: aircraft }];
+  for (const test of regressions) {
     try {
       const records = await live.sources.originals(test.url, test.story.idea.subject);
       const frame = records.find(item => identify(test.story.idea, item).relevance === 'exact') || records[0];
@@ -79,7 +87,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       log({ stage: 'photo_source', url: test.url, records: records.length, result, ...timing() });
     } catch (error) { log({ stage: 'photo_source', url: test.url, error: code(error), ...timing() }); }
   }
-  try {
+  if (mode !== 'global') try {
     const evidence = await live.sources.support(diagnostic.aircraft, 'caminhões bombeiros avião seleção saudação água tradição');
     log({ stage: 'aircraft_evidence', retrieved: Boolean(evidence), firefighters: /bombeir/i.test(evidence || ''),
       waterSalute: /água|water salute/i.test(evidence || ''), priestClaim: /padre|sacerdot/i.test(evidence || '') });
@@ -89,7 +97,9 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
     log({ stage: 'visual_originals_summary', providerRequests: 0, ...timing() });
     return;
   }
-  await ledger.run({ operation: 'verification', brandId: brand, ...(mode === 'brazil' ? { presetId: 'brazil' } : {}) }, async usage => {
+  let measured: OpenAIUsage | undefined;
+  await ledger.run({ operation: 'verification', brandId: brand, ...(presetIds.length === 1 ? { presetId: presetIds[0] } : {}) }, async usage => {
+    measured = usage;
     const step = async <T>(stage: string, run: () => Promise<T>) => {
       const previous = knownOpenAIMicros(usage), requests = usage.requests;
       try { return await run(); }
@@ -104,30 +114,38 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       if (performance.now() >= deadline) break;
       const preset = store.preset(brand, presetId);
       const history = store.discoveryHistory(brand);
+      const covers = new Map<Idea, Asset & { bytes: Buffer }>();
       const ideas = await step('fresh_discovery_' + presetId, () => live.discover({
-        preset, direction: '', previous: history.map(item => item.subject), history, taste: store.tasteContext(brand, presetId),
-      }, report => log({ stage: 'photo_check_discovery', presetId, ...report })));
+        preset, direction: '', previous: history.map(item => item.subject), history, taste: store.tasteContext(brand, presetId, 'discovery'),
+      }, report => log({ stage: 'photo_check_discovery', presetId, ...report }), (idea, image) => {
+        const { evidence, bytes, width, height } = image;
+        if (!bytes) return;
+        const eligibility = imageRights(evidence, true);
+        if (eligibility.status === 'ready') covers.set(idea, { ...evidence, id: randomUUID(), bytes, width, height, hasImage: true, eligibility });
+      }));
       if (!ideas?.length) continue;
       log({ stage: 'fresh_shortlist', presetId, ideas: ideas.map(idea => ({ title: idea.title,
         pitch: idea.commission?.pitch, source: idea.commission?.sketch?.hingeSources[0], pillar: idea.commission?.sketch?.pillar, cover: idea.visuals.check })) });
       const selected = [...ideas].sort((a, b) => Number(b.visuals.check === 'ready') - Number(a.visuals.check === 'ready'))[0];
       const story = brief(preset, selected);
-      const ready: Array<Asset & { bytes: Buffer }> = [];
-      const photos = await step('fresh_photos_' + presetId, () => live.photos(story, '', undefined, { imageLimit: 5, onAsset: image => {
+      const cover = covers.get(selected);
+      const ready: Array<Asset & { bytes: Buffer }> = cover ? [cover] : [];
+      covers.clear();
+      const photos = !cover || deadline - performance.now() > 55_000
+        ? await step('fresh_photos_' + presetId, () => live.photos(story, '', undefined, { imageLimit: cover ? 3 : 5, onAsset: image => {
         const { evidence, width, height, bytes } = image;
         if (!bytes) return;
         const eligibility = imageRights(evidence, true);
-        if (eligibility.status === 'ready') ready.push({ ...evidence, width, height, bytes, id: randomUUID(), hasImage: true, eligibility });
-      } }));
+        if (eligibility.status === 'ready' && !ready.some(asset => asset.imageUrl === evidence.imageUrl || asset.bytes.equals(bytes))) ready.push({ ...evidence, width, height, bytes, id: randomUUID(), hasImage: true, eligibility });
+      } })) : undefined;
       log({ stage: 'fresh_photo_yield', presetId, funnel: photos?.feedback.stages,
         ready: ready.map(asset => ({ source: asset.source, width: asset.width, height: asset.height, relevance: asset.relevance })) });
-      if (!ready.length) continue;
       story.media = suggestedSequence(ready, 'portrait', story.idea);
       const selectedPhotos = story.media.slides.map(slide => ready.find(asset => asset.id === slide.id)!);
       const copy = await step('fresh_caption_' + presetId, () => live.write(story, preset, { mode: 'draft', photos: selectedPhotos }));
       if (!copy) continue;
       story.caption = copy.text;
-      const tracks = await step('fresh_music_' + presetId, () => live.soundtrack(story, selectedPhotos, ''));
+      const tracks = ready.length ? await step('fresh_music_' + presetId, () => live.soundtrack(story, selectedPhotos, '')) : undefined;
       const renders = [];
       for (const [index, asset] of selectedPhotos.entries()) {
         if (!editorialResolution(asset.width, asset.height) && !nativeArtifact(asset, asset.width, asset.height)) continue;
@@ -141,7 +159,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       }
       if (tracks?.length && renders.length) completed++;
       log({ stage: 'fresh_package', presetId, title: story.idea.title, caption: story.caption,
-        soundtrack: tracks?.[0] ? tracks[0].artist + ' · ' + tracks[0].title : null, renders, ...timing() });
+        soundtrack: tracks?.[0] ? tracks[0].artist + ' · ' + tracks[0].title : null, complete: Boolean(tracks?.length && renders.length), renders, ...timing() });
     }
     if (mode === 'both' && performance.now() < deadline && usage.requests + 4 < 34 && knownOpenAIMicros(usage) < 570_000) {
       const diagnosticPhoto = await step('phone_research', () => live.photos(phone, '', undefined, {
@@ -156,7 +174,8 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
     }
     log({ stage: 'visual_check_summary', completed, ...timing() });
     return completed >= presetIds.length ? 'success' as const : completed ? 'partial' as const : 'failed' as const;
-  }, { maxRequests: mode === 'brazil' ? 18 : 34, maxUsd: mode === 'brazil' ? .35 : .65,
-    providerLimits: { deadline, searchRequests: mode === 'brazil' ? 12 : 20 }, outcome: result => result,
-    onComplete: cost => log({ ...cost, operation: 'editorial_runtime', stage: 'visual_check_billing', ...timing() }) });
+  }, { maxRequests: mode === 'brazil' || publicationRun ? 21 : 34, maxUsd: publicationRun ? .38 : mode === 'brazil' ? .35 : .65,
+    providerLimits: { deadline, searchRequests: mode === 'brazil' || publicationRun ? 13 : 20 }, outcome: result => result,
+    onComplete: cost => log({ ...cost, operation: 'editorial_runtime', stage: 'visual_check_billing', inputTokens: measured?.inputTokens, outputTokens: measured?.outputTokens,
+      webSearches: measured?.searchRequests, ...timing() }) });
 }
