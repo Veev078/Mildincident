@@ -25,7 +25,7 @@ const server = app.listen(config.port, config.host, () => {
   console.log('MILDINCIDENT ' + (config.fixture ? 'fixture workspace' : 'Studio') + ' listening on port ' + config.port);
   if (!release || config.fixture) return;
   const log = (event: Record<string, unknown>) => console.info(JSON.stringify({ operation: 'editorial_runtime', commit: release.commit, ...event }));
-  if (!config.openaiKey && release.visual !== 'originals') {
+  if (!config.openaiKey && release.visual !== 'originals' && release.visual !== 'credited') {
     log({ stage: 'release', status: 'skipped', code: 'openai_runtime_missing' });
     return;
   }

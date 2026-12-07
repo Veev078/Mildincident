@@ -399,3 +399,27 @@ test('an exact single-frame gallery declaration binds the thumbnail to the large
   assert.deepEqual(photo.alternateFiles, ['https://publisher.example.org/small.jpg']);
   assert.equal(imageRights({ ...photo, relevance: 'exact' }, true).status, 'research');
 });
+
+test('a publisher credit leads to the exact photo record with independent reuse evidence', async t => {
+  const publication = 'https://publisher.example.org/editorial/a-street-game';
+  const original = 'https://www.loc.gov/item/fixture-original/';
+  const unrelated = 'https://www.loc.gov/item/fixture-unrelated/';
+  const full = 'https://tile.loc.gov/storage-services/service/pnp/a-street-game.jpg';
+  const http = new PublicHttp([], 'fixture@example.org');
+  t.mock.method(http, 'get', async () => ({ url: publication, contentType: 'text/html', bytes: Buffer.from(
+    '<article><a href="' + unrelated + '">An unrelated archive reference</a><figure><img src="/small.jpg" alt="A street game">' +
+    '<figcaption>Hand-painted jerseys. Original image courtesy of <a href="' + original + '">the catalogue</a>.</figcaption></figure></article>',
+  ) }));
+  const requests: string[] = [];
+  t.mock.method(http, 'json', async (url: URL) => {
+    requests.push(url.pathname);
+    return { item: { title: 'A street game with hand-painted jerseys', date: '1905', contributors: ['The photographer'],
+      image_url: [full], rights_advisory: 'This photograph is in the public domain.' } };
+  });
+  const results = await new OriginalSources(http).originals(publication, 'A street game with hand-painted jerseys');
+  assert.deepEqual(requests, ['/item/fixture-original/']);
+  const archived = results.find(asset => asset.source === original);
+  assert.equal(archived?.imageUrl, full);
+  assert.equal(imageRights({ ...archived!, relevance: 'exact' }, true).status, 'ready');
+  assert.equal(results.find(asset => asset.source === publication)?.rights.kind, 'lead');
+});

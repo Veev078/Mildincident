@@ -1121,6 +1121,7 @@ export class OriginalSources {
       return photo ? [photo] : [];
     }
     let source: string, photos: PhotoCandidate[], manifestLinks: string[], gallery = '';
+    const creditedItems: string[] = [];
     {
       const result = await this.http.get(parsed.href, 2_500_000, 'text/html,application/xhtml+xml,application/ld+json,application/json');
       source = result.url;
@@ -1146,6 +1147,24 @@ export class OriginalSources {
           return target && target !== source && new URL(target).hostname === new URL(source).hostname ? [target] : [];
         })[0] || '';
       }
+      if (followGallery && !photos.some(photo => !photo.pageContextOnly && photo.rights.license && !photo.rights.flags.length)) {
+        const links = $('article a[href], main a[href]').not('nav a, header a, footer a, aside a').slice(0, 150);
+        for (const node of links.toArray()) {
+          const link = $(node);
+          const href = clean(link.attr('href'), source);
+          if (!href || originalPageKey(href) === originalPageKey(source)) continue;
+          const context = limited(link.closest('figcaption,p,li').text(), 450);
+          const creditLink = Boolean(link.closest('figure,figcaption').length) ||
+            /\b(?:courtesy of|image credits?|photo credits?|image source|source image|original images?|images from|photographs from|all images|all photographs|via the|acervo|cr[eé]ditos? (?:da|das|de)|fonte da imagem)\b/i.test(context);
+          if (!creditLink) continue;
+          const target = new URL(href);
+          const item = commonsFile(target) || finnaItem(target) || rijksItem(target) || isBrasilianaItem(target) ||
+            (flickrHost(target) && flickrPath.test(target.pathname)) || archiveAdapters.some(adapter => adapter.matches(target));
+          if (!item || creditedItems.includes(href)) continue;
+          creditedItems.push(href);
+          if (creditedItems.length >= 2) break;
+        }
+      }
       manifestLinks = $('link[href], a[href], [data-iiif-manifest]').slice(0, 350).toArray().flatMap(node => {
         const link = $(node);
         const manifest = link.attr('data-iiif-manifest');
@@ -1163,7 +1182,8 @@ export class OriginalSources {
     }));
     const failed = manifests.find(response => response.status === 'rejected');
     if (!photos.length && failed && manifests.every(response => response.status === 'rejected')) throw failed.reason;
-    const linked = gallery ? await this.readOriginals(gallery, subject, false).catch(() => []) : [];
+    const linked = (await Promise.all([...new Set([...creditedItems, gallery].filter(Boolean))].slice(0, 2)
+      .map(page => this.readOriginals(page, subject, false).catch(() => [])))).flat();
     const combined = [...manifests.flatMap(response => response.status === 'fulfilled' ? response.value : []), ...linked, ...photos];
     const byImage = new Map<string, PhotoCandidate>();
     for (const photo of combined) {

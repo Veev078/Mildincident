@@ -21,15 +21,16 @@ const diagnostic = {
     'https://www.mobilephonemuseum.com/phone-detail/nokia-7600',
     'https://nokiadesignarchive.aalto.fi/?node=A0437',
   ],
+  sand: 'https://publicdomainreview.org/collection/atlantic-city-sand-sculpture/',
   aircraft: 'https://ge.globo.com/futebol/copa-do-mundo/noticia/2026/06/01/por-que-caminhoes-de-bombeiro-jogaram-agua-no-aviao-da-selecao-entenda-tradicao.ghtml',
 };
 const code = (error: unknown) => error instanceof AppError ? error.code : 'unexpected';
 const rss = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
 
-export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void, mode: 'both' | 'originals' | 'brazil' | 'global' | 'brasil' = 'both') {
+export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void, mode: 'both' | 'originals' | 'brazil' | 'global' | 'brasil' | 'credited' = 'both') {
   const live = new LiveEditorial(config);
   const publicationRun = mode === 'global' || mode === 'brasil';
-  const brand = mode === 'brasil' ? brazilPublication : mode === 'global' ? globalPublication : config.brands[0].id;
+  const brand = mode === 'brasil' ? brazilPublication : mode === 'global' || mode === 'credited' ? globalPublication : config.brands[0].id;
   const started = performance.now();
   const deadline = started + (publicationRun ? 190_000 : mode === 'brazil' ? 175_000 : 210_000);
   const presetIds = mode === 'brazil' || mode === 'brasil' ? ['brazil'] :
@@ -62,6 +63,33 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
     visuals: { note: 'The actual aircraft under a water arch at the airport.', strength: 'promising', leads: [] },
   });
 
+  const credited: Idea = {
+    title: 'The sand figures Atlantic City forgot', subject: 'Atlantic City beach sand sculpture postcards', kind: 'event',
+    date: 'Early twentieth century', place: 'Atlantic City, New Jersey', context: ['Boardwalk sand sculptors', 'Historic postcards'],
+    aliases: ['Atlantic City sand men', 'Atlantic City sand sculpture'],
+    angle: 'Atlantic City sand sculptors made reliefs near the boardwalk for tips, and postcard photographs preserved the scenes.',
+    sources: [{ title: 'The Public Domain Review', url: diagnostic.sand, evidence: 'The illustrated archive presents Atlantic City sand sculpture postcards.' }],
+    visuals: { note: 'An original postcard that shows the sculpted relief and the people around it.', strength: 'promising',
+      leads: [{ url: diagnostic.sand, note: 'The illustrated collection and the credits to the original holding institutions.' }] },
+  };
+  if (mode === 'credited') {
+    await ledger.run({ operation: 'verification', brandId: brand, presetId: 'forgotten-pop-culture' }, async () => {
+      const originals = await live.sources.originals(diagnostic.sand, credited.subject);
+      const licensed = originals.filter(photo => photo.rights.license && !photo.rights.flags.length);
+      const files = [];
+      for (const candidate of licensed.slice(0, 2)) {
+        const file = await imageWork.run('research', async () => {
+          const reply = await live.sources.http.get(candidate.imageUrl!, PHOTO_BYTES_MAX, 'image/jpeg,image/png,image/webp');
+          const { width, height } = await inspectImage(reply.bytes, stripCandidateHints(candidate), true);
+          return { width, height, match: identify(credited, candidate).relevance, license: candidate.rights.license };
+        }).catch(error => ({ error: code(error) }));
+        files.push({ source: candidate.source, ...file });
+      }
+      log({ stage: 'credited_originals', count: originals.length, origins: [...new Set(originals.map(photo => photo.source))].slice(0, 6),
+        licensed: licensed.length, files, ...timing() });
+    }, { maxRequests: 0, onComplete: cost => log({ ...cost, operation: 'editorial_runtime', stage: 'credited_billing', ...timing() }) });
+    return;
+  }
   const regressions = mode === 'global' ? [{ url: diagnostic.phone[1], story: phone }]
     : mode === 'brasil' ? [{ url: diagnostic.aircraft, story: aircraft }]
     : [...diagnostic.phone.map(url => ({ url, story: phone })), { url: diagnostic.aircraft, story: aircraft }];
