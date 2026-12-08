@@ -7,8 +7,8 @@ const riskyClaims = [
     support: /\b(priest|clergy|bishop|padre|sacerdot\w*|bispo|prete\w*|eveque|cure)\b/ },
   { label: 'a religious blessing', claim: /\b(benze\w*|bless\w*|abenc\w*|bendi\w*)\b/,
     support: /\b(benze\w*|bless\w*|abenc\w*|bendi\w*)\b/ },
-  { label: 'specific creator intent', claim: /\b(on purpose|purposefully|deliberately|intentionally|designed specifically to|designed to make|de proposito|de caso pensado|intencionalmente|feito para dificultar|concu pour rendre|a proposito|deliberadamente)\b/,
-    support: /\b(inten\w*|in order to|the aim was|the goal was|on purpose|wanted to|propos\w*|objetivo|quis|pretend\w*|pour que|a fin de)\b/ },
+  { label: 'specific creator intent', claim: /\b(on purpose|purposefully|deliberately|intentionally|look(?:s|ed)? deliberate|designed specifically to|designed to make|de proposito|de caso pensado|intencionalmente|feito para dificultar|concu pour rendre|a proposito|deliberadamente)\b/,
+    support: /\b(intent(?:s|ion\w*)?|intend(?:s|ed|ing)?|in order to|the aim was|the goal was|on purpose|wanted to|propos\w*|objetivo|quis|pretend\w*|pour que|a fin de)\b/ },
   { label: 'a popularity or viral claim', claim: /\b(went viral|became an overnight sensation|sold out in minutes|viralizou|viralizo|devenu viral)\b/,
     support: /\b(viral\w*|million views|milhoes de visualizacoes|sold out|esgot\w*|vendu)\b/ },
 ];

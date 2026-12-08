@@ -292,6 +292,20 @@ test('photo research tries a source-declared full frame and never downloads an i
   assert.equal(result.feedback.stages?.ready, 1);
 });
 
+test('an original source link in photo direction opens the gallery without unrelated searches', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const link = 'https://archive.example.org/collection/catalogue';
+  const original = t.mock.method(live.sources, 'originals', async () => []);
+  const scout = t.mock.method(live.model, 'leads', async () => []);
+  const index = t.mock.method(live.sources, 'searchIndex', async () => []);
+  const catalogue = t.mock.method(live.sources, 'reusableCatalogue', async () => []);
+  const output = await live.photos(storyFor(base), link, undefined);
+  assert.deepEqual(original.mock.calls.map(call => call.arguments[0]), [link]);
+  assert.equal(scout.mock.callCount() + index.mock.callCount() + catalogue.mock.callCount(), 0);
+  assert.deepEqual(output.feedback.queries, [link]);
+  assert.equal(output.feedback.examined, 1);
+});
+
 test('Discover decodes an article image but keeps it a research lead when the specific frame is undocumented', async t => {
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
   t.mock.method(live.model, 'scout', async () => ({ raw: 0, leads: [] }));

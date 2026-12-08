@@ -49,6 +49,7 @@ export type ReviewCandidate = {
   id: number;
   idea: PitchedIdea;
   evidence: Array<{ url: string; excerpt: string | null }>;
+  inspectedFrame?: { source: string; title: string; creator: string; date: string; observation: string };
 };
 export type ReviewedIdea = { idea: PitchedIdea; score: number; standout?: boolean };
 export type Widening = {

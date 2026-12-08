@@ -9,6 +9,9 @@ test('a ceremonial term never establishes a religious officiant, and design geom
   assert.deepEqual(unsupportedClaims('The phone was deliberately designed to make typing difficult.', [
     'The handset uses an asymmetric case and keys set on either side of the screen.',
   ]), ['specific creator intent']);
+  assert.deepEqual(unsupportedClaims('The contrast makes the joke look deliberate.', [
+    'The print has an ornate border and four short lines of verse.',
+  ]), ['specific creator intent']);
 });
 
 test('source citations stay out of audience copy while descriptive link labels survive as prose', () => {

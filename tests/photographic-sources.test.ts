@@ -279,6 +279,25 @@ test('public Flickr variants keep the photo identity and never generate larger-s
   assert.equal(footerOnly.rights.kind, 'lead');
 });
 
+test('a numbered source frame finds documented siblings without inheriting its licence', async t => {
+  const base = 'https://commons.wikimedia.org/wiki/File:';
+  const first = 'Alder_Timer_At_The_Fair_1.jpg';
+  const second = 'Alder_Timer_At_The_Fair_2.jpg';
+  const http = new PublicHttp([], 'fixture@example.org');
+  t.mock.method(http, 'json', async (url: URL) => {
+    assert.equal(url.searchParams.get('gaiprefix'), 'Alder Timer At The Fair ');
+    return { query: { pages: [first, second, 'Different_work_3.jpg'].map((file, index) => ({
+      title: 'File:' + file.replace(/_/g, ' '),
+      imageinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/ab/' + file, width: 1280, height: 1440,
+        extmetadata: index ? {} : { LicenseShortName: { value: 'CC0' } } }],
+    })) } };
+  });
+  const [candidate, ...others] = await new OriginalSources(http).neighbouringFrames(base + first);
+  assert.equal(candidate.source, base + second);
+  assert.equal(candidate.rights.license, '');
+  assert.equal(others.length, 0);
+});
+
 test('IIIF selections request bounded derivatives and require reuse on the specific image body', () => {
   const service = 'https://images.example.org/iiif/illustration';
   const illustration = { type: 'Image', id: service + '/full/max/0/default.jpg', width: 1200, height: 3000,
@@ -324,6 +343,10 @@ test('generic catalogue titles need an identifying detail, maker and context, or
   assert.equal(identify(object, photo).relevance, 'uncertain');
   assert.equal(identify(object, { ...photo, description: 'From Recife' }).relevance, 'exact');
   assert.equal(identify({ ...object, aliases: ['RR 1921 A42'] }, { ...photo, description: 'Object RR 1921 A42' }).relevance, 'exact');
+  const film = { ...object, subject: 'Dinner Series, a Brazilian short directed by Andre Ferreira', aliases: ['Dinner Series'], date: '2025', context: ['Andre Ferreira'] };
+  const tabletop = { ...photo, date: '2014', title: 'Dinner Series 29', description: 'Place settings and ceramics in Massachusetts' };
+  assert.equal(identify(film, tabletop).relevance, 'uncertain');
+  assert.equal(identify(film, { ...tabletop, title: film.subject, date: '2025' }).relevance, 'exact');
   const [render] = parseOriginalPage(script({ '@type': 'ImageObject', name: 'Concept render of an auditorium', contentUrl: '/view.jpg' }), source);
   assert.equal(render.medium, 'concept-render');
 });
@@ -475,6 +498,8 @@ test('credited collection inventory numbers resolve to individually licensed mus
   const original = records.find(record => record.source === museum);
   assert.equal(original?.catalogueItem, number);
   assert.equal(original?.documentedCollection, source);
+  assert.equal(original?.creator, '');
+  assert.equal(original?.sourceName, 'Rijksmuseum');
   assert.match(original?.description || '', /A travelling wardrobe/);
   assert.equal(imageRights({ ...original!, relevance: 'exact' }, true).status, 'ready');
   assert.ok(!records.some(record => /pdr-logo|sources\/rijksmuseum/.test(record.imageUrl || '')));

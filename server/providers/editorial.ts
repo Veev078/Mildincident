@@ -341,12 +341,17 @@ export class LiveEditorial implements EditorialProvider {
       if (!fresh.length) return;
 
       const reviewStarted = performance.now();
-      const candidates: ReviewCandidate[] = await Promise.all(fresh.map(async (idea, index) => ({
-        id: index + 1, idea,
-        evidence: await Promise.all(idea.commission.sketch.hingeSources.map(async url => ({
-          url, excerpt: checkedSources.get(url) || await this.sources.support(url, idea.subject + ' ' + idea.commission.sketch.revelation).catch(() => null),
-        }))),
-      })));
+      const candidates: ReviewCandidate[] = await Promise.all(fresh.map(async (idea, index) => {
+        const photo = idea.visuals.leads.flatMap(lead => commissioned.get(originalPageKey(lead.url))?.evidence || [])[0];
+        return {
+          id: index + 1, idea,
+          evidence: await Promise.all(idea.commission.sketch.hingeSources.map(async url => ({
+            url, excerpt: checkedSources.get(url) || await this.sources.support(url, idea.subject + ' ' + idea.commission.sketch.revelation).catch(() => null),
+          }))),
+          inspectedFrame: photo && { source: photo.source, title: photo.title, creator: photo.creator, date: photo.date,
+            observation: photo.visualDetail || photo.matchNote },
+        };
+      }));
       report.excerpts += candidates.reduce((count, item) => count + item.evidence.filter(source => source.excerpt).length, 0);
       let assessments: IndependentAssessment[];
       try {
@@ -508,10 +513,14 @@ export class LiveEditorial implements EditorialProvider {
     const started = performance.now();
     const { imageLimit = 12, known, onAsset, onProgress, taste } = typeof options === 'number' ? { imageLimit: options } : options;
     const subjects = subjectsFor(story.idea);
+    const sourceLink = /^https?:\/\/\S+$/i.test(direction.trim()) ? direction.trim() : '';
+    if (sourceLink && !originalHost(sourceLink, story.idea.subject)) {
+      throw new AppError(400, 'unsafe_source', 'Enter the public HTTPS page for the photographer, gallery or catalogue item.');
+    }
     const local = story.preset.researchLanguages.includes('pt-BR');
     const plans = subjects.map(subject => visualSearchPlan(subject, local));
     const shots = [...new Set(plans.flatMap(plan => plan.shots))].slice(0, 5);
-    const queries = [...new Set([...plans.map(plan => plan.query), ...subjects.flatMap(subject => photoQueries(subject, direction || story.direction, example, story.preset)
+    const queries = sourceLink ? [sourceLink] : [...new Set([...plans.map(plan => plan.query), ...subjects.flatMap(subject => photoQueries(subject, direction || story.direction, example, story.preset)
       .slice(0, subjects.length > 1 ? 2 : 7))])];
     const primary = subjects[0];
     const indexHints = new Map<string, IndexHint[]>();
@@ -525,7 +534,9 @@ export class LiveEditorial implements EditorialProvider {
     };
     const catalogueFirst = subjects.length === 1 && !direction && !example && ['object', 'artwork'].includes(primary.kind);
     const catalogued = catalogueFirst ? this.sources.reusableCatalogue(primary, local).catch(() => []) : Promise.resolve([]);
-    const tasks = [
+    const seed = !sourceLink && (example?.source || story.idea.visuals.coverSource);
+    const neighbours = seed ? this.sources.neighbouringFrames(seed).catch(() => []) : Promise.resolve([]);
+    const tasks = sourceLink ? [] : [
       { name: 'AI source search', run: this.model.searchPaused()
         ? Promise.resolve([] as string[]) : catalogued.then(records => records.length >= 2
           ? [] : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url))) },
@@ -544,7 +555,7 @@ export class LiveEditorial implements EditorialProvider {
       .filter(url => originalHost(url, story.idea.subject)).slice(0, 4);
     const checkedCover = [...new Set([example?.source, story.idea.visuals.coverSource].filter((url): url is string => Boolean(url)))];
     const grounded = found.map(result => result.status === 'fulfilled' ? result.value : []);
-    const queues = [checkedCover, initial, firstHand, grounded[0], ...grounded.slice(1), story.idea.commission?.items.flatMap(item => item.evidenceUrls) || []];
+    const queues = sourceLink ? [[sourceLink]] : [checkedCover, initial, firstHand, grounded[0], ...grounded.slice(1), story.idea.commission?.items.flatMap(item => item.evidenceUrls) || []];
     const pages = new Set<string>();
     const canonicalPages = new Set<string>();
     const addPage = (url: string) => {
@@ -611,16 +622,17 @@ export class LiveEditorial implements EditorialProvider {
     const earlyRecords = await catalogued;
     if (earlyRecords.length) stages.catalogueMatches = earlyRecords.length;
     for (const record of earlyRecords) rememberOriginal(record);
-    if (!catalogueFirst && subjects.length === 1 && ![...originals.values()].some(({ photo }) =>
+    for (const record of await neighbours) rememberOriginal(record);
+    const verified = new Set(known?.map(originalPageKey) || []);
+    const matchesKnown = (photo: PhotoCandidate) => [photo.imageUrl!, ...photo.alternateFiles || []].some(url => verified.has(originalPageKey(url)));
+    if (!sourceLink && !catalogueFirst && subjects.length === 1 && [...originals.values()].filter(({ photo }) => !matchesKnown(photo) &&
       (photo.relevance === 'exact' || photo.verifiedContext) && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready' &&
-      (!photo.sourceSize || editorialResolution(photo.sourceSize.width, photo.sourceSize.height)))) {
+      (!photo.sourceSize || editorialResolution(photo.sourceSize.width, photo.sourceSize.height))).length < 2) {
       const records = await this.sources.reusableCatalogue(primary, local).catch(() => { unavailable.push('Reusable visual catalogue'); return []; });
       if (records.length) stages.catalogueMatches = records.length;
       for (const record of records) rememberOriginal(record);
     }
     stages.records = originals.size;
-    const verified = new Set(known?.map(originalPageKey) || []);
-    const matchesKnown = (photo: PhotoCandidate) => [photo.imageUrl!, ...photo.alternateFiles || []].some(url => verified.has(originalPageKey(url)));
     const classified = orderPhotoCandidates([...originals.values()].filter(({ photo }) => !matchesKnown(photo)), story.idea.visuals.coverSource);
     stages.knownFiles = originals.size - classified.length;
     stages.origins = new Set(classified.map(({ photo }) => sourceHost(photo.source))).size;

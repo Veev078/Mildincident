@@ -142,7 +142,6 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
   const byline = ['artwork', 'collection', 'object'].includes(idea.kind) && idea.subject.match(/^(.+?)\s+by\s+(.+)$/i);
   const workAndMaker = Boolean(byline && contains(wording, normalized(byline[1])) &&
     contains(wording + ' ' + normalized(photo.creator), normalized(byline[2])));
-  const hits = workAndMaker || names.some(name => contains(wording, name));
   const years = [...idea.date.matchAll(/\b(?:1[0-9]{3}|20[0-9]{2})\b/g)].map(match => match[0]);
   const recordYears = [...photo.date.matchAll(/\b(?:1[0-9]{3}|20[0-9]{2})\b/g)].map(match => match[0]);
   const places = [idea.place, ...idea.place.split(/[,/]/).slice(0, 1)].map(normalized).filter(label => label.length >= 4);
@@ -153,17 +152,17 @@ export function classify(idea: Idea, photo: PhotoEvidence) {
       /\b(?:illustration|reproduction|reenactment|tribute) inspired by\b/.test(wording)) {
     return { relevance: 'rejected', matchNote: 'The original record describes a reenactment, derivative or illustrative substitute.' } as const;
   }
-  const generic = /^(?:untitled|sem titulo|sin titulo|sans titre|unknown|unidentified|teapot|vase|chair|lamp|portrait|photograph|boleira|bule|vaso|cadeira|retrato|lampara|silla|tetera)(?: \d+)?$/;
-  const genericTitle = generic.test(normalized(idea.subject)) || Boolean(byline && generic.test(normalized(byline[1])));
-  const namedAlias = idea.aliases.some(alias => !generic.test(normalized(alias)) && contains(wording, normalized(alias)));
-  const matchingMaker = idea.context.some(name => contains(normalized(photo.creator), normalized(name)));
+  const generic = /^(?:(?:untitled|sem titulo|sin titulo|sans titre|unknown|unidentified|teapot|vase|chair|lamp|portrait|photograph|boleira|bule|vaso|cadeira|retrato|lampara|silla|tetera)|(?:dinner|street|fashion|photo|portrait|film|music|studio|dance|lunch|table|jantar|moda|danca) (?:series|series de|session|project|collection|study|serie|sessao|projeto|colecao))(?: \d+)?$/;
+  const specificName = names.some(name => !generic.test(name) && contains(wording, name));
+  const matchingMaker = workAndMaker || idea.context.some(name => contains(normalized(photo.creator), normalized(name)));
+  const corroboratedLabel = names.some(name => contains(wording, name)) && when && where && matchingMaker;
   const targetModel = modelIdentity(idea);
   const picturedModel = targetModel ? modelIdentity({ ...idea, subject: photo.title, aliases: [] }) : '';
   if (targetModel && picturedModel && normalized(targetModel) !== normalized(picturedModel) &&
       normalized(targetModel).split(' ')[0] === normalized(picturedModel).split(' ')[0]) {
     return { relevance: 'rejected', matchNote: 'The original image title identifies a different model from the same maker.' } as const;
   }
-  if (!hits || (genericTitle && !namedAlias && !(when && where && (matchingMaker || workAndMaker)))) {
+  if (!specificName && !(workAndMaker && byline && !generic.test(normalized(byline[1]))) && !corroboratedLabel) {
     return { relevance: 'uncertain', matchNote: 'The original image record does not identify this exact subject.' } as const;
   }
   if (['artwork', 'collection', 'event'].includes(idea.kind) && years.length && recordYears.length && !years.some(year => recordYears.includes(year))) {
@@ -611,15 +610,17 @@ async function rijksOriginal($: ReturnType<typeof load>, source: string, http: P
   if (imageIds.length !== 1) return null;
 
   const production = object(objectRecord.produced_by);
-  const makers = array(production.carried_out_by).map(entry => string(object(entry)._label)).filter(Boolean).join(' and ');
-  const creator = limited(makers, 160) || 'Rijksmuseum';
+  const activities = [production, ...array(production.part).map(object)];
+  const makers = [...new Set(activities.flatMap(activity => array(activity.carried_out_by)
+    .map(entry => string(object(entry)._label))).filter(Boolean))].join(' and ');
+  const creator = limited(makers, 160);
   const date = limited(object(production.timespan)._label, 100);
   const license = licenses.length === 1 ? licenses[0] : '';
   const flags = licenses.length > 1 ? ['The item lists conflicting licenses.'] : [];
   const photo = evidence(source, { imageUrl: 'https://iiif.micr.io/' + imageIds[0] + '/full/!1800,1800/0/default.jpg',
     title, creator, date, description: factualExcerpt($.html(), title).slice(0, 1500) },
   itemRights(source, license, license ? 'The item’s Copyright section documents reuse and the Linked Art record identifies its sole digital image.' : '', flags));
-  return { ...photo, alternateFiles: points.filter(url => url.startsWith('https://iiif.micr.io/' + imageIds[0] + '/full/')).slice(0, 1) };
+  return { ...photo, sourceName: 'Rijksmuseum', alternateFiles: points.filter(url => url.startsWith('https://iiif.micr.io/' + imageIds[0] + '/full/')).slice(0, 1) };
 }
 
 function imageObjects(node: unknown, remaining = 5): Json[] {
@@ -1157,6 +1158,29 @@ export class OriginalSources {
         .map(node => clean($(node).attr('href'), publicSearch.href)).filter(link => link && commonsFile(new URL(link)));
       const matches = await Promise.all([...new Set(links)].slice(0, 4).map(link => commonsOriginal(new URL(link), this.http)));
       return matches.filter((item): item is PhotoCandidate => Boolean(item));
+    });
+  }
+
+  async neighbouringFrames(source: string) {
+    let page: URL;
+    try { page = publicUrl(source); } catch { return []; }
+    if (!commonsFile(page)) return [];
+    const title = decodeURIComponent(page.pathname).slice('/wiki/File:'.length).replace(/_/g, ' ');
+    const prefix = title.match(/^(.{14,180}?[ -])\d{1,3}\.(?:jpe?g|png|webp)$/i)?.[1];
+    if (!prefix || normalized(prefix).split(' ').filter(word => word.length >= 3).length < 2) return [];
+    const api = new URL('https://commons.wikimedia.org/w/api.php');
+    api.search = new URLSearchParams({ action: 'query', generator: 'allimages', gaiprefix: prefix,
+      gailimit: '8', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
+    return measured('commons', 'neighbouring_originals', async () => {
+      const result = await this.http.json(api);
+      return array(object(object(result).query).pages).flatMap(entry => {
+        const record = object(entry);
+        const label = string(record.title);
+        if (!label.toLowerCase().startsWith(('File:' + prefix).toLowerCase()) || label.slice(5) === title) return [];
+        const canonical = new URL('/wiki/' + encodeURIComponent(label.replace(/ /g, '_')).replace(/^File%3A/i, 'File:'), page);
+        const photo = commonsRecord(canonical, record);
+        return photo ? [photo] : [];
+      });
     });
   }
 

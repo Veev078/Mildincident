@@ -462,7 +462,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           </div>
           {refining && <form className="refine-form" onSubmit={event => { event.preventDefault(); void findPhotos(); }}>
             <label htmlFor="photo-direction">Photo direction</label>
-            <div className="button-row"><input id="photo-direction" value={direction} onChange={event => setDirection(event.target.value)} maxLength={500} placeholder="A photographer, original archive or different viewpoint" />
+            <div className="button-row"><input id="photo-direction" value={direction} onChange={event => setDirection(event.target.value)} maxLength={500} placeholder="An original source link, photographer or different viewpoint" />
               <button className="button primary" disabled={oper('photos')}>Search <ArrowRight size={15} /></button></div>
           </form>}
           {photoBusy && <p className="research-note" role="status"><LoaderCircle size={15} className="spin" />
