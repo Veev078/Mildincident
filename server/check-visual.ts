@@ -11,7 +11,7 @@ import { knownOpenAIMicros, type OpenAIUsage } from './openai-usage.ts';
 import { LiveEditorial } from './providers/editorial.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
 import { identify, stripCandidateHints } from './providers/sources.ts';
-import { imageRights } from './rights.ts';
+import { imageRights, prepareCaption, slideCredit } from './rights.ts';
 import type { UsageLedger } from './usage-ledger.ts';
 
 const diagnostic = {
@@ -192,9 +192,12 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
         } : slide, nativeArtifact(asset, asset.width, asset.height)));
         renders.push({ presentation: cover ? 'cover' : 'photography only', bytes: bytes.length });
       }
-      if (tracks?.length && renders.length) completed++;
-      log({ stage: 'fresh_package', presetId, title: story.idea.title, caption: story.caption,
-        soundtrack: tracks?.[0] ? tracks[0].artist + ' · ' + tracks[0].title : null, complete: Boolean(tracks?.length && renders.length), renders, ...timing() });
+      const creditedCaption = prepareCaption(story.caption, selectedPhotos.map((asset, index) =>
+        slideCredit(asset.eligibility.credit, presetId === 'brazil' && index === 0)), preset.language);
+      const complete = Boolean(tracks?.length && renders.length && Array.from(creditedCaption).length <= 2200);
+      if (complete) completed++;
+      log({ stage: 'fresh_package', presetId, title: story.idea.title, caption: creditedCaption,
+        soundtrack: tracks?.[0] ? tracks[0].artist + ' · ' + tracks[0].title : null, complete, renders, ...timing() });
     }
     if (mode === 'both' && performance.now() < deadline && usage.requests + 4 < 34 && knownOpenAIMicros(usage) < 570_000) {
       const diagnosticPhoto = await step('phone_research', () => live.photos(phone, '', undefined, {

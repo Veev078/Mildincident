@@ -12,7 +12,8 @@ export function renderRelease(env: NodeJS.ProcessEnv) {
 
 export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderRelease>>, message: string, path = artifact) {
   const trailers = message.split(/\r?\n/);
-  const visual = trailers.includes('Editorial-Organic: ' + release.service) ? 'organic'
+  const visual = trailers.includes('Editorial-Organic-Global: ' + release.service) ? 'organic-global'
+    : trailers.includes('Editorial-Organic: ' + release.service) ? 'organic'
     : trailers.includes('Editorial-V31: ' + release.service) ? 'v31'
     : trailers.includes('Editorial-Credits: ' + release.service) ? 'credited'
     : trailers.includes('Editorial-Publications: ' + release.service) ? 'publications'
@@ -26,12 +27,12 @@ export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderR
   return true;
 }
 
-export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' }) | null {
+export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' | 'organic-global' }) | null {
   const release = renderRelease(env);
   if (!release || env.MI_RENDER_STAGING !== '1') return null;
   try {
     const contents = readFileSync(path, 'utf8');
-    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic'] as const) {
+    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic', 'organic-global'] as const) {
       const visualRelease = { ...release, visual };
       if (contents === JSON.stringify(visualRelease)) return visualRelease;
     }

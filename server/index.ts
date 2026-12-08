@@ -42,8 +42,9 @@ const server = app.listen(config.port, config.host, () => {
           try { await checkPhotoV31(config, store, usage, log); }
           catch (error) { log({ stage: 'v31_control_failed', code: error instanceof AppError ? error.code : 'runtime_check_failed' }); }
         }
-        if (release.visual === 'publications' || release.visual === 'v31' || release.visual === 'organic') {
-          for (const publication of ['global', 'brasil'] as const) {
+        if (release.visual === 'publications' || release.visual === 'v31' || release.visual === 'organic' || release.visual === 'organic-global') {
+          const publications = release.visual === 'organic-global' ? ['global'] as const : ['global', 'brasil'] as const;
+          for (const publication of publications) {
             if (runtimeShutdown.signal.aborted) break;
             if (release.visual !== 'publications') {
               const budget = usage.dashboard();
