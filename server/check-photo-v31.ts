@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import sharp from 'sharp';
 import { emptyCreative, type Asset, type Idea, type Story } from '../shared/domain.ts';
 import { sequenceNotes, suggestedSequence } from '../shared/production.ts';
 import { globalPublication } from '../shared/publications.ts';
@@ -20,10 +21,9 @@ const supplied = [
   'https://www.orelhao.arq.br/imagens',
 ];
 
-export const proofDirectory = resolve('.local', 'v31-photo-proof');
-
 export async function checkPhotoV31(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void) {
   const live = new LiveEditorial(config);
+  const proofDirectory = resolve(dirname(config.databasePath), '.mildincident-v31-photo-proof');
   const idea: Idea = {
     title: 'The orelhão on the Brazilian street', kind: 'object', subject: 'Brazilian public payphone hood',
     aliases: ['Orelhão', 'Brazilian payphone'], place: 'Brazil', date: '1972 onward',
@@ -47,15 +47,18 @@ export async function checkPhotoV31(config: Configuration, store: Store, ledger:
       }
       await imageWork.run('research', async () => {
         let checked: Awaited<ReturnType<typeof inspectImage>> | undefined;
+        let originalSize: { width: number; height: number } | undefined;
         for (const url of [raw.imageUrl!, ...(raw.alternateFiles || []).slice(0, 1)]) {
           try {
             const response = await live.sources.http.get(url, PHOTO_BYTES_MAX, 'image/jpeg,image/png,image/webp');
+            const metadata = await sharp(response.bytes).metadata();
+            originalSize = { width: metadata.width, height: metadata.height };
             checked = await inspectImage(response.bytes, { ...stripCandidateHints(raw), relevance: matched.relevance }, true);
             if (editorialResolution(checked.width, checked.height)) break;
           } catch { /* The declared alternate remains an option. */ }
         }
         log({ stage: 'v31_control_file', origin, source: raw.source, width: checked?.width, height: checked?.height,
-          catalogueSize: raw.sourceSize, license: raw.rights.license, date: raw.date, relevance: matched.relevance, credit: rights.credit });
+          originalSize, catalogueSize: raw.sourceSize, license: raw.rights.license, date: raw.date, relevance: matched.relevance, credit: rights.credit });
         if (!checked?.bytes || !editorialResolution(checked.width, checked.height) || !raw.rights.license || bySource.has(raw.source)) return;
         bySource.set(raw.source, { ...checked.evidence, width: checked.width, height: checked.height, bytes: checked.bytes,
           id: randomUUID(), eligibility: rights, hasImage: true });
@@ -93,7 +96,11 @@ export async function checkPhotoV31(config: Configuration, store: Store, ledger:
     mkdirSync(proofDirectory, { recursive: true, mode: 0o700 });
     let caption = '', music: string | null = null;
     try {
-      const copy = await live.write({ ...story, media }, preset, { mode: 'draft', photos: chosen });
+      const framedStory = { ...story, media, idea: { ...idea,
+        angle: 'An orelhão phone hood photographed in a Brazilian street. Describe the documented scene and the date of the frame.',
+        sources: chosen.map(asset => ({ title: asset.title, url: asset.source,
+          evidence: [asset.description, asset.date, asset.visualDetail].filter(Boolean).join(' ').slice(0, 520) })) } };
+      const copy = await live.write(framedStory, preset, { mode: 'draft', photos: chosen });
       caption = copy.text;
     } catch (error) { log({ stage: 'v31_control_caption', error: error instanceof AppError ? error.code : 'caption_unavailable' }); }
     if (caption) try {

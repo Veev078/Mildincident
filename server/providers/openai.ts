@@ -33,7 +33,7 @@ const Leads = z.object({
 const Vision = z.object({
   verdict: z.enum(['consistent', 'uncertain', 'conflict']),
   detail: text(220),
-  quality: z.number().min(0).max(10),
+  quality: z.number().int().min(0).max(10),
   visibleIdentity: z.string().max(240).nullable(),
   focus: z.object({ x: z.number().min(0).max(100), y: z.number().min(0).max(100) }).nullable(),
   visibleDetail: z.string().max(180).nullable(),
@@ -547,7 +547,7 @@ export class OpenAIEditorial {
       'When the original documents the named contextual location, judge whether the pixels show the stated wider activity or setting. Do not require the exact anecdote in a contextual frame, and never upgrade a contextual frame to that anecdote. ' +
       'For digital artifacts distinguish the native graphic, a later reproduction and a photograph of the graphic on a device or page. Low native pixel count alone is not a mismatch. A visually similar aesthetic or type is never sufficient. ' +
       'An originating concept rendering can establish a documented design proposal. Judge it as a rendering and never describe it as a photograph or as evidence the project was built. Conflicting photographic descriptions or unlabelled generated substitutes fail verification. ' +
-      'Transcribe only an identifying name, location or date visibly printed in the actual image in visibleIdentity, or use null. Do not transcribe the supplied metadata. Give visibleDetail as one plain, verifiable detail seen in the pixels. For focus give percentages in the original frame for the main visual anchor, or null for a balanced composition or an artifact needing the whole frame. Judge color, atmosphere, visual rhythm and emotional interest independently of relevance. For an enduring object, do not infer the frame depicts its introduction, original location or use in a film. Quality measures how visually distinctive and legible the frame is at phone size, and whether it can help answer the supplied cover question. Evaluate pictured identity separately from composition. Never infer reuse rights.',
+      'Transcribe only an identifying name, location or date visibly printed in the actual image in visibleIdentity, or use null. Do not transcribe the supplied metadata. Give visibleDetail as one plain, verifiable detail seen in the pixels. For focus give percentages in the original frame for the main visual anchor, or null for a balanced composition or an artifact needing the whole frame. Judge color, atmosphere, visual rhythm and emotional interest independently of relevance. For an enduring object, do not infer the frame depicts its introduction, original location or use in a film. Quality is a whole number from 0 to 10. An ordinarily usable editorial image is 6, a compelling cover is 8, and a rare exceptional image is 10. Quality measures how visually distinctive and legible the frame is at phone size, and whether it can help answer the supplied cover question. Evaluate pictured identity separately from composition. Never infer reuse rights.',
       [{ role: 'user', content: [
         { type: 'input_text', text: JSON.stringify({ subject: idea.subject, date: idea.date, place: idea.place, context: idea.context, cover: idea.commission?.cover, coverQuestion: idea.commission?.sketch?.coverQuestion,
           title: photo.title, description: photo.description, source: photo.source, dateOnRecord: photo.date,

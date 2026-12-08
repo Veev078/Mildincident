@@ -308,10 +308,14 @@ async function commonsOriginal(url: URL, http: PublicHttp): Promise<PhotoEvidenc
   const response = object(await http.json(endpoint).catch(() => null));
   const record = object(array(object(response.query).pages)[0]);
   const metadata = normalized(string(record.title)) === normalized(title) ? commonsRecord(url, record) : null;
-  if (metadata) return metadata;
+  if (metadata?.rights.license) return metadata;
   // Some older files and redirects are exposed by the canonical file page before the API.
   const reply = await http.get(url.href, 1_500_000, 'text/html').catch(() => null);
-  return reply && /html/i.test(reply.contentType) ? commonsFilePage(reply.bytes.toString('utf8'), reply.url, title) : null;
+  const page = reply && /html/i.test(reply.contentType) ? commonsFilePage(reply.bytes.toString('utf8'), reply.url, title) : null;
+  if (!metadata) return page;
+  if (!page) return metadata;
+  return { ...metadata, creator: metadata.creator || page.creator,
+    rights: { ...page.rights, flags: [...new Set([...metadata.rights.flags, ...page.rights.flags])] } };
 }
 
 function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
@@ -325,8 +329,11 @@ function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
   if (!imageUrl || new URL(imageUrl).hostname !== 'upload.wikimedia.org') return null;
   const metadata = object(file.extmetadata);
   const field = (name: string, length = 1000) => limited(object(metadata[name]).value, length);
-  const license = field('LicenseUrl', 280) || (/^CC0(?: 1\.0)?$/i.test(field('LicenseShortName'))
-    ? 'https://creativecommons.org/publicdomain/zero/1.0/' : '');
+  const shortLicense = field('LicenseShortName');
+  const attributionLicense = shortLicense.match(/^CC BY (1\.0|2\.0|2\.5|3\.0|4\.0)$/i)?.[1];
+  const license = field('LicenseUrl', 280) || (/^CC0(?: 1\.0)?$/i.test(shortLicense)
+    ? 'https://creativecommons.org/publicdomain/zero/1.0/' : attributionLicense
+    ? 'https://creativecommons.org/licenses/by/' + attributionLicense + '/' : '');
   const restriction = field('Restrictions').trim();
   const attribution = field('Attribution', 180);
   const flags = restrictions(field('Permission'));
@@ -1050,7 +1057,7 @@ export class OriginalSources {
     for (const term of terms) {
       const words = activity ? term : '"' + term + '"';
       const search = new URL('https://commons.wikimedia.org/w/api.php');
-      search.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words + ' filemime:bitmap',
+      search.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words,
         gsrnamespace: '6', gsrlimit: '12', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
       await measured('commons', 'usable_exact_item_search', async () => {
         const reply = await this.http.json(search).catch(() => null);
@@ -1062,7 +1069,7 @@ export class OriginalSources {
         if (reply || output.size) return;
         // The public search view sometimes remains reachable when the JSON gateway fails.
         const publicSearch = new URL('https://commons.wikimedia.org/w/index.php');
-        publicSearch.search = new URLSearchParams({ title: 'Special:Search', search: words + ' filemime:bitmap', ns6: '1', limit: '10' }).toString();
+        publicSearch.search = new URLSearchParams({ title: 'Special:Search', search: words, ns6: '1', limit: '10' }).toString();
         const html = await this.http.get(publicSearch.href, 1_350_000, 'text/html').catch(() => null);
         if (!html?.contentType.includes('html')) return;
         const $ = load(html.bytes.toString('utf8'));

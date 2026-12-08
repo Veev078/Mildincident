@@ -4,7 +4,7 @@ import type { Idea } from '../shared/domain.ts';
 import { globalPublication, publicationProfile } from '../shared/publications.ts';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import {
@@ -111,7 +111,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.get('/api/verification/carousel/:file', (req, res) => {
     const file = String(req.params.file);
     if (process.env.MI_RENDER_STAGING !== '1' || !/^orelhao-(?:[1-5]|single)\.jpg$/.test(file)) return res.sendStatus(404);
-    const path = resolve('.local', 'v31-photo-proof', file);
+    const path = resolve(dirname(config.databasePath), '.mildincident-v31-photo-proof', file);
     if (!existsSync(path)) return res.sendStatus(404);
     res.sendFile(path);
   });

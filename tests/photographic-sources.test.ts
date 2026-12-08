@@ -444,7 +444,7 @@ test('compact local catalogue search recovers a named original when the API gate
     kind: 'object' as const, date: '1972 onward', place: 'Brazil', context: [], angle: 'A street object.', sources: [],
     visuals: { note: 'The complete hood', strength: 'promising' as const, leads: [] } };
   const results = await new OriginalSources(http).reusableCatalogue(idea, true);
-  assert.equal(seen[0], '"Orelhão" filemime:bitmap');
+  assert.equal(seen[0], '"Orelhão"');
   assert.equal(results.length, 1);
   assert.equal(results[0].imageUrl, file);
   assert.equal(imageRights({ ...results[0], relevance: 'exact' }, true).status, 'ready');
