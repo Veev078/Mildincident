@@ -216,7 +216,8 @@ export function orderPhotoCandidates(entries: { photo: PhotoCandidate; subject: 
     entry, origin: entry.photo.sourceName.replace(/^www\./, '').toLowerCase(),
     rank: importance[entry.photo.relevance] + (imageRights(entry.photo, true).status === 'ready' ? 10 : 0)
       + (entry.photo.rights.kind !== 'lead' ? 2 : 0) + (entry.photo.source === coverSource ? 1 : 0)
-      + (entry.photo.sourceSize ? Math.min(entry.photo.sourceSize.width, entry.photo.sourceSize.height) >= 600 ? 2 : -2 : 0),
+      + (entry.photo.pageContextOnly ? -12 : 0) + (entry.photo.alternateFiles?.length ? 3 : 0)
+      + (entry.photo.sourceSize ? Math.min(entry.photo.sourceSize.width, entry.photo.sourceSize.height) >= 600 ? 5 : -7 : 0),
   }));
   const seen = new Map<string, number>();
   const sorted: typeof entries = [];
@@ -254,12 +255,13 @@ export function photoQueries(idea: Idea, direction: string, example?: PhotoEvide
     const alias = idea.aliases[index] || idea.aliases[0] || name;
     return ['"' + alias.replace(/"/g, '') + '"', year, idea.place, localized[language]].filter(Boolean).join(' ');
   });
-  const maker = idea.commission?.sketch?.imageMaker;
+  const maker = example?.creator || idea.commission?.sketch?.imageMaker;
   const byline = maker ? '"' + maker.replace(/"/g, '') + '" "' + name + '" ' + year : '';
   const artifact = concernsDigitalArtifact(idea);
   const nativeFiles = artifact ? '"' + name + '" ' + files[languages[0]] : '';
   const alias = idea.aliases[0] ? '"' + idea.aliases[0].replace(/"/g, '') + '" ' + year : exact;
-  const frame = example ? [alias, example.viewpoint, example.source.startsWith('https://') ? new URL(example.source).hostname : ''].filter(Boolean).join(' ') : '';
+  const frame = example ? [alias, maker, languages[0] === 'pt-BR' ? 'outras vistas galeria original' : 'other views original gallery photo series',
+    example.source.startsWith('https://') ? new URL(example.source).hostname : ''].filter(Boolean).join(' ') : '';
   const route = visualRoute(idea);
   const path = route ? [alias, idea.place, languages[0] === 'pt-BR' ? route.pt : route.en].filter(Boolean).join(' ') : '';
   return [...new Set([byline, nativeFiles, direction ? alias + ' ' + direction : '', frame, exact, path, ...local,
@@ -732,6 +734,7 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     const creditNode = scoped ? figure.find('[itemprop=creator],[itemprop=creditText],.photo-credit,.credit').first() : $();
     return [{
       src, alternates, figureText, alt,
+      declaredSize: src === clean(image.attr('src'), url) ? sourceSize(width, height) : undefined,
       credit: limited(creditNode.attr('content') || creditNode.text() || image.attr('data-credit') ||
         figureText.match(/(?:^|·\s*)(?:foto|photograph|photo|imagem|cr[eé]dito)\s*:\s*([^·|;]+)/i)?.[1], 160),
       date: limited(scoped ? figure.find('[itemprop=dateCreated],time[datetime]').first().attr('datetime') ||
@@ -793,7 +796,7 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
       }, rights);
       if (figure?.contact) photo.creatorContact = figure.contact;
       if (imageUsage.some(privateThumbnailGrant)) photo.previewAllowed = true;
-      const dimensions = sourceSize(record.width, record.height);
+      const dimensions = sourceSize(record.width, record.height) || figure?.declaredSize;
       const alternateFiles = figure?.alternates.filter(file => !figures.some(candidate => candidate.src === file && candidate !== figure));
       return [{ ...photo, ...(dimensions ? { sourceSize: dimensions } : {}), ...(alternateFiles?.length ? { alternateFiles } : {}) }];
     });

@@ -846,3 +846,28 @@ test('a verified Discover cover persists as a selectable Studio asset and appear
   const brasil = await checked<typeof metrics>('/brands/mildincident-brasil/production-metrics');
   assert.equal(brasil.eligible, 0);
 });
+
+test('Prepare expands a seeded photo library and preserves a selected crop and manual caption', async t => {
+  const { login, checked, store } = await setup(t);
+  await login();
+  const preset = store.preset('mildincident', 'art-design');
+  const idea = fixtureIdeas(preset, '', [])[0];
+  const bytes = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#814f4c' } }).jpeg().toBuffer();
+  const cover = await inspectImage(bytes, { ...fixturePhoto(idea, 0), vision: true, fileState: 'verified' }, true);
+  idea.visuals = { ...idea.visuals, check: 'ready', coverSource: cover.evidence.source };
+  const [saved] = store.addIdeas('mildincident', preset, '', [idea], undefined, new Map([[idea, cover]]));
+  const path = brand + '/stories/' + saved.id;
+  const opened = await checked<Workspace>(path + '/decision', 'POST', { revision: saved.revision, decision: 'approved' });
+  const choice = { frame: 'portrait' as const, slides: [{ id: opened.assets[0].id, x: 25, y: 75 }] };
+  const edited = await checked<Workspace>(path, 'PATCH', { revision: opened.story.revision, media: choice, caption: 'My manual copy.' });
+  let current = await checked<Workspace>(path + '/prepare', 'POST', { revision: edited.story.revision });
+  for (let i = 0; i < 100 && preparationActive(current.story.creative.preparation); i++) {
+    await setTimeout(35);
+    current = await checked<Workspace>(path);
+  }
+  assert.equal(current.photoResearch?.state, 'complete');
+  assert.ok(current.assets.some(asset => asset.id !== choice.slides[0].id && asset.hasImage && asset.eligibility.status === 'ready'));
+  assert.deepEqual(current.story.media, choice);
+  assert.equal(current.story.caption, 'My manual copy.');
+  assert.equal(current.story.creative.preparation?.steps.photos.status, 'kept');
+});

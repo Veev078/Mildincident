@@ -297,6 +297,7 @@ export class Store {
         json_extract(idea, '$.commission.sketch.pillar') AS pillar,
         json_extract(idea, '$.commission.sketch.era') AS era,
         json_extract(idea, '$.commission.sketch.hingeSources[0]') AS evidence,
+        json_extract(idea, '$.visuals.coverSource') AS coverSource,
         json_extract(idea, '$.sources[0].url') AS source
       FROM stories WHERE brand_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 50`)
       .all(brand).map(row => {
@@ -308,6 +309,7 @@ export class Store {
           pillar: typeof row.pillar === 'string' ? row.pillar : undefined,
           era: typeof row.era === 'string' ? row.era : undefined,
           source: typeof source === 'string' ? sourceHost(source) : undefined,
+          coverSource: typeof row.coverSource === 'string' ? row.coverSource : undefined,
           declined: row.status === 'declined', approved: row.status === 'approved' };
       });
   }

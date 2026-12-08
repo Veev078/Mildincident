@@ -126,7 +126,7 @@ export type DiscoveryRequest = {
 };
 export type DiscoveryHistory = {
   subject: string; title?: string; aliases?: string[]; family?: string; source?: string; declined?: boolean;
-  pillar?: string; era?: string; approved?: boolean;
+  pillar?: string; era?: string; approved?: boolean; coverSource?: string;
 };
 export const captionBasisSchema = z.enum(['provisional', 'photos', 'manual']);
 export type CaptionBasis = z.infer<typeof captionBasisSchema>;
@@ -289,5 +289,6 @@ export type ResearchFeedback = {
   stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
     visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number;
     contextual?: number; reuseBlocked?: number; rejected?: number; visualIndexMatches?: number; variantFetches?: number;
-    catalogueMatches?: number; elapsedMs?: number };
+    catalogueMatches?: number; elapsedMs?: number; candidateRecords?: number;
+    matchingRecords?: number; skippedSmall?: number; knownFiles?: number; origins?: number };
 };

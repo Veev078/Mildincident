@@ -17,6 +17,7 @@ export class StudioProduction {
   private readonly usage: UsageLedger;
   private readonly pending = new Set<string>();
   private readonly preparing = new Set<string>();
+  private readonly photoJobs = new Map<string, Promise<import('../shared/domain.ts').ResearchFeedback>>();
 
   constructor(store: Store, editorial: EditorialProvider, usage: UsageLedger) {
     this.store = store;
@@ -88,7 +89,7 @@ export class StudioProduction {
 
   photos(story: Story, direction: string, example?: PhotoEvidence) {
     this.store.assertWritable(story);
-    return this.once(story.id + '/photos', () => this.track(story, 'photos', async () => {
+    const job = this.once(story.id + '/photos', () => this.track(story, 'photos', async () => {
       let progress: PhotoResearchProgress = { state: 'running', completed: 0, message: 'Finding original sources.' };
       const record = (data: Partial<PhotoResearchProgress>) => {
         progress = { ...progress, ...data };
@@ -118,6 +119,9 @@ export class StudioProduction {
         throw error;
       }
     }));
+    if (this.photoJobs.has(story.id)) return job;
+    this.photoJobs.set(story.id, job);
+    return job.finally(() => this.photoJobs.delete(story.id));
   }
 
   caption(story: Story, options: CaptionOptions, media: Media = story.media, onComplete?: (cost: OperationCost) => void) {
@@ -193,26 +197,34 @@ export class StudioProduction {
       record(name, outcome);
     };
     await step('photos', async current => {
-      if (current.media.slides.some(slide => !textSlide(slide))) return { status: 'kept', message: 'Kept your selected photographs.' };
-      let media = suggestedSequence(this.store.assetList(story.id), current.media.frame, current.idea);
-      const scopedItems = current.idea.commission?.items.length || 0;
-      if (!media.slides.length || scopedItems > media.slides.length) {
-        await this.photos(current, '').catch(error => {
-          if (!media.slides.length) throw error;
-        });
+      const before = this.store.assetList(story.id);
+      const picked = current.media.slides.some(slide => !textSlide(slide));
+      const initial = suggestedSequence(before, current.media.frame, current.idea);
+      const openResearch = this.photoJobs.get(story.id);
+      let interrupted = false;
+      if (openResearch || this.store.photoResearch(story.id)?.state !== 'complete') {
+        const seeded = before.find(asset => asset.eligibility.status === 'ready' &&
+          (asset.source === current.idea.visuals.coverSource || current.media.slides.some(slide => slide.id === asset.id)));
+        try { await (openResearch || this.photos(current, '', seeded)); }
+        catch (error) {
+          if (!picked && !initial.slides.length && !suggestedSequence(this.store.assetList(story.id), current.media.frame, current.idea).slides.length) throw error;
+          interrupted = true;
+        }
       }
       const latest = this.current(story);
-      if (!sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel edits.' };
-      media = suggestedSequence(this.store.assetList(story.id), latest.media.frame, latest.idea);
-      if (!media.slides.length) {
-        const research = this.store.assetList(story.id);
-        return { status: 'failed', message: research.some(asset => asset.relevance === 'exact')
-          ? 'Matching originals need usable files or documented reuse. Review the source or add a cleared photograph.'
-          : 'No exact original surfaced. Add a credited source or original file, or refine which scene or artifact should be pictured.' };
-      }
+      const library = this.store.assetList(story.id);
+      const media = suggestedSequence(library, latest.media.frame, latest.idea);
+      const ready = library.filter(asset => asset.hasImage && asset.eligibility.status === 'ready').length;
+      const options = interrupted ? 'Photo research paused. Saved options remain available.' : ready === 1
+        ? 'One cleared image. Find better photos or add a credited original for more options.'
+        : ready > 1 ? ready + ' cleared options in Photo research.' : 'Check Photo research for original sources and permission options.';
+      if (picked || !sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel. ' + options };
+      if (!media.slides.length) return { status: 'failed', message: library.some(asset => asset.relevance === 'exact')
+        ? 'Matching originals need usable files or documented reuse. Review the source or add a cleared photograph.'
+        : 'No exact original surfaced. Add a credited source or refine the pictured scene or artifact.' };
       const slides = [...media.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
       this.store.edit(story.brandId, story.id, latest.revision, { media: { ...media, slides } });
-      return { status: 'ready', message: media.slides.length + (media.slides.length === 1 ? ' photo selected.' : ' photos curated.') };
+      return { status: 'ready', message: media.slides.length === 1 ? options : media.slides.length + ' images sequenced. ' + options };
     });
     await step('caption', async current => {
       if (current.caption.trim() && (current.creative.captionBasis !== 'provisional' || !current.media.slides.some(slide => !textSlide(slide)))) {

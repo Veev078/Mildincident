@@ -191,7 +191,7 @@ test('review filters a repeated archive cluster before cover requests and widens
   });
   t.mock.method(live.sources.http, 'get', async (url: string) => ({ url, bytes: jpeg, contentType: 'image/jpeg' }));
   t.mock.method(live.model, 'inspect', async () => ({ verdict: 'consistent', visibleIdentity: null, detail: 'Catalogue and image agree.', quality: 8, viewpoint: 'detail' }));
-  const output = await live.discover({ preset: brazil, previous: [stale.subject], direction: '',
+  const output = await live.discover({ preset: brazil, preference: 'story-first', previous: [stale.subject], direction: '',
     history: [{ subject: stale.subject, declined: true }] });
   assert.deepEqual(attempts, [false, true]);
   assert.deepEqual(checked, [source + '/first', secondSource]);
@@ -206,7 +206,7 @@ test('unavailable independent review does not surface unreviewed pitches or fetc
   t.mock.method(live.sources, 'support', async () => 'Factual material');
   t.mock.method(live.model, 'review', async () => { throw new Error('service unavailable'); });
   const check = t.mock.method(live.sources, 'originals', async () => []);
-  await assert.rejects(live.discover({ preset: brazil, previous: [], direction: '' }), { code: 'editorial_review_unavailable' });
+  await assert.rejects(live.discover({ preset: brazil, preference: 'story-first', previous: [], direction: '' }), { code: 'editorial_review_unavailable' });
   assert.equal(check.mock.callCount(), 0);
 });
 
@@ -309,7 +309,7 @@ test('Discover decodes an article image but keeps it a research lead when the sp
     quality: 9, viewpoint: 'document',
   }));
   let report: import('../server/providers/editorial.ts').DiscoveryReport | undefined;
-  const [result] = await live.discover({ preset: brazil, direction: 'Original designs', previous: [] },
+  const [result] = await live.discover({ preset: brazil, preference: 'story-first', direction: 'Original designs', previous: [] },
     run => { report = run; });
   assert.equal(result.visuals.check, 'research');
   assert.equal(result.visuals.preview, undefined);

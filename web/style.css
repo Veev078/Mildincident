@@ -343,7 +343,8 @@ button:disabled:not(.quiet) { opacity: .55; }
 .preset-actions { gap: 3px; margin-top: -7px; }
 .preset-actions .button { padding-inline: 6px; min-height: 32px; }
 .brief-language { grid-column: 2; grid-row: 1 / 3; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; align-content: start; }
-.brief-language label { display: grid; gap: 5px; }
+.brief-language label { display: grid; gap: 5px; min-width: 0; }
+.brief-language > label:first-child { grid-column: 1 / -1; }
 .brief-language select { min-height: 35px; padding: 6px 8px; font-size: .77rem; }
 .brief-language .note { grid-column: 1 / -1; margin: 0; }
 .preset-editor { margin-bottom: 17px; }

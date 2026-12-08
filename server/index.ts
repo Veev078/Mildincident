@@ -25,13 +25,18 @@ const server = app.listen(config.port, config.host, () => {
   console.log('MILDINCIDENT ' + (config.fixture ? 'fixture workspace' : 'Studio') + ' listening on port ' + config.port);
   if (!release || config.fixture) return;
   const log = (event: Record<string, unknown>) => console.info(JSON.stringify({ operation: 'editorial_runtime', commit: release.commit, ...event }));
-  if (!config.openaiKey && release.visual !== 'originals' && release.visual !== 'credited') {
+  if (!config.openaiKey && release.visual !== 'originals' && release.visual !== 'credited' && release.visual !== 'v32-sources') {
     log({ stage: 'release', status: 'skipped', code: 'openai_runtime_missing' });
     return;
   }
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
+      if (release.visual === 'v32-sources') {
+        const { probeV32Sources } = await import('./check-v32.ts');
+        await probeV32Sources(config, store, usage, log);
+        return;
+      }
       if (release.visual) {
         const { runVisualCheck } = await import('./check-visual.ts');
         if (release.visual === 'v31') {

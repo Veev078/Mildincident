@@ -44,7 +44,7 @@ test('broad discovery constrains actual project profiles and research origins af
   t.mock.method(live.sources, 'searchArchive', async () => []);
   t.mock.method(live.sources, 'searchIndex', async () => []);
   t.mock.method(live.sources, 'reusableCatalogue', async () => []);
-  const result = await live.discover({ preset: brazil, direction: '', previous: [] });
+  const result = await live.discover({ preset: brazil, preference: 'story-first', direction: '', previous: [] });
   assert.equal(result.length, 3);
   assert.equal(result.filter(projectLed).length, 1);
   assert.equal(result.filter(idea => idea.commission.sketch.pillar === 'photography').length, 1);
@@ -72,7 +72,7 @@ test('widening keeps distinct independently approved pitches that share a broad 
   t.mock.method(live.sources, 'searchArchive', async () => []);
   t.mock.method(live.sources, 'searchIndex', async () => []);
   t.mock.method(live.sources, 'reusableCatalogue', async () => []);
-  const result = await live.discover({ preset: brazil, direction: '', previous: [] });
+  const result = await live.discover({ preset: brazil, preference: 'story-first', direction: '', previous: [] });
   assert.deepEqual(new Set(result.map(idea => idea.subject)), new Set([film.subject, fashion.subject, current.subject]));
   assert.deepEqual(new Set(checked), new Set([film, current, fashion].map(idea => idea.sources[0].url)));
 });
@@ -157,7 +157,7 @@ test('a thirty-lead broad intake deduplicates before grounding and independently
   t.mock.method(live.sources, 'searchIndex', async () => []);
   t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   let report: DiscoveryReport | undefined;
-  const output = await live.discover({ preset: brazil, direction: '', previous: [] }, result => { report = result; });
+  const output = await live.discover({ preset: brazil, preference: 'story-first', direction: '', previous: [] }, result => { report = result; });
   assert.deepEqual(reviewed, [8, 4]);
   assert.equal(report?.rawLeads, 30);
   assert.equal(report?.uniqueLeads, 27);
@@ -169,7 +169,7 @@ test('a thirty-lead broad intake deduplicates before grounding and independently
   assert.ok(new Set(output.map(idea => idea.commission.sketch.pillar)).size >= 3);
 });
 
-test('visual-first commissions an inspected original before writing and keeps that same cleared cover', async t => {
+for (const preference of ['automatic', 'visual-first'] as const) test(preference + ' commissions an inspected original before writing and keeps the cleared cover', async t => {
   const { default: sharp } = await import('sharp');
   const { fixturePhoto } = await import('../server/providers/fixtures.ts');
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
@@ -221,7 +221,7 @@ test('visual-first commissions an inspected original before writing and keeps th
     assessment(item.id, original, { classification: { pillar: 'design', era: 'evergreen', grain: 'object' } })));
   const saved: import('../server/db.ts').AssetWrite[] = [];
   let report: DiscoveryReport | undefined;
-  const result = await live.discover({ preset: brazil, direction: '', previous: [], preference: 'visual-first' },
+  const result = await live.discover({ preset: brazil, direction: '', previous: [], preference },
     value => { report = value; }, (_idea, asset) => saved.push(asset));
   assert.equal(result[0].visuals.check, 'ready');
   assert.equal(result[0].visuals.coverSource, original);

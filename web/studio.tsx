@@ -481,8 +481,10 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
               <strong>{role} · {title}</strong><p>{reason} {observation} {treatment}</p>
             </li>)}</ol>
           </details>}
-          {sequence.slides.length > 0 && activeTab === 'ready' && !chosen.length && !locked && <button className="button quiet use-best"
-            onClick={() => setMedia({ ...sequence, slides: [...sequence.slides, ...media.slides.filter(textSlide)].slice(0, 10) })}><Plus size={16} /> Use suggested sequence</button>}
+          {sequence.slides.length > 0 && activeTab === 'ready' && !locked &&
+            sequence.slides.map(slide => slide.id).join('/') !== chosen.map(asset => asset.id).join('/') && <button className="button quiet use-best"
+            onClick={() => setMedia({ ...sequence, slides: [...sequence.slides.map(next =>
+              media.slides.find(slide => slide.id === next.id && !textSlide(slide)) || next), ...media.slides.filter(textSlide)].slice(0, 10) })}><Plus size={16} /> Use suggested sequence</button>}
           {!libraryAssets.length && !photoBusy
             ? <p className="research-note">{assets.length || feedback ? feedback?.stages && !feedback.stages.records && feedback.unavailable.length
               ? 'Some sources were unavailable. Retry, try a new direction or add a documented original.'
