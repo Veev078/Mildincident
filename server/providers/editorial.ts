@@ -14,6 +14,7 @@ import { originalHost, PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
 import { OpenAIEditorial } from './openai.ts';
 import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, originalPageKey, OriginalSources, photoQueries,
   modelIdentity, sceneContext, stripCandidateHints, subjectsFor, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
+import { frameSubject, viableFrame, visualTerritories } from './visual-commission.ts';
 import type { EditorialProvider, PhotoRunOptions } from './types.ts';
 import { MusicBrainz } from './music.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../rights.ts';
@@ -47,6 +48,7 @@ export type DiscoveryReport = {
   pathways?: ReturnType<typeof sourcePathways>;
   diversity?: ReturnType<typeof batchDiversity>;
   picturedScoutLeads?: number;
+  visualIntake?: { queries: number; records: number; downloads: number; vision: number; usable: number; reused: number };
 };
 
 function scoutingPlans(request: DiscoveryRequest, broad: boolean): ScoutPlan[] {
@@ -190,6 +192,53 @@ export class LiveEditorial implements EditorialProvider {
     return { ...idea, visuals: { ...idea.visuals, ...(best || research || { check, strength: 'limited' }) } };
   }
 
+  private async commissionFrames(request: DiscoveryRequest, report: NonNullable<DiscoveryReport['visualIntake']>) {
+    const queries = visualTerritories(request);
+    report.queries = queries.length + Number(Boolean(queries[0]));
+    const results = await Promise.all([
+      ...queries.map(query => this.sources.catalogueFrames(query).catch(() => [])),
+      ...(queries[0] ? [this.sources.searchIndex(queries[0], queries[0]).then(links => Promise.all(links.slice(0, 2)
+        .map(link => this.sources.originals(link, queries[0], true).catch(() => [])))).then(rows => rows.flat()).catch(() => [])] : []),
+    ]);
+    report.records = results.reduce((count, rows) => count + rows.length, 0);
+    const prior = new Set((request.history || []).flatMap(item => [item.subject, ...(item.aliases || [])]).map(normalized));
+    const candidates = results.map(rows => rows.filter(row => viableFrame(row) && row.description &&
+      !prior.has(normalized(row.title)) && !/^(?:img|dsc|pxl|image) ?[0-9 ]+$/i.test(normalized(row.title))));
+    const ready = new Map<string, AssetWrite>();
+    let bytes = 0;
+    const attempted = new Set<string>();
+    for (const candidate of [0, 1, 2].flatMap(index => candidates.flatMap(rows => rows[index] || []))) {
+      const key = originalPageKey(candidate.source);
+      if (attempted.has(key) || attempted.size >= 5 || ready.size >= 3 || bytes >= 6 * 1024 * 1024) continue;
+      attempted.add(key);
+      const asset = await imageWork.run('cover', async () => {
+        let file = await this.download(candidate).catch(() => null);
+        if ((!file || !editorialResolution(file.width, file.height)) && candidate.alternateFiles?.[0]) {
+          const original = await this.download(candidate, candidate.alternateFiles[0]).catch(() => null);
+          if (original && (!file || Math.min(original.width, original.height) > Math.min(file.width, file.height))) file = original;
+        }
+        if (!file?.bytes) return null;
+        report.downloads++;
+        if (!editorialResolution(file.width, file.height)) return null;
+        const jpeg = await visionImage(file.bytes);
+        const inspected = await this.model.inspect(frameSubject(candidate), file.evidence, jpeg);
+        report.vision++;
+        if (inspected.verdict !== 'consistent' || inspected.quality < coverQualityMinimum) return null;
+        const preview = await thumbnail(jpeg);
+        return { ...file, preview, evidence: { ...file.evidence, relevance: 'exact' as const,
+          matchNote: 'Vision confirms the original catalogue frame. ' + inspected.detail,
+          fileState: 'verified' as const, vision: true, visualScore: inspected.quality, viewpoint: inspected.viewpoint,
+          visualFocus: inspected.focus || undefined, visualDetail: inspected.visibleDetail || undefined } };
+      }).catch(() => null);
+      if (!asset || [...ready.values()].some(prior => prior.checksum === asset.checksum) ||
+          bytes + (asset.bytes?.length || 0) + (asset.preview?.length || 0) > 6 * 1024 * 1024) continue;
+      ready.set(key, asset);
+      bytes += (asset.bytes?.length || 0) + (asset.preview?.length || 0);
+    }
+    report.usable = ready.size;
+    return ready;
+  }
+
   async discover(request: DiscoveryRequest, onReport?: (report: DiscoveryReport) => void,
     onCover?: (idea: PitchedIdea, asset: AssetWrite) => void) {
     const start = performance.now();
@@ -197,6 +246,7 @@ export class LiveEditorial implements EditorialProvider {
     const history = request.history || previous.map(subject => ({ subject }));
     const broad = isBroadBrief(request);
     const eraScoped = Boolean(preset.era.trim());
+    const prioritiseFrames = request.preference === 'visual-first';
     const report: DiscoveryReport = { version: reviewVersion, broad, widened: false, rawLeads: 0, uniqueLeads: 0, developedLeads: 0,
       screenedOutLeads: 0, scoutFailures: 0, visualLeads: 0, leadSources: 0, grounded: 0, duplicates: 0,
       assessed: 0, passed: 0, held: 0, rejected: 0, excerpts: 0, independentlyVerified: 0, originalsChecked: 0, coverAttempts: 0,
@@ -204,13 +254,29 @@ export class LiveEditorial implements EditorialProvider {
       scoutMs: 0, developmentMs: 0, reviewMs: 0, feasibilityMs: 0 };
     const pool: ReviewedIdea[] = [];
     let scouted: ScoutLead[] = [];
-    const visualSeeds = new Set<ScoutLead>();
+    let commissioned = new Map<string, AssetWrite>();
     const checkedSources = new Map<string, string>();
     const attempted = new Set<ScoutLead>();
     const considered: DiscoveryHistory[] = [];
     const checkedCovers = new Set<ReviewedIdea>();
     const reusable = new Map<ReviewedIdea, AssetWrite>();
     let retainedBytes = 0;
+    const attachCommissioned = (entry: ReviewedIdea) => {
+      const verified = entry.idea.visuals.leads.flatMap(lead => commissioned.get(originalPageKey(lead.url)) || [])
+        .find(asset => identify(entry.idea, asset.evidence).relevance === 'exact' && viableFrame(asset.evidence));
+      if (!verified) return;
+      const match = identify(entry.idea, verified.evidence);
+      const proof = entry.idea.commission.items.length
+        ? { ...verified, evidence: { ...verified.evidence, itemSubject: match.subject.subject } } : verified;
+      entry.idea = { ...entry.idea, visuals: { ...entry.idea.visuals, check: 'ready', strength: 'strong',
+        coverSource: proof.evidence.source, coverQuality: proof.evidence.visualScore,
+        coverCredit: imageRights(proof.evidence, true).credit, preview: proof.preview?.toString('base64'), previewAlt: proof.evidence.title } };
+      if (onCover) reusable.set(entry, proof);
+      checkedCovers.add(entry);
+      report.confirmedCovers++;
+      report.eligibleCovers++;
+      if (report.visualIntake) report.visualIntake.reused++;
+    };
     const assessCovers = async (entries: ReviewedIdea[], budget: number) => {
       const phaseStarted = performance.now();
       const pending = entries.filter(entry => !checkedCovers.has(entry));
@@ -231,7 +297,7 @@ export class LiveEditorial implements EditorialProvider {
     const run = async (widen?: Widening) => {
       const seen = [...considered, ...history];
       const available = scouted.filter(lead => !attempted.has(lead));
-      const anchored = !widen ? available.filter(lead => visualSeeds.has(lead)).slice(0, 3) : [];
+      const anchored = !widen ? available.filter(lead => lead.visualSource && commissioned.has(originalPageKey(lead.visualSource))).slice(0, 3) : [];
       const limit = widen ? 8 : broad ? 15 : 10;
       const selectedLeads = [...anchored, ...developmentLeads(available.filter(lead => !anchored.includes(lead)),
         limit - anchored.length, broad, widen)];
@@ -249,10 +315,15 @@ export class LiveEditorial implements EditorialProvider {
         const excerpt = checkedSources.get(lead.source);
         return excerpt ? [{ url: lead.source, excerpt: excerpt.slice(0, 870) }] : [];
       });
-      const allowSearch = !this.model.searchPaused() && (excerpts.length < (broad ? 5 : 3) || Boolean(widen?.needsReusableCover && selectedLeads.length < 5));
+      const allowSearch = !this.model.searchPaused() && (anchored.length > 0 || excerpts.length < (broad ? 5 : 3) || Boolean(widen?.needsReusableCover && selectedLeads.length < 5));
       const pitches = await this.model.discover({
         ...request, history: seen, previous: [...new Set([...seen.map(item => item.subject), ...previous])],
-      }, broad, widen, { leads: selectedLeads, limit: widen ? 4 : broad ? reviewBatchSize : 6, allowSearch, excerpts });
+      }, broad, widen, { leads: selectedLeads, limit: widen ? 4 : broad ? reviewBatchSize : 6, allowSearch, excerpts,
+        frames: anchored.flatMap(lead => {
+          const asset = lead.visualSource && commissioned.get(originalPageKey(lead.visualSource));
+          return asset ? [{ source: asset.evidence.source, title: asset.evidence.title, date: asset.evidence.date,
+            observation: asset.evidence.visualDetail || asset.evidence.matchNote }] : [];
+        }) });
       report.developmentMs += Math.round(performance.now() - began);
       report.grounded += pitches.length;
       report.visualLeads += pitches.filter(idea => idea.visuals.leads.length > 0).length;
@@ -314,9 +385,10 @@ export class LiveEditorial implements EditorialProvider {
         } else if (result.decision === 'HOLD') report.held++;
         else report.rejected++;
       }
-      // The cheap editorial and diversity checks run before original image retrieval.
-      const proposed = selectIdeas([...pool, ...accepted], history, broad, eraScoped).filter(entry => accepted.includes(entry));
-      const backups = selectIdeas(accepted, seen, broad, eraScoped);
+      // Already inspected frames can influence ranking only after independent review.
+      accepted.forEach(attachCommissioned);
+      const proposed = selectIdeas([...pool, ...accepted], history, broad, eraScoped, prioritiseFrames).filter(entry => accepted.includes(entry));
+      const backups = selectIdeas(accepted, seen, broad, eraScoped, prioritiseFrames);
       pool.push(...accepted);
       await assessCovers([...new Set([...proposed, ...backups])].slice(0, widen ? 4 : shortlistSize), widen ? 12 : 8);
     };
@@ -324,7 +396,19 @@ export class LiveEditorial implements EditorialProvider {
     try {
       const scoutingStarted = performance.now();
       const plans = scoutingPlans({ ...request, history }, broad);
-      const intake = await Promise.allSettled(plans.map(plan => this.model.scout({ ...request, history }, plan, broad)));
+      const intake = await Promise.allSettled(plans.map(async plan => {
+        if (request.preference === 'visual-first' && plan.pathways.includes('image-first')) {
+          const funnel = report.visualIntake = { queries: 0, records: 0, downloads: 0, vision: 0, usable: 0, reused: 0 };
+          commissioned = await this.commissionFrames({ ...request, history }, funnel);
+          if (commissioned.size) {
+            const material = [...commissioned.values()].map(({ evidence }) => ({ url: evidence.source,
+              title: evidence.title, excerpt: [evidence.description, evidence.date, evidence.visualDetail].filter(Boolean).join(' · ').slice(0, 870) }));
+            const named = await this.model.scout({ ...request, history }, { ...plan, limit: material.length }, broad, material);
+            return named;
+          }
+        }
+        return this.model.scout({ ...request, history }, plan, broad);
+      }));
       if (this.model.searchPaused()) {
         const publicPages = [...new Set(plans.flatMap(plan => plan.sources.filter(source => source.access !== 'index-only' &&
           source.retrieval === 'public-articles').slice(0, 3).map(source => source.url)))];
@@ -367,21 +451,12 @@ export class LiveEditorial implements EditorialProvider {
       report.screenedOutLeads = Math.max(0, report.rawLeads - scouted.length);
       report.leadSources = new Set(scouted.map(lead => sourceHost(lead.source))).size;
       report.pathways = sourcePathways(scouted);
-      if (request.preference === 'visual-first') {
-        const originalLeads = scouted.filter(lead => lead.visualSource &&
-          (lead.pathway === 'image-first' || lead.pathway === 'collection-first')).slice(0, 4);
-        await Promise.all(originalLeads.map(async lead => {
-          const records = await this.sources.originals(lead.visualSource!, lead.subject, true).catch(() => []);
-          const name = normalized(lead.subject);
-          if (records.some(record => !record.pageContextOnly && record.imageUrl &&
-              normalized(record.title + ' ' + record.description).includes(name) &&
-              imageRights({ ...record, relevance: 'exact' }, true).status === 'ready')) visualSeeds.add(lead);
-        }));
-        report.picturedScoutLeads = visualSeeds.size;
+      if (report.visualIntake) {
+        report.picturedScoutLeads = scouted.filter(lead => lead.visualSource && commissioned.has(originalPageKey(lead.visualSource))).length;
       }
       report.scoutMs = Math.round(performance.now() - scoutingStarted);
       await run();
-      const missing = wideningFor(selectIdeas(pool, history, broad, eraScoped), broad, eraScoped);
+      const missing = wideningFor(selectIdeas(pool, history, broad, eraScoped, prioritiseFrames), broad, eraScoped);
       if (missing) {
         report.widened = true;
         try { await run(missing); }
@@ -390,7 +465,7 @@ export class LiveEditorial implements EditorialProvider {
           if (!pool.length) throw error;
         }
       }
-      const selected = selectIdeas(pool, history, broad, eraScoped);
+      const selected = selectIdeas(pool, history, broad, eraScoped, prioritiseFrames);
       report.diversity = batchDiversity(selected);
       if (!selected.length) {
         if (!report.grounded) throw new AppError(422, 'no_grounded_ideas', 'No researched pitch had a supported factual detail. Try a narrower brief or add an original source.');

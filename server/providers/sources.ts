@@ -1042,6 +1042,32 @@ export class OriginalSources {
     });
   }
 
+  async catalogueFrames(words: string) {
+    const search = new URL('https://commons.wikimedia.org/w/api.php');
+    search.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words,
+      gsrnamespace: '6', gsrlimit: '12', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
+    return measured('commons', 'usable_image_item_search', async () => {
+      const reply = await this.http.json(search).catch(() => null);
+      const records = array(object(object(reply).query).pages).flatMap(entry => {
+        const record = object(entry);
+        const source = clean('/wiki/' + encodeURI(string(record.title).replace(/ /g, '_')), search.href);
+        if (!source || !commonsFile(new URL(source))) return [];
+        const photo = commonsRecord(new URL(source), record);
+        return photo ? [photo] : [];
+      });
+      if (reply) return records;
+      const publicSearch = new URL('https://commons.wikimedia.org/w/index.php');
+      publicSearch.search = new URLSearchParams({ title: 'Special:Search', search: words, ns6: '1', limit: '10' }).toString();
+      const html = await this.http.get(publicSearch.href, 1_350_000, 'text/html').catch(() => null);
+      if (!html?.contentType.includes('html')) return [];
+      const $ = load(html.bytes.toString('utf8'));
+      const links = $('.mw-search-result-heading a[href], .searchResultImage a[href]').slice(0, 24).toArray()
+        .map(node => clean($(node).attr('href'), publicSearch.href)).filter(link => link && commonsFile(new URL(link)));
+      const matches = await Promise.all([...new Set(links)].slice(0, 4).map(link => commonsOriginal(new URL(link), this.http)));
+      return matches.filter((item): item is PhotoCandidate => Boolean(item));
+    });
+  }
+
   async reusableCatalogue(idea: Idea, local: boolean) {
     const location = idea.place.split(/[,/]/)[0]?.trim();
     const activity = scene(idea);
@@ -1049,35 +1075,13 @@ export class OriginalSources {
     if (!names.length || idea.commission?.items.length) return [];
     const terms = activity && location ? [[local ? activity.pt : activity.en, location].join(' ')] : names.slice(0, 2);
     const output = new Map<string, PhotoCandidate>();
-    const consider = (photo: PhotoCandidate | null) => {
-      if (!photo || imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready') return;
-      if (photo.sourceSize && Math.min(photo.sourceSize.width, photo.sourceSize.height) < 600 && !photo.alternateFiles?.length) return;
-      if (identify(idea, photo).relevance === 'exact' || sceneContext(idea, photo)) output.set(originalPageKey(photo.source), photo);
-    };
     for (const term of terms) {
-      const words = activity ? term : '"' + term + '"';
-      const search = new URL('https://commons.wikimedia.org/w/api.php');
-      search.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words,
-        gsrnamespace: '6', gsrlimit: '12', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
-      await measured('commons', 'usable_exact_item_search', async () => {
-        const reply = await this.http.json(search).catch(() => null);
-        for (const entry of array(object(object(reply).query).pages)) {
-          const record = object(entry);
-          const source = clean('/wiki/' + encodeURI(string(record.title).replace(/ /g, '_')), search.href);
-          if (source && commonsFile(new URL(source))) consider(commonsRecord(new URL(source), record));
-        }
-        if (reply || output.size) return;
-        // The public search view sometimes remains reachable when the JSON gateway fails.
-        const publicSearch = new URL('https://commons.wikimedia.org/w/index.php');
-        publicSearch.search = new URLSearchParams({ title: 'Special:Search', search: words, ns6: '1', limit: '10' }).toString();
-        const html = await this.http.get(publicSearch.href, 1_350_000, 'text/html').catch(() => null);
-        if (!html?.contentType.includes('html')) return;
-        const $ = load(html.bytes.toString('utf8'));
-        const links = $('.mw-search-result-heading a[href], .searchResultImage a[href]').slice(0, 24).toArray()
-          .map(node => clean($(node).attr('href'), publicSearch.href)).filter(link => link && commonsFile(new URL(link)));
-        const records = await Promise.all([...new Set(links)].slice(0, 4).map(link => commonsOriginal(new URL(link), this.http)));
-        records.forEach(consider);
-      });
+      const frames = await this.catalogueFrames(activity ? term : '"' + term + '"');
+      for (const photo of frames) {
+        if (imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready') continue;
+        if (photo.sourceSize && Math.min(photo.sourceSize.width, photo.sourceSize.height) < 600 && !photo.alternateFiles?.length) continue;
+        if (identify(idea, photo).relevance === 'exact' || sceneContext(idea, photo)) output.set(originalPageKey(photo.source), photo);
+      }
       if (output.size >= 3) break;
     }
     return [...output.values()].slice(0, 4);

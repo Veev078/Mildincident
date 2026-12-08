@@ -42,17 +42,17 @@ const server = app.listen(config.port, config.host, () => {
           try { await checkPhotoV31(config, store, usage, log); }
           catch (error) { log({ stage: 'v31_control_failed', code: error instanceof AppError ? error.code : 'runtime_check_failed' }); }
         }
-        if (release.visual === 'publications' || release.visual === 'v31') {
+        if (release.visual === 'publications' || release.visual === 'v31' || release.visual === 'organic') {
           for (const publication of ['global', 'brasil'] as const) {
             if (runtimeShutdown.signal.aborted) break;
-            if (release.visual === 'v31') {
+            if (release.visual !== 'publications') {
               const budget = usage.dashboard();
               if (budget.daily.warning === 100 || budget.monthly.warning === 100) {
-                log({ stage: 'v31_organic_skipped', publication, code: 'api_spend_limit' });
+                log({ stage: 'organic_skipped', publication, code: 'api_spend_limit' });
                 break;
               }
             }
-            try { await runVisualCheck(config, store, usage, log, publication, release.visual === 'v31'); }
+            try { await runVisualCheck(config, store, usage, log, publication, release.visual !== 'publications'); }
             catch (error) { log({ stage: 'publication_check_failed', publication, code: error instanceof AppError ? error.code : 'runtime_check_failed' }); }
           }
         } else await runVisualCheck(config, store, usage, log, release.visual);

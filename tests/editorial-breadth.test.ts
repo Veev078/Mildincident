@@ -168,3 +168,64 @@ test('a thirty-lead broad intake deduplicates before grounding and independently
   assert.ok(output.length >= 4 && output.length <= 5);
   assert.ok(new Set(output.map(idea => idea.commission.sketch.pillar)).size >= 3);
 });
+
+test('visual-first commissions an inspected original before writing and keeps that same cleared cover', async t => {
+  const { default: sharp } = await import('sharp');
+  const { fixturePhoto } = await import('../server/providers/fixtures.ts');
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const original = 'https://photo.example.org/records/portable-dance-floor';
+  const blocked = 'https://photo.example.org/records/restricted';
+  const file = 'https://photo.example.org/files/portable-dance-floor.jpg';
+  const sourceTitle = 'Portable dance floor';
+  const { idea: pitch } = entry('Portable dance floor', 'photo.example.org', { pillar: 'design' });
+  const picked = { ...pitch, kind: 'object' as const, sources: [{ url: original, title: sourceTitle,
+    evidence: 'The record shows a folding dance floor that travelling dance teachers packed into a truck.' }],
+    commission: { ...pitch.commission, sketch: { ...pitch.commission.sketch, hingeSources: [original] } },
+    visuals: { ...pitch.visuals, leads: [{ url: original, note: 'The original documented panel seam.' }] } };
+  const evidence = { ...fixturePhoto(picked, 0), source: original, imageUrl: file, title: sourceTitle,
+    description: 'A portable dance floor with a folding joint', creator: 'Original photographer',
+    rights: { ...fixturePhoto(picked, 0).rights, url: original } };
+  t.mock.method(live.sources, 'searchIndex', async () => []);
+  t.mock.method(live.sources, 'catalogueFrames', async () => [
+    { ...evidence, source: blocked, imageUrl: blocked + '.jpg', rights: { ...evidence.rights, license: '' } }, evidence,
+  ]);
+  const jpeg = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: 'teal' } }).jpeg().toBuffer();
+  const downloads = t.mock.method(live.sources.http, 'get', async (url: string) => {
+    assert.equal(url, file);
+    return { url, bytes: jpeg, contentType: 'image/jpeg' };
+  });
+  let inspected = false;
+  t.mock.method(live.model, 'inspect', async () => {
+    inspected = true;
+    return { verdict: 'consistent', quality: 8, detail: 'Visible folding joint.', viewpoint: 'detail',
+      visibleDetail: 'The seam crosses the dance surface.', visibleIdentity: null, focus: null };
+  });
+  t.mock.method(live.model, 'scout', async (...[, plan, , material]: Parameters<OpenAIEditorial['scout']>) => {
+    if (!plan.pathways.includes('image-first')) return { raw: 0, leads: [] };
+    assert.equal(inspected, true);
+    assert.deepEqual(material?.map(item => item.url), [original]);
+    const lead: ScoutLead = { subject: sourceTitle, family: 'Folding flooring', detail: 'Teachers carried the floor in a truck.',
+      source: original, visualSource: original, visual: 'The source frame shows the folding joint.', pillar: 'design',
+      era: 'evergreen', mechanism: 'visual-find', pathway: 'image-first' };
+    return { raw: 1, leads: [lead] };
+  });
+  t.mock.method(live.model, 'discover', async (...[, , widen, grounding]: Parameters<OpenAIEditorial['discover']>) => {
+    if (widen) return [];
+    assert.equal(inspected, true);
+    assert.equal(grounding?.frames?.[0].source, original);
+    return [picked];
+  });
+  t.mock.method(live.sources, 'support', async () => picked.sources[0].evidence);
+  t.mock.method(live.model, 'review', async (items: ReviewCandidate[]) => items.map(item =>
+    assessment(item.id, original, { classification: { pillar: 'design', era: 'evergreen', grain: 'object' } })));
+  const saved: import('../server/db.ts').AssetWrite[] = [];
+  let report: DiscoveryReport | undefined;
+  const result = await live.discover({ preset: brazil, direction: '', previous: [], preference: 'visual-first' },
+    value => { report = value; }, (_idea, asset) => saved.push(asset));
+  assert.equal(result[0].visuals.check, 'ready');
+  assert.equal(result[0].visuals.coverSource, original);
+  assert.equal(saved[0].evidence.visualDetail, 'The seam crosses the dance surface.');
+  assert.ok(saved[0].bytes?.length);
+  assert.equal(downloads.mock.callCount(), 1);
+  assert.equal(report?.visualIntake?.reused, 1);
+});

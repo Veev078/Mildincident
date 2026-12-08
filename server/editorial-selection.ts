@@ -212,12 +212,12 @@ export function batchDiversity(selected: ReviewedIdea[]) {
   };
 }
 
-export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[], broad: boolean, eraScoped = false) {
+export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[], broad: boolean, eraScoped = false, prioritiseFrames = false) {
   const recent = new Set(history.slice(0, 8).flatMap(item => item.source || []));
   const pool = reviewed.map(entry => {
     const { idea, score } = entry;
     const identity = historyForIdea(idea);
-    const rank = score + coverage[idea.visuals.check ?? 'limited'] + (idea.visuals.coverQuality || 0) / 5 -
+    const rank = score + (prioritiseFrames && idea.visuals.check === 'ready' ? 8 : 0) + coverage[idea.visuals.check ?? 'limited'] + (idea.visuals.coverQuality || 0) / 5 -
       (identity.source && recent.has(identity.source) ? 2 : 0);
     return { entry, identity, sketch: idea.commission.sketch, format: idea.commission.format, project: projectLed(idea), rank };
   }).sort((a, b) => b.rank - a.rank);
@@ -249,11 +249,11 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
 
   // Keep alternatives at each shortlist size. This preserves diversity when a high
   // individual score consumes a shared source or photography slot, with a fixed search bound.
-  type Batch = { entries: Candidate[]; beats: number; quality: number };
+  type Batch = { entries: Candidate[]; beats: number; quality: number; hasCover: boolean };
   const order = (a: Batch, b: Batch) => Math.min(4, b.entries.length) - Math.min(4, a.entries.length) ||
-    b.beats - a.beats || b.entries.length - a.entries.length || b.quality - a.quality;
+    (prioritiseFrames ? Number(b.hasCover) - Number(a.hasCover) : 0) || b.beats - a.beats || b.entries.length - a.entries.length || b.quality - a.quality;
   const batch = (entries: Candidate[]): Batch => ({
-    entries, beats: Math.min(3, new Set(entries.map(item => item.sketch.pillar)).size),
+    entries, hasCover: entries.some(({ entry }) => entry.idea.visuals.check === 'ready'), beats: Math.min(3, new Set(entries.map(item => item.sketch.pillar)).size),
     quality: Math.min(2, new Set(entries.map(item => item.sketch.era)).size) * 3 +
       new Set(entries.map(item => item.sketch.grain)).size + entries.reduce((sum, item) => sum + item.rank, 0) +
       new Set(entries.map(item => item.identity.source)).size * 4 +
