@@ -9,6 +9,7 @@ test('Portuguese copy stays intact while English review is toggled and reused', 
   await page.getByRole('button', { name: 'Find stories' }).click();
   const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'O cinema de bairro antes da sessão' }) });
   await expect(card).toBeVisible();
+  await card.getByText("Full pitch and visual direction", { exact: true }).click();
   let translationCalls = 0;
   page.on('request', request => { if (request.url().endsWith('/english-review')) translationCalls++; });
   await card.getByRole('button', { name: 'English', exact: true }).click();

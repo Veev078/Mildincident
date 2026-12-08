@@ -34,10 +34,25 @@ const server = app.listen(config.port, config.host, () => {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
       if (release.visual) {
         const { runVisualCheck } = await import('./check-visual.ts');
-        if (release.visual === 'publications') {
+        if (release.visual === 'v31') {
+          const budget = usage.dashboard();
+          log({ stage: 'v31_budget', limits: budget.limits,
+            dailyGuardedUsd: budget.daily.guardedUsd, monthlyGuardedUsd: budget.monthly.guardedUsd });
+          const { checkPhotoV31 } = await import('./check-photo-v31.ts');
+          try { await checkPhotoV31(config, store, usage, log); }
+          catch (error) { log({ stage: 'v31_control_failed', code: error instanceof AppError ? error.code : 'runtime_check_failed' }); }
+        }
+        if (release.visual === 'publications' || release.visual === 'v31') {
           for (const publication of ['global', 'brasil'] as const) {
             if (runtimeShutdown.signal.aborted) break;
-            try { await runVisualCheck(config, store, usage, log, publication); }
+            if (release.visual === 'v31') {
+              const budget = usage.dashboard();
+              if (budget.daily.warning === 100 || budget.monthly.warning === 100) {
+                log({ stage: 'v31_organic_skipped', publication, code: 'api_spend_limit' });
+                break;
+              }
+            }
+            try { await runVisualCheck(config, store, usage, log, publication, release.visual === 'v31'); }
             catch (error) { log({ stage: 'publication_check_failed', publication, code: error instanceof AppError ? error.code : 'runtime_check_failed' }); }
           }
         } else await runVisualCheck(config, store, usage, log, release.visual);

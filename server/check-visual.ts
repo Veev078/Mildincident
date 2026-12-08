@@ -27,7 +27,7 @@ const diagnostic = {
 const code = (error: unknown) => error instanceof AppError ? error.code : 'unexpected';
 const rss = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
 
-export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void, mode: 'both' | 'originals' | 'brazil' | 'global' | 'brasil' | 'credited' = 'both') {
+export async function runVisualCheck(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void, mode: 'both' | 'originals' | 'brazil' | 'global' | 'brasil' | 'credited' = 'both', visualFirst = false) {
   const live = new LiveEditorial(config);
   const publicationRun = mode === 'global' || mode === 'brasil';
   const brand = mode === 'brasil' ? brazilPublication : mode === 'global' || mode === 'credited' ? globalPublication : config.brands[0].id;
@@ -93,7 +93,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
   const regressions = mode === 'global' ? [{ url: diagnostic.phone[1], story: phone }]
     : mode === 'brasil' ? [{ url: diagnostic.aircraft, story: aircraft }]
     : [...diagnostic.phone.map(url => ({ url, story: phone })), { url: diagnostic.aircraft, story: aircraft }];
-  for (const test of regressions) {
+  for (const test of visualFirst ? [] : regressions) {
     try {
       const records = await live.sources.originals(test.url, test.story.idea.subject);
       const frame = records.find(item => identify(test.story.idea, item).relevance === 'exact') || records[0];
@@ -115,7 +115,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       log({ stage: 'photo_source', url: test.url, records: records.length, result, ...timing() });
     } catch (error) { log({ stage: 'photo_source', url: test.url, error: code(error), ...timing() }); }
   }
-  if (mode !== 'global') try {
+  if (!visualFirst && mode !== 'global') try {
     const evidence = await live.sources.support(diagnostic.aircraft, 'caminhões bombeiros avião seleção saudação água tradição');
     log({ stage: 'aircraft_evidence', retrieved: Boolean(evidence), firefighters: /bombeir/i.test(evidence || ''),
       waterSalute: /água|water salute/i.test(evidence || ''), priestClaim: /padre|sacerdot/i.test(evidence || '') });
@@ -150,7 +150,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       const history = store.discoveryHistory(brand);
       const covers = new Map<Idea, Asset & { bytes: Buffer }>();
       const ideas = await step('fresh_discovery_' + presetId, () => live.discover({
-        preset, direction: '', previous: history.map(item => item.subject), history, taste: store.tasteContext(brand, presetId, 'discovery'),
+        preset, direction: '', preference: visualFirst ? 'visual-first' : undefined, previous: history.map(item => item.subject), history, taste: store.tasteContext(brand, presetId, 'discovery'),
       }, report => log({ stage: 'photo_check_discovery', presetId, ...report }), (idea, image) => {
         const { evidence, bytes, width, height } = image;
         if (!bytes) return;
@@ -208,7 +208,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
     }
     log({ stage: 'visual_check_summary', completed, ...timing() });
     return completed >= presetIds.length ? 'success' as const : completed ? 'partial' as const : 'failed' as const;
-  }, { maxRequests: mode === 'brazil' || publicationRun ? 21 : 34, maxUsd: publicationRun ? .38 : mode === 'brazil' ? .35 : .65,
+  }, { maxRequests: mode === 'brazil' || publicationRun ? 21 : 34, maxUsd: visualFirst ? .29 : publicationRun ? .38 : mode === 'brazil' ? .35 : .65,
     providerLimits: { deadline, searchRequests: mode === 'brazil' || publicationRun ? 13 : 20 }, outcome: result => result,
     onComplete: cost => log({ ...cost, operation: 'editorial_runtime', stage: 'visual_check_billing', inputTokens: measured?.inputTokens, outputTokens: measured?.outputTokens,
       webSearches: measured?.searchRequests, ...timing() }) });

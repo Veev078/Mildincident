@@ -3,11 +3,12 @@ import { knowledgeInput, knowledgeScope } from '../shared/knowledge.ts';
 import type { Idea } from '../shared/domain.ts';
 import { globalPublication, publicationProfile } from '../shared/publications.ts';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import {
-  slideSchema, textSlide, captionBasisSchema, captionLengths, captionSchema, creativeReference, storyFormat, directionSchema, focusSchema, frameSchema, httpsUrl, identifier, languageSchema, mediaSchema,
+  discoveryPreferences, slideSchema, textSlide, captionBasisSchema, captionLengths, captionSchema, creativeReference, storyFormat, directionSchema, focusSchema, frameSchema, httpsUrl, identifier, languageSchema, mediaSchema,
   permissionSchema, privatePermissionSchema, presetInput, text, type Bootstrap, type DiscoveryRequest, type MusicChoice, type Workspace,
 } from '../shared/domain.ts';
 import { authentication } from './auth.ts';
@@ -107,6 +108,13 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   });
   app.use('/api', auth.authenticate);
   app.delete('/api/session', (_req, res) => { auth.logout(res); });
+  app.get('/api/verification/carousel/:file', (req, res) => {
+    const file = String(req.params.file);
+    if (process.env.MI_RENDER_STAGING !== '1' || !/^orelhao-(?:[1-5]|single)\.jpg$/.test(file)) return res.sendStatus(404);
+    const path = resolve('.local', 'v31-photo-proof', file);
+    if (!existsSync(path)) return res.sendStatus(404);
+    res.sendFile(path);
+  });
   app.get('/api/bootstrap', (_req, res) => {
     const bootstrap: Bootstrap = {
       fixture: config.fixture, presets,
@@ -250,14 +258,14 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.get(brandRoute + '/stories', (req, res) => { res.json(store.list(getBrand(req))); });
   app.post(brandRoute + '/discover', async (req, res) => {
     const brand = getBrand(req);
-    const body = z.object({ presetId: identifier, direction: directionSchema, language: languageSchema.optional(), format: storyFormat.optional() }).strict().parse(req.body);
+    const body = z.object({ presetId: identifier, direction: directionSchema, language: languageSchema.optional(), format: storyFormat.optional(), preference: z.enum(discoveryPreferences).optional() }).strict().parse(req.body);
     const saved = store.preset(brand, body.presetId);
     const preset = { ...saved, language: body.language || saved.language };
     const ideas = await production.once(brand + '/discovery', () => usage.run({ operation: 'discovery', brandId: brand, presetId: preset.id }, async () => {
       const history = store.discoveryHistory(brand);
       const previous = history.map(story => story.subject);
       const discovery = { preset, direction: body.direction, previous, history,
-        format: body.format, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id, 'discovery', [preset.niche, body.direction].join(' ')) };
+        format: body.format, preference: body.preference, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id, 'discovery', [preset.niche, body.direction].join(' ')) };
       const observe = overrides.observeDiscovery;
       observe?.(brand, discovery);
       const covers = new Map<Idea, AssetWrite>();
@@ -277,8 +285,8 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.post(storyRoute + '/english-review', async (req, res) => {
     const story = getStory(req);
     if (story.trashedAt || story.preset.language !== 'pt-BR') throw new AppError(422, 'translation_scope', 'English review is available for active Portuguese copy.');
-    const key = story.id + ':' + story.revision;
-    const result = await production.once(story.id + '/translation', () => usage.run({
+    const key = story.id + ':' + createHash('sha256').update(JSON.stringify([story.idea.title, story.idea.angle, story.caption])).digest('hex');
+    const result = await production.once(key + '/translation', () => usage.run({
       operation: 'translation', brandId: story.brandId, presetId: story.presetId, storyId: story.id,
     }, async () => {
       const cached = translations.get(key);
