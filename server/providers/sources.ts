@@ -44,6 +44,8 @@ const namedSceneExclusions = /\b(museum exhibition|exhibition panel|administrati
 const scene = (idea: Idea) => hobbyScenes.find(entry => entry.topic.test(sceneWords(idea)));
 
 const visualRoutes = [
+  { test: /\b(whatsapp|telegram|group chat|grupo de mensagens|calendario digital)\b/, en: 'organizer public schedule original announcement documented interface screenshot',
+    pt: 'agenda pública do organizador arte original programação captura autorizada', supporting: 'The organizer’s original public schedule or a documented, shareable screenshot of the exact announcement' },
   { test: /\b(arcade|videogame|video games?|jogos eletronicos|console|cartridge|fliperama)\b/, en: 'original publisher flyer scan cabinet game archive', pt: 'folheto original jogo fliperama catálogo acervo', supporting: 'A dated advert, manual or documented hardware view' },
   { test: /\b(fashion|streetwear|runway|fashion show|moda|desfile|roupa|colecao)\b/, en: 'original designer lookbook campaign photographer production credits', pt: 'lookbook original estilista campanha fotógrafo créditos', supporting: 'A documented garment detail or second campaign frame' },
   { test: /\b(music|concert|nightlife|album|gig|label|musica|baile|show|turne|gravadora)\b/, en: 'label sleeve archive artist concert photographer event gallery', pt: 'capa do disco gravadora fotógrafo galeria do show acervo', supporting: 'A credited sleeve, venue frame or documented scene detail' },
@@ -71,6 +73,17 @@ function subjectNames(idea: Idea) {
   return [...new Set([idea.subject, ...idea.aliases, modelIdentity(idea)].filter(Boolean))];
 }
 
+// Keep compact names separate from editorial sentences. A catalogue can name the
+// pictured object without knowing the angle, location or date the story discusses.
+export function catalogueNames(idea: Idea) {
+  const noise = /^(?:the|o|a|os|as|um|uma|de|da|do|in|no|na)$/iu;
+  const generic = /^(?:photo|image|fotografia|imagem|film|filme|archive|acervo|carnival|carnaval|brazil|brasil|payphone|phone booth|design|street|telephone)$/iu;
+  const candidates = subjectNames(idea).map(value => value.replace(/["“”]/g, '').trim())
+    .filter(value => value.length >= 5 && value.length <= 100 && !generic.test(value));
+  const compact = candidates.filter(value => value.split(/\s+/).filter(word => !noise.test(word)).length <= 3);
+  return [...new Set([modelIdentity(idea), ...compact.sort((a, b) => a.length - b.length), ...candidates].filter(Boolean))].slice(0, 3);
+}
+
 export function visualSearchPlan(idea: Idea, local: boolean) {
   const place = idea.place.split(/[,/]/)[0]?.trim();
   const activity = scene(idea);
@@ -80,7 +93,7 @@ export function visualSearchPlan(idea: Idea, local: boolean) {
   const query = modelIdentity(idea) || (activity ? [local ? activity.pt : activity.en, place].filter(Boolean).join(' ')
     : idea.kind === 'event' ? [idea.aliases[0] || idea.subject, place].filter(Boolean).join(' ') : idea.aliases[0] || idea.subject);
   return {
-    query,
+    query: (idea.kind === 'object' || idea.kind === 'artwork') ? catalogueNames(idea)[0] || query : query,
     shots: [...new Set([shot, coverQuestion, concernsDigitalArtifact(idea) ? 'Original file or a documented period display' :
       activity ? 'A wider frame of the activity and its setting' : route?.supporting || 'A second view that shows the documented detail in use'].filter((value): value is string => Boolean(value)))],
   };
@@ -308,17 +321,16 @@ function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
   const original = clean(file.url, url.href);
   const maxOriginalBytes = Number(file.size) || 0;
   const safeOriginal = original && new URL(original).hostname === 'upload.wikimedia.org' && maxOriginalBytes <= PHOTO_BYTES_MAX;
-  const adequateThumb = Math.min(Number(file.thumbwidth) || 0, Number(file.thumbheight) || 0) >= 600;
-  const imageUrl = safeOriginal && !adequateThumb ? original : thumb || original;
+  const imageUrl = safeOriginal ? original : thumb || original;
   if (!imageUrl || new URL(imageUrl).hostname !== 'upload.wikimedia.org') return null;
   const metadata = object(file.extmetadata);
   const field = (name: string, length = 1000) => limited(object(metadata[name]).value, length);
   const license = field('LicenseUrl', 280) || (/^CC0(?: 1\.0)?$/i.test(field('LicenseShortName'))
     ? 'https://creativecommons.org/publicdomain/zero/1.0/' : '');
-  const restriction = field('Restrictions');
+  const restriction = field('Restrictions').trim();
   const attribution = field('Attribution', 180);
-  const flags = restriction && !/^(?:none|no restrictions)$/i.test(restriction) ? ['The file has additional restrictions.'] :
-    restrictions(field('Permission'));
+  const flags = restrictions(field('Permission'));
+  if (restriction && !/^(?:none|no restrictions|no known restrictions|n\/?a)[.]?$/i.test(restriction)) flags.push('The file has additional restrictions: ' + restriction.slice(0, 150));
   const candidate = evidence(url.href, { imageUrl, creator: attribution || field('Artist', 180),
     title: field('ObjectName', 230) || title.slice(5, -4), date: field('DateTimeOriginal', 100),
     description: [field('ImageDescription'), field('Credit')].filter(Boolean).join(' · ').slice(0, 1500) },
@@ -1026,25 +1038,42 @@ export class OriginalSources {
   async reusableCatalogue(idea: Idea, local: boolean) {
     const location = idea.place.split(/[,/]/)[0]?.trim();
     const activity = scene(idea);
-    const name = (modelIdentity(idea) || idea.aliases[0] || idea.subject).replace(/"/g, ' ').trim();
-    if (name.length < 5 || (idea.commission?.items.length || 0) > 0) return [];
-    const words = activity && location ? [local ? activity.pt : activity.en, location].join(' ') : '"' + name.slice(0, 110) + '"';
-    const url = new URL('https://commons.wikimedia.org/w/api.php');
-    url.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words + ' filemime:bitmap', gsrnamespace: '6',
-      gsrlimit: '8', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
-    return measured('commons', 'usable_exact_item_search', async () => {
-      const response = object(await this.http.json(url));
-      return array(object(response.query).pages).flatMap(entry => {
-        const record = object(entry);
-        const source = clean('/wiki/' + encodeURI(string(record.title).replace(/ /g, '_')), url.href);
-        if (!source || !commonsFile(new URL(source))) return [];
-        const photo = commonsRecord(new URL(source), record);
-        if (!photo || imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready') return [];
-        if (photo.sourceSize && Math.min(photo.sourceSize.width, photo.sourceSize.height) < 600 && !photo.alternateFiles?.length) return [];
-        const match = identify(idea, photo);
-        return match.relevance === 'exact' || sceneContext(idea, photo) ? [photo] : [];
-      }).slice(0, 2);
-    });
+    const names = catalogueNames(idea);
+    if (!names.length || idea.commission?.items.length) return [];
+    const terms = activity && location ? [[local ? activity.pt : activity.en, location].join(' ')] : names.slice(0, 2);
+    const output = new Map<string, PhotoCandidate>();
+    const consider = (photo: PhotoCandidate | null) => {
+      if (!photo || imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready') return;
+      if (photo.sourceSize && Math.min(photo.sourceSize.width, photo.sourceSize.height) < 600 && !photo.alternateFiles?.length) return;
+      if (identify(idea, photo).relevance === 'exact' || sceneContext(idea, photo)) output.set(originalPageKey(photo.source), photo);
+    };
+    for (const term of terms) {
+      const words = activity ? term : '"' + term + '"';
+      const search = new URL('https://commons.wikimedia.org/w/api.php');
+      search.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words + ' filemime:bitmap',
+        gsrnamespace: '6', gsrlimit: '12', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
+      await measured('commons', 'usable_exact_item_search', async () => {
+        const reply = await this.http.json(search).catch(() => null);
+        for (const entry of array(object(object(reply).query).pages)) {
+          const record = object(entry);
+          const source = clean('/wiki/' + encodeURI(string(record.title).replace(/ /g, '_')), search.href);
+          if (source && commonsFile(new URL(source))) consider(commonsRecord(new URL(source), record));
+        }
+        if (reply || output.size) return;
+        // The public search view sometimes remains reachable when the JSON gateway fails.
+        const publicSearch = new URL('https://commons.wikimedia.org/w/index.php');
+        publicSearch.search = new URLSearchParams({ title: 'Special:Search', search: words + ' filemime:bitmap', ns6: '1', limit: '10' }).toString();
+        const html = await this.http.get(publicSearch.href, 1_350_000, 'text/html').catch(() => null);
+        if (!html?.contentType.includes('html')) return;
+        const $ = load(html.bytes.toString('utf8'));
+        const links = $('.mw-search-result-heading a[href], .searchResultImage a[href]').slice(0, 24).toArray()
+          .map(node => clean($(node).attr('href'), publicSearch.href)).filter(link => link && commonsFile(new URL(link)));
+        const records = await Promise.all([...new Set(links)].slice(0, 4).map(link => commonsOriginal(new URL(link), this.http)));
+        records.forEach(consider);
+      });
+      if (output.size >= 3) break;
+    }
+    return [...output.values()].slice(0, 4);
   }
 
   async searchArchive(idea: Idea, preset?: Preset) {

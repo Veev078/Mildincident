@@ -423,3 +423,29 @@ test('a publisher credit leads to the exact photo record with independent reuse 
   assert.equal(imageRights({ ...archived!, relevance: 'exact' }, true).status, 'ready');
   assert.equal(results.find(asset => asset.source === publication)?.rights.kind, 'lead');
 });
+
+test('compact local catalogue search recovers a named original when the API gateway is unavailable', async t => {
+  const title = 'File:Orelhão at the corner.jpg';
+  const landing = 'https://commons.wikimedia.org/wiki/' + encodeURI(title.replaceAll(' ', '_'));
+  const file = 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Orelh%C3%A3o_at_the_corner.jpg';
+  const http = new PublicHttp([], 'fixture@example.org');
+  const seen: string[] = [];
+  t.mock.method(http, 'json', async (url: URL) => {
+    const term = url.searchParams.get('gsrsearch');
+    if (term) seen.push(term);
+    throw new Error('catalogue API temporarily unavailable');
+  });
+  t.mock.method(http, 'get', async (url: string) => ({
+    url, contentType: 'text/html', bytes: Buffer.from(url.startsWith(landing)
+      ? '<main><div id="file"><a href="' + file + '">Original file</a></div><div class="licensetpl"><a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a></div></main>'
+      : '<main><div class="mw-search-result-heading"><a href="' + landing + '">Named original</a></div></main>'),
+  }));
+  const idea = { title: 'The orange shape on the street', subject: 'Brazilian public payphone hood', aliases: ['Public telephone design of the 1970s', 'Orelhão'],
+    kind: 'object' as const, date: '1972 onward', place: 'Brazil', context: [], angle: 'A street object.', sources: [],
+    visuals: { note: 'The complete hood', strength: 'promising' as const, leads: [] } };
+  const results = await new OriginalSources(http).reusableCatalogue(idea, true);
+  assert.equal(seen[0], '"Orelhão" filemime:bitmap');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].imageUrl, file);
+  assert.equal(imageRights({ ...results[0], relevance: 'exact' }, true).status, 'ready');
+});

@@ -11,7 +11,7 @@ import { SourceIntakeForm } from './source-intake.tsx';
 import { Feedback } from './feedback.tsx';
 import { StoryThumbnail, storyPitch } from './story-preview.tsx';
 
-type Brief = { language?: Preset['language']; direction?: string; format?: StoryFormat };
+type Brief = { preference?: import('../shared/domain.ts').DiscoveryPreference; language?: Preset['language']; direction?: string; format?: StoryFormat };
 const readBriefs = (brand: string): Record<string, Brief> => {
   try { return JSON.parse(sessionStorage.getItem('mi-briefs:' + brand) || '{}'); } catch { return {}; }
 };
@@ -41,7 +41,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
   const reviewPreset = review?.presetId;
   const preset = presets.find(item => item.id === presetId) || presets[0];
   const candidates = stories.filter(story => story.presetId === preset.id && story.status === 'candidate');
-  const { language, direction = '', format } = briefs[preset.id] || {};
+  const { language, direction = '', format, preference = 'automatic' } = briefs[preset.id] || {};
   const batches = new Map<string, Story[]>();
   for (const story of [...candidates].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
     const key = story.idea.batch || story.id;
@@ -96,7 +96,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     event.preventDefault();
     setWorking(true); setError(''); setNotice(''); setUsage(null);
     try {
-      const results = await api<Story[]>(query + '/discover', { method: 'POST', onUsage: setUsage, body: { presetId: preset.id, direction, language: language || preset.language, ...(format ? { format } : {}) } });
+      const results = await api<Story[]>(query + '/discover', { method: 'POST', onUsage: setUsage, body: { presetId: preset.id, direction, language: language || preset.language, preference, ...(format ? { format } : {}) } });
       onIdeas(results);
       if (results.length) { setSavedOnly(false); setLimit(9); }
       setNotice(results.length ? results.length + (results.length === 1 ? ' idea added.' : ' ideas added.') : 'No new ideas for this brief. Try a more specific direction.');
@@ -115,6 +115,11 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
           <button className="button quiet" type="button" disabled={working} onClick={duplicate}><Copy size={14} /> Duplicate</button>
           <button className="button quiet" type="button" disabled={working} onClick={() => setEditor('new')}><Plus size={14} /> New preset</button>
         </div>
+        <label className="brief-language">Discovery preference
+          <select value={preference} disabled={working} onChange={event => changeBrief({ preference: event.target.value as Brief['preference'] })}>
+            <option value="automatic">Automatic</option><option value="visual-first">Visual-first</option><option value="story-first">Story-first</option>
+          </select>
+        </label>
         <div className="brief-language"><label>Writing language
           <select aria-label="Writing language" value={language || preset.language} disabled={working} onChange={event => changeBrief({ language: event.target.value as Preset['language'] })}>
             {Object.entries(contentLanguages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
@@ -248,7 +253,7 @@ function IdeaCard({ story, brandPath, onEdit, onOpen }: {
       <p>{story.idea.angle}</p>
       {story.idea.detail && story.idea.detail !== story.idea.angle && <p>{story.idea.detail}</p>}
       {story.idea.why && <p><strong>Editorial context</strong><span>{story.idea.why}</span></p>}
-      {story.preset.language === 'pt-BR' && <EnglishReview endpoint={brandPath + '/stories/' + story.id} revision={story.revision} />}
+      {story.preset.language === 'pt-BR' && <EnglishReview endpoint={brandPath + '/stories/' + story.id} copy={{ title: story.idea.title, pitch: story.idea.angle, caption: story.caption }} />}
       <p><strong>Visual direction</strong><span>{story.idea.commission?.cover || story.idea.visuals.note}</span></p>
     </details>
     <details className="sources"><summary>Research sources <span>{story.idea.sources.length}</span></summary>

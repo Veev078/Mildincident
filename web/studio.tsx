@@ -5,7 +5,7 @@ import {
   LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Upload, X,
 } from 'lucide-react';
 import { textSlide, contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type Composition, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
-import { suggestedSequence } from '../shared/production.ts';
+import { sequenceNotes, suggestedSequence } from '../shared/production.ts';
 import { prepareCaption, slideCredit } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
@@ -153,6 +153,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const badIndex = chosen.findIndex(asset => asset.eligibility.status !== 'ready');
   const blocker = chosen[badIndex];
   const sequence = suggestedSequence(assets, media.frame, bundle?.story.idea);
+  const recommended = sequenceNotes(sequence, assets);
   const replacement = sequence.slides.flatMap(slide => ready.find(asset => asset.id === slide.id) || [])
     .concat(ready).find(asset => !chosen.some(item => item.id === asset.id));
   const finalCaption = bundle?.approvedCaption ?? prepareCaption(caption,
@@ -474,7 +475,14 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
             {feedback.shots?.length ? <><strong>Shot list</strong><ul>{feedback.shots.map(shot => <li key={shot}>{shot}</li>)}</ul></> : null}
             <ul>{feedback.queries.map(query => <li key={query}>{query}</li>)}</ul>
           </details>}
-          {sequence.slides.length > 0 && activeTab === 'ready' && !chosen.length && !locked && <button className="button quiet use-best" onClick={() => setMedia(sequence)}><Plus size={16} /> Use suggested sequence</button>}
+          {recommended.length > 0 && activeTab === 'ready' && <details className="research-details sequence-guide">
+            <summary>Recommended sequence · {recommended.length} {recommended.length === 1 ? 'image' : 'images'}</summary>
+            <ol>{recommended.map(({ id, title, role, reason, treatment, observation }) => <li key={id}>
+              <strong>{role} · {title}</strong><p>{reason} {observation} {treatment}</p>
+            </li>)}</ol>
+          </details>}
+          {sequence.slides.length > 0 && activeTab === 'ready' && !chosen.length && !locked && <button className="button quiet use-best"
+            onClick={() => setMedia({ ...sequence, slides: [...sequence.slides, ...media.slides.filter(textSlide)].slice(0, 10) })}><Plus size={16} /> Use suggested sequence</button>}
           {!libraryAssets.length && !photoBusy
             ? <p className="research-note">{assets.length || feedback ? feedback?.stages && !feedback.stages.records && feedback.unavailable.length
               ? 'Some sources were unavailable. Retry, try a new direction or add a documented original.'
@@ -561,7 +569,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
         </section>
         <section className="panel story-sources"><details className="sources">
           <summary>Story sources and visual direction <span>{story.idea.sources.length}</span></summary>
-          {story.preset.language === 'pt-BR' && <EnglishReview endpoint={endpoint} revision={story.revision} />}
+          {story.preset.language === 'pt-BR' && <EnglishReview endpoint={endpoint} copy={{ title: story.idea.title, pitch: story.idea.angle, caption: story.caption }} />}
           <p><strong>Visual direction</strong><span>{story.idea.commission?.cover || story.idea.visuals.note}</span></p>
           {story.idea.why && <p><strong>Editorial context</strong><span>{story.idea.why}</span></p>}
           {story.idea.sources.map(source => <p key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.title} <ExternalLink size={13} /></a><span>{source.evidence}</span></p>)}

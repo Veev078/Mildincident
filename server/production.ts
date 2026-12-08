@@ -195,17 +195,29 @@ export class StudioProduction {
     await step('photos', async current => {
       if (current.media.slides.some(slide => !textSlide(slide))) return { status: 'kept', message: 'Kept your selected photographs.' };
       let media = suggestedSequence(this.store.assetList(story.id), current.media.frame, current.idea);
-      if (!media.slides.length) await this.photos(current, '');
+      const scopedItems = current.idea.commission?.items.length || 0;
+      if (!media.slides.length || scopedItems > media.slides.length) {
+        await this.photos(current, '').catch(error => {
+          if (!media.slides.length) throw error;
+        });
+      }
       const latest = this.current(story);
       if (!sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel edits.' };
       media = suggestedSequence(this.store.assetList(story.id), latest.media.frame, latest.idea);
-      if (!media.slides.length) return { status: 'failed', message: 'No exact, reusable photos found. Try another direction or add an original source.' };
+      if (!media.slides.length) {
+        const research = this.store.assetList(story.id);
+        return { status: 'failed', message: research.some(asset => asset.relevance === 'exact')
+          ? 'Matching originals need usable files or documented reuse. Review the source or add a cleared photograph.'
+          : 'No exact original surfaced. Add a credited source or original file, or refine which scene or artifact should be pictured.' };
+      }
       const slides = [...media.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
       this.store.edit(story.brandId, story.id, latest.revision, { media: { ...media, slides } });
       return { status: 'ready', message: media.slides.length + (media.slides.length === 1 ? ' photo selected.' : ' photos curated.') };
     });
     await step('caption', async current => {
-      if (current.caption.trim()) return { status: 'kept', message: 'Kept your saved caption.' };
+      if (current.caption.trim() && (current.creative.captionBasis !== 'provisional' || !current.media.slides.some(slide => !textSlide(slide)))) {
+        return { status: 'kept', message: 'Kept your saved caption.' };
+      }
       const result = await this.caption(current, { mode: 'draft', length: 'adaptive' });
       const latest = this.current(story);
       if (latest.caption !== current.caption) return { status: 'kept', message: 'Kept your caption edits.' };

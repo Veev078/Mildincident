@@ -115,9 +115,12 @@ export const creativeReference = z.object({
 }).strict();
 export type CreativeReference = z.infer<typeof creativeReference> & { revision: number };
 export type CreativeGuidance = Pick<CreativeReference, 'revision' | 'audience' | 'hypothesis' | 'confidence' | 'experiment'>;
+export const discoveryPreferences = ['automatic', 'visual-first', 'story-first'] as const;
+export type DiscoveryPreference = typeof discoveryPreferences[number];
 export type DiscoveryRequest = {
   preset: Preset; direction: string; previous: string[]; format?: StoryFormat; guidance?: CreativeGuidance;
   referenceGuidance?: CreativeGuidance[];
+  preference?: DiscoveryPreference;
   history?: DiscoveryHistory[];
   taste?: TasteContext;
 };
@@ -155,6 +158,7 @@ export type Preset = PresetInput & { id: string; revision: number };
 export type CaptionOptions = {
   selection?: string; direction?: string; length?: typeof captionLengths[number]; guidance?: CreativeGuidance; mode?: 'draft' | 'rewrite' | 'hook';
   referenceGuidance?: CreativeGuidance[];
+  preference?: DiscoveryPreference;
   current?: string; photos?: Asset[];
   taste?: TasteContext;
 };
@@ -212,6 +216,8 @@ export type PhotoEvidence = {
   previewAllowed?: boolean;
   vision: boolean;
   visualScore: number;
+  visualFocus?: { x: number; y: number };
+  visualDetail?: string;
   viewpoint: string;
   rights: RightsEvidence;
 };

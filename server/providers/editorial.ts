@@ -46,6 +46,7 @@ export type DiscoveryReport = {
   scoutMs: number; developmentMs: number; reviewMs: number; feasibilityMs: number;
   pathways?: ReturnType<typeof sourcePathways>;
   diversity?: ReturnType<typeof batchDiversity>;
+  picturedScoutLeads?: number;
 };
 
 function scoutingPlans(request: DiscoveryRequest, broad: boolean): ScoutPlan[] {
@@ -56,6 +57,7 @@ function scoutingPlans(request: DiscoveryRequest, broad: boolean): ScoutPlan[] {
     { pathways: ['story-first', 'creator-first'], pillars: [], limit: 7 },
     { pathways: ['image-first', 'collection-first'], pillars: [], limit: 7 },
   ];
+  if (request.preference === 'visual-first') plans.reverse();
   const seen = new Set<string>();
   return plans.map(plan => {
     const sources = discoverySources(request.preset, request.history, request.direction, {
@@ -160,6 +162,8 @@ export class LiveEditorial implements EditorialProvider {
           photo.evidence.vision = true;
           photo.evidence.visualScore = vision.quality;
           photo.evidence.viewpoint = vision.viewpoint;
+          photo.evidence.visualFocus = vision.focus || undefined;
+          photo.evidence.visualDetail = vision.visibleDetail || undefined;
           photo.evidence.matchNote += ' ' + vision.detail;
           const resolution = editorialResolution(photo.width, photo.height);
           const native = nativeArtifact(photo.evidence, photo.width, photo.height);
@@ -200,6 +204,7 @@ export class LiveEditorial implements EditorialProvider {
       scoutMs: 0, developmentMs: 0, reviewMs: 0, feasibilityMs: 0 };
     const pool: ReviewedIdea[] = [];
     let scouted: ScoutLead[] = [];
+    const visualSeeds = new Set<ScoutLead>();
     const checkedSources = new Map<string, string>();
     const attempted = new Set<ScoutLead>();
     const considered: DiscoveryHistory[] = [];
@@ -225,7 +230,11 @@ export class LiveEditorial implements EditorialProvider {
     };
     const run = async (widen?: Widening) => {
       const seen = [...considered, ...history];
-      const selectedLeads = developmentLeads(scouted.filter(lead => !attempted.has(lead)), widen ? 8 : broad ? 15 : 10, broad, widen);
+      const available = scouted.filter(lead => !attempted.has(lead));
+      const anchored = !widen ? available.filter(lead => visualSeeds.has(lead)).slice(0, 3) : [];
+      const limit = widen ? 8 : broad ? 15 : 10;
+      const selectedLeads = [...anchored, ...developmentLeads(available.filter(lead => !anchored.includes(lead)),
+        limit - anchored.length, broad, widen)];
       for (const lead of selectedLeads) attempted.add(lead);
       report.developedLeads += selectedLeads.length;
       const began = performance.now();
@@ -358,6 +367,18 @@ export class LiveEditorial implements EditorialProvider {
       report.screenedOutLeads = Math.max(0, report.rawLeads - scouted.length);
       report.leadSources = new Set(scouted.map(lead => sourceHost(lead.source))).size;
       report.pathways = sourcePathways(scouted);
+      if (request.preference === 'visual-first') {
+        const originalLeads = scouted.filter(lead => lead.visualSource &&
+          (lead.pathway === 'image-first' || lead.pathway === 'collection-first')).slice(0, 4);
+        await Promise.all(originalLeads.map(async lead => {
+          const records = await this.sources.originals(lead.visualSource!, lead.subject, true).catch(() => []);
+          const name = normalized(lead.subject);
+          if (records.some(record => !record.pageContextOnly && record.imageUrl &&
+              normalized(record.title + ' ' + record.description).includes(name) &&
+              imageRights({ ...record, relevance: 'exact' }, true).status === 'ready')) visualSeeds.add(lead);
+        }));
+        report.picturedScoutLeads = visualSeeds.size;
+      }
       report.scoutMs = Math.round(performance.now() - scoutingStarted);
       await run();
       const missing = wideningFor(selectIdeas(pool, history, broad, eraScoped), broad, eraScoped);
@@ -411,9 +432,12 @@ export class LiveEditorial implements EditorialProvider {
         if (!previous.some(item => item.file === hint.file)) indexHints.set(key, [...previous, hint]);
       }
     };
+    const catalogueFirst = subjects.length === 1 && !direction && !example && ['object', 'artwork'].includes(primary.kind);
+    const catalogued = catalogueFirst ? this.sources.reusableCatalogue(primary, local).catch(() => []) : Promise.resolve([]);
     const tasks = [
       { name: 'AI source search', run: this.model.searchPaused() || (story.idea.visuals.check === 'ready' && !direction && !example)
-        ? Promise.resolve([] as string[]) : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url)) },
+        ? Promise.resolve([] as string[]) : catalogued.then(records => records.length >= 2
+          ? [] : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url))) },
       ...subjects.map(subject => ({ name: 'Original archive catalogue', run: this.sources.searchArchive(subject, story.preset) })),
       ...subjects.slice(0, 3).map((subject, index) => ({ name: 'Openverse source index', run: this.sources.searchIndex(
         plans[index].query, modelIdentity(subject) || subject.subject, undefined, noteHints,
@@ -493,7 +517,10 @@ export class LiveEditorial implements EditorialProvider {
         }
       }
     }
-    if (subjects.length === 1 && ![...originals.values()].some(({ photo }) =>
+    const earlyRecords = await catalogued;
+    if (earlyRecords.length) stages.catalogueMatches = earlyRecords.length;
+    for (const record of earlyRecords) rememberOriginal(record);
+    if (!catalogueFirst && subjects.length === 1 && ![...originals.values()].some(({ photo }) =>
       (photo.relevance === 'exact' || photo.verifiedContext) && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready' &&
       (!photo.sourceSize || editorialResolution(photo.sourceSize.width, photo.sourceSize.height)))) {
       const records = await this.sources.reusableCatalogue(primary, local).catch(() => { unavailable.push('Reusable visual catalogue'); return []; });
@@ -541,6 +568,8 @@ export class LiveEditorial implements EditorialProvider {
             image.evidence.matchNote += ' ' + result.detail;
             image.evidence.visualScore = result.quality;
             image.evidence.viewpoint = result.viewpoint;
+            image.evidence.visualFocus = result.focus || undefined;
+            image.evidence.visualDetail = result.visibleDetail || undefined;
             if (result.verdict === 'conflict') image.evidence.relevance = 'rejected';
             if (result.verdict === 'uncertain') image.evidence.relevance = 'uncertain';
             if (result.verdict !== 'consistent') delete image.evidence.verifiedContext;

@@ -3,23 +3,35 @@ import { api, message } from './api.ts';
 import { UsageFeedback } from './usage.tsx';
 import type { OperationCost } from '../shared/api-usage.ts';
 
-export function EnglishReview({ endpoint, revision }: { endpoint: string; revision: number }) {
-  const [version, setVersion] = useState<{ revision: number; title: string; pitch: string; caption: string }>();
+type ReviewCopy = { title: string; pitch: string; caption: string };
+
+export function EnglishReview({ endpoint, copy }: { endpoint: string; copy: ReviewCopy }) {
+  const fingerprint = JSON.stringify(copy);
+  const [language, setLanguage] = useState<'pt-BR' | 'en'>('pt-BR');
+  const [version, setVersion] = useState<{ fingerprint: string; copy: ReviewCopy }>();
   const [usage, setUsage] = useState<OperationCost>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function translate() {
+  const translation = version?.fingerprint === fingerprint ? version.copy : undefined;
+  async function showEnglish() {
+    setLanguage('en');
+    if (translation) return;
     setBusy(true); setError(''); setUsage(undefined);
     try {
-      const output = await api<{ title: string; pitch: string; caption: string }>(endpoint + '/english-review', { method: 'POST', onUsage: setUsage });
-      setVersion({ ...output, revision });
+      const output = await api<ReviewCopy>(endpoint + '/english-review', { method: 'POST', onUsage: setUsage });
+      setVersion({ copy: output, fingerprint });
     } catch (problem) { setError(message(problem)); } finally { setBusy(false); }
   }
   return <div className="private-translation">
-    <button className="button quiet" type="button" disabled={busy} onClick={translate}>{busy ? 'Translating…' : 'English review'}</button>
-    {version?.revision === revision && <div lang="en"><p><strong>{version.title}</strong></p><p>{version.pitch}</p>
-      {version.caption && <p className="story-angle">{version.caption}</p>}<p className="note">Private review copy</p></div>}
-    {error && <p className="error" role="alert">{error}</p>}
-    <UsageFeedback cost={usage} />
+    <div className="button-row" role="group" aria-label="Private review language">
+      <button className="button quiet" type="button" aria-pressed={language === 'pt-BR'} onClick={() => setLanguage('pt-BR')}>Português</button>
+      <button className="button quiet" type="button" aria-pressed={language === 'en'} disabled={busy} onClick={showEnglish}>{busy ? 'Translating…' : 'English'}</button>
+      <span className="note">Publication copy · Português (Brasil)</span>
+    </div>
+    {language === 'en' && translation && <div lang="en"><p><strong>{translation.title}</strong></p><p>{translation.pitch}</p>
+      {translation.caption && <p className="story-angle">{translation.caption}</p>}</div>}
+    {language === 'en' && !translation && !busy && !error && <p className="note">Select English to review the revised saved copy.</p>}
+    {language === 'en' && error && <p className="error" role="alert">{error}</p>}
+    {language === 'en' && <UsageFeedback cost={usage} />}
   </div>;
 }
