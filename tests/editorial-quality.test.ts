@@ -246,7 +246,8 @@ test('original extraction, bad downloads, bounded sparse verification and rights
   const { elapsedMs, ...stages } = result.feedback.stages!;
   assert.ok(typeof elapsedMs === 'number' && elapsedMs >= 0);
   assert.deepEqual(stages, { pageFailures: 1, records: 3, downloaded: 2, imageFailures: 1,
-    undersized: 0, visionChecks: 2, visionFailures: 0, exact: 1, ready: 1, previews: 1 });
+    undersized: 0, visionChecks: 2, visionFailures: 0, exact: 1, ready: 1, previews: 1,
+    knownFiles: 0, origins: 1, skippedSmall: 0, matchingRecords: 2, candidateRecords: 3 });
   assert.equal(result.assets.find(result => result.evidence.title === 'Untitled')?.bytes, null);
   assert.equal(result.assets.find(result => result.evidence.title === 'Festa do Papel')?.evidence.relevance, 'exact');
 });
@@ -283,7 +284,7 @@ test('photo research tries a source-declared full frame and never downloads an i
   }));
   const result = await live.photos(storyFor(idea), '', undefined);
   assert.deepEqual(pages, [source]);
-  assert.deepEqual(requests, [small, large]);
+  assert.deepEqual(requests, [large]);
   assert.equal(result.assets[0].evidence.imageUrl, large);
   assert.equal('alternateFiles' in result.assets[0].evidence, false);
   assert.equal(result.feedback.stages?.visualIndexMatches, 1);
