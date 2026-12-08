@@ -212,6 +212,7 @@ test('visual-first commissions an inspected original before writing and keeps th
   t.mock.method(live.model, 'discover', async (...[, , widen, grounding]: Parameters<OpenAIEditorial['discover']>) => {
     if (widen) return [];
     assert.equal(inspected, true);
+    assert.equal(grounding?.framesOnly, true);
     assert.equal(grounding?.frames?.[0].source, original);
     return [picked];
   });
@@ -227,5 +228,7 @@ test('visual-first commissions an inspected original before writing and keeps th
   assert.equal(saved[0].evidence.visualDetail, 'The seam crosses the dance surface.');
   assert.ok(saved[0].bytes?.length);
   assert.equal(downloads.mock.callCount(), 1);
+  assert.equal(report?.visualIntake?.pitched, 1);
+  assert.equal(report?.visualIntake?.passed, 1);
   assert.equal(report?.visualIntake?.reused, 1);
 });

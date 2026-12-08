@@ -48,7 +48,7 @@ export type DiscoveryReport = {
   pathways?: ReturnType<typeof sourcePathways>;
   diversity?: ReturnType<typeof batchDiversity>;
   picturedScoutLeads?: number;
-  visualIntake?: { queries: number; records: number; downloads: number; vision: number; usable: number; reused: number };
+  visualIntake?: { queries: number; records: number; downloads: number; vision: number; usable: number; pitched: number; passed: number; reused: number; error?: string };
 };
 
 function scoutingPlans(request: DiscoveryRequest, broad: boolean): ScoutPlan[] {
@@ -294,13 +294,13 @@ export class LiveEditorial implements EditorialProvider {
       }
       report.feasibilityMs += Math.round(performance.now() - phaseStarted);
     };
-    const run = async (widen?: Widening) => {
+    const run = async (widen?: Widening, framesOnly = false) => {
       const seen = [...considered, ...history];
       const available = scouted.filter(lead => !attempted.has(lead));
-      const anchored = !widen ? available.filter(lead => lead.visualSource && commissioned.has(originalPageKey(lead.visualSource))).slice(0, 3) : [];
+      const anchored = framesOnly ? available.filter(lead => lead.visualSource && commissioned.has(originalPageKey(lead.visualSource))).slice(0, 3) : [];
       const limit = widen ? 8 : broad ? 15 : 10;
-      const selectedLeads = [...anchored, ...developmentLeads(available.filter(lead => !anchored.includes(lead)),
-        limit - anchored.length, broad, widen)];
+      const selectedLeads = framesOnly ? anchored : developmentLeads(available, limit, broad, widen);
+      if (framesOnly && !selectedLeads.length) return;
       for (const lead of selectedLeads) attempted.add(lead);
       report.developedLeads += selectedLeads.length;
       const began = performance.now();
@@ -318,14 +318,15 @@ export class LiveEditorial implements EditorialProvider {
       const allowSearch = !this.model.searchPaused() && (anchored.length > 0 || excerpts.length < (broad ? 5 : 3) || Boolean(widen?.needsReusableCover && selectedLeads.length < 5));
       const pitches = await this.model.discover({
         ...request, history: seen, previous: [...new Set([...seen.map(item => item.subject), ...previous])],
-      }, broad, widen, { leads: selectedLeads, limit: widen ? 4 : broad ? reviewBatchSize : 6, allowSearch, excerpts,
-        frames: anchored.flatMap(lead => {
+      }, broad, widen, { leads: selectedLeads, limit: framesOnly ? anchored.length : widen ? 4 : broad ? reviewBatchSize : 6, allowSearch, excerpts,
+        framesOnly, frames: anchored.flatMap(lead => {
           const asset = lead.visualSource && commissioned.get(originalPageKey(lead.visualSource));
           return asset ? [{ source: asset.evidence.source, title: asset.evidence.title, date: asset.evidence.date,
             observation: asset.evidence.visualDetail || asset.evidence.matchNote }] : [];
         }) });
       report.developmentMs += Math.round(performance.now() - began);
       report.grounded += pitches.length;
+      if (framesOnly && report.visualIntake) report.visualIntake.pitched += pitches.length;
       report.visualLeads += pitches.filter(idea => idea.visuals.leads.length > 0).length;
       const fresh: PitchedIdea[] = [];
       for (const idea of pitches) {
@@ -374,6 +375,7 @@ export class LiveEditorial implements EditorialProvider {
             continue;
           }
           report.passed++;
+          if (framesOnly && report.visualIntake) report.visualIntake.passed++;
           if (result.standout) report.excellent++;
           if (assessment?.verifiedBySearch) report.independentlyVerified++;
           const { idea } = candidate;
@@ -390,7 +392,7 @@ export class LiveEditorial implements EditorialProvider {
       const proposed = selectIdeas([...pool, ...accepted], history, broad, eraScoped, prioritiseFrames).filter(entry => accepted.includes(entry));
       const backups = selectIdeas(accepted, seen, broad, eraScoped, prioritiseFrames);
       pool.push(...accepted);
-      await assessCovers([...new Set([...proposed, ...backups])].slice(0, widen ? 4 : shortlistSize), widen ? 12 : 8);
+      if (!framesOnly) await assessCovers([...new Set([...proposed, ...backups])].slice(0, widen ? 4 : shortlistSize), widen ? 12 : 8);
     };
 
     try {
@@ -398,7 +400,7 @@ export class LiveEditorial implements EditorialProvider {
       const plans = scoutingPlans({ ...request, history }, broad);
       const intake = await Promise.allSettled(plans.map(async plan => {
         if (request.preference === 'visual-first' && plan.pathways.includes('image-first')) {
-          const funnel = report.visualIntake = { queries: 0, records: 0, downloads: 0, vision: 0, usable: 0, reused: 0 };
+          const funnel = report.visualIntake = { queries: 0, records: 0, downloads: 0, vision: 0, usable: 0, pitched: 0, passed: 0, reused: 0 };
           commissioned = await this.commissionFrames({ ...request, history }, funnel);
           if (commissioned.size) {
             const material = [...commissioned.values()].map(({ evidence }) => ({ url: evidence.source,
@@ -455,9 +457,20 @@ export class LiveEditorial implements EditorialProvider {
         report.picturedScoutLeads = scouted.filter(lead => lead.visualSource && commissioned.has(originalPageKey(lead.visualSource))).length;
       }
       report.scoutMs = Math.round(performance.now() - scoutingStarted);
-      await run();
+      const hasImageBrief = Boolean(report.picturedScoutLeads);
+      if (hasImageBrief) {
+        try { await run(undefined, true); }
+        catch (error) { if (report.visualIntake) report.visualIntake.error = error instanceof AppError ? error.code : 'unexpected'; }
+      }
+      if (!pool.length || scouted.some(lead => !attempted.has(lead))) {
+        try { await run(); }
+        catch (error) {
+          if (!pool.length) throw error;
+          report.wideningError = error instanceof AppError ? error.code : 'unexpected';
+        }
+      }
       const missing = wideningFor(selectIdeas(pool, history, broad, eraScoped, prioritiseFrames), broad, eraScoped);
-      if (missing) {
+      if (missing && !hasImageBrief) {
         report.widened = true;
         try { await run(missing); }
         catch (error) {

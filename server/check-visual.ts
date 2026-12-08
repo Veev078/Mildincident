@@ -165,7 +165,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       const cover = covers.get(selected);
       const ready: Array<Asset & { bytes: Buffer }> = cover ? [cover] : [];
       covers.clear();
-      const photos = !cover || deadline - performance.now() > 55_000
+      const photos = !cover || (!visualFirst && deadline - performance.now() > 55_000)
         ? await step('fresh_photos_' + presetId, () => live.photos(story, '', undefined, { imageLimit: cover ? 3 : 5, onAsset: image => {
         const { evidence, width, height, bytes } = image;
         if (!bytes) return;
@@ -174,6 +174,7 @@ export async function runVisualCheck(config: Configuration, store: Store, ledger
       } })) : undefined;
       log({ stage: 'fresh_photo_yield', presetId, funnel: photos?.feedback.stages,
         ready: ready.map(asset => ({ source: asset.source, width: asset.width, height: asset.height, relevance: asset.relevance })) });
+      if (visualFirst && !ready.length) continue;
       story.media = suggestedSequence(ready, 'portrait', story.idea);
       const selectedPhotos = story.media.slides.map(slide => ready.find(asset => asset.id === slide.id)!);
       const copy = await step('fresh_caption_' + presetId, () => live.write(story, preset, { mode: 'draft', photos: selectedPhotos }));
