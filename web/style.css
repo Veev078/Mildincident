@@ -347,6 +347,10 @@ button:disabled:not(.quiet) { opacity: .55; }
 .brief-language > label:first-child { grid-column: 1 / -1; }
 .brief-language select { min-height: 35px; padding: 6px 8px; font-size: .77rem; }
 .brief-language .note { grid-column: 1 / -1; margin: 0; }
+@media (min-width: 1000px) {
+  .brief-language { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .brief-language > label:first-child { grid-column: auto; }
+}
 .preset-editor { margin-bottom: 17px; }
 .preset-editor > form { margin: 0; padding: 15px; gap: 12px; }
 .advanced-preset > .small-form { padding-block: 12px 3px; }

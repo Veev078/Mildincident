@@ -1,0 +1,139 @@
+import { AsyncResource } from 'node:async_hooks';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { preparationActive, textSlide, type Preset, type Story, type Workspace } from '../shared/domain.ts';
+import { sequenceNotes } from '../shared/production.ts';
+import { globalPublication, brazilPublication } from '../shared/publications.ts';
+import { createApp } from './app.ts';
+import { monitorMemory, privateClient } from './check-runtime.ts';
+import { founderCases, founderStory } from './check-v32.ts';
+import type { Configuration } from './config.ts';
+import type { Store } from './db.ts';
+import { prepareCaption, slideCredit } from './rights.ts';
+import type { UsageLedger } from './usage-ledger.ts';
+
+type Log = (entry: Record<string, unknown>) => void;
+
+export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log, shutdown?: AbortSignal) {
+  const monitor = monitorMemory();
+  const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+
+  async function verify(name: string, brandId: string, preset: Preset, saved?: NonNullable<ReturnType<typeof founderStory>>,
+    supplied: readonly string[] = []) {
+    const deadline = performance.now() + (saved ? 120_000 : 245_000);
+    const work = await mkdtemp(join(tmpdir(), 'mi-v32-'));
+    let cleanup = true;
+    try {
+      monitor.begin();
+      await ledger.run({ operation: 'verification', brandId, presetId: preset.id }, async () => {
+        const password = randomBytes(24).toString('hex');
+        const socketPath = join(work, 'studio.sock');
+        const { app, store, isIdle } = createApp({
+          ...config, databasePath: join(work, 'studio.sqlite'), password, sessionKey: randomBytes(40).toString('hex'),
+          allowBuffer: false, bufferToken: undefined, targets: new Map(),
+        }, { observeDiscovery: (_brand, request, report) => {
+          if (report) log({ stage: 'v32_discovery_funnel', case: name, preference: request.preference, ...report });
+        } });
+        const server = createServer(AsyncResource.bind(app));
+        const call = privateClient(socketPath, deadline, shutdown);
+        const route = '/api/brands/' + brandId;
+        const path = (id: string) => route + '/stories/' + id;
+        try {
+          const { id, revision: _revision, ...profile } = preset;
+          const starter = store.presets(brandId).find(item => item.id === id);
+          const active = starter ? store.savePreset(brandId, profile, { id, revision: starter.revision }) : store.savePreset(brandId, profile);
+          store.tasteContext = original.tasteContext.bind(original);
+          for (const entry of original.list(brandId).slice(0, 35)) {
+            if (entry.id !== saved?.id) store.addIdeas(brandId, entry.preset, entry.direction, [{ ...entry.idea, visuals: { ...entry.idea.visuals, preview: undefined } }]);
+          }
+          await once(server.listen(socketPath), 'listening');
+          await call('/api/session', 'POST', { password });
+          const bootstrap = await call<{ providers: { draft: boolean } }>('/api/bootstrap');
+          if (bootstrap.providers.draft) throw new Error('draft_enabled');
+          const candidates = saved
+            ? store.addIdeas(brandId, active, saved.direction, [{ ...saved.idea, visuals: { ...saved.idea.visuals, preview: undefined,
+              leads: [...supplied.map(url => ({ url, note: 'Original source supplied for the founder case.' })), ...saved.idea.visuals.leads] } }])
+            : await call<Story[]>(route + '/discover', 'POST', { presetId: active.id, direction: '', language: active.language, preference: 'automatic' }, 220_000);
+          log({ stage: 'v32_shortlist', case: name, ideas: candidates.map(item => ({ title: item.idea.title, visual: item.idea.visuals.check })) });
+          const ready = candidates.filter(item => item.idea.visuals.check === 'ready');
+          const selections = saved ? candidates.slice(0, 1) : (ready.length ? ready.slice(0, 2) : candidates.slice(0, 1));
+          let complete = 0;
+          for (const [index, candidate] of selections.entries()) {
+            if (deadline - performance.now() < 20_000) break;
+            const route = path(candidate.id);
+            let workspace = await call<Workspace>(route + '/decision', 'POST', { revision: candidate.revision, decision: 'approved' });
+            const before = workspace.assets.filter(asset => asset.eligibility.status === 'ready').length;
+            if (name === 'fidalga') await call<Workspace>(route + '/photos', 'POST', { direction: '', background: true });
+            else await call<Workspace>(route + '/prepare', 'POST', { revision: workspace.story.revision });
+            do {
+              await delay(1200);
+              workspace = await call<Workspace>(route);
+            } while (workspace.photoResearch?.state === 'running' || preparationActive(workspace.story.creative.preparation));
+            const { story, assets, photoResearch } = workspace;
+            const choice = story.media.slides.filter(slide => !textSlide(slide)).flatMap(slide => assets.find(asset => asset.id === slide.id) || []);
+            const renders: Array<{ name: string; bytes: number }> = [];
+            for (const [slot, slide] of story.media.slides.entries()) {
+              if (textSlide(slide) || choice.find(asset => asset.id === slide.id)?.eligibility.status !== 'ready') continue;
+              const bytes = await call<Buffer>(route + '/render-slide', 'POST', { frame: story.media.frame, slide }, 20_000, 'buffer');
+              const file = 'v32-' + name + '-' + (index + 1) + '-' + (slot + 1) + '.jpg';
+              await writeFile(join(directory, file), bytes, { mode: 0o600 });
+              renders.push({ name: file, bytes: bytes.length });
+            }
+            const credits = prepareCaption(story.caption, choice.map((asset, slot) => slideCredit(asset.eligibility.credit,
+              Boolean(story.media.slides[slot]?.composition), asset.fileState === 'native')), story.preset.language);
+            const track = story.creative.music.kind === 'track' ? story.creative.music.track : null;
+            const packaged = Boolean(renders.length && renders.length === choice.length && story.caption.trim() &&
+              story.creative.captionBasis === 'photos' && [...credits].length <= 2200 && track);
+            complete += Number(packaged);
+            log({ stage: 'v32_package', case: name, title: story.idea.title, before,
+              researches: photoResearch?.state, funnel: photoResearch?.feedback?.stages, unique: assets.length,
+              relevant: assets.filter(asset => asset.relevance === 'exact' || asset.verifiedContext).length,
+              eligible: assets.filter(asset => asset.eligibility.status === 'ready').length,
+              sources: [...new Set(assets.filter(asset => asset.relevance === 'exact').map(asset => asset.sourceName))],
+              examples: assets.filter(asset => asset.relevance === 'exact').slice(0, 6)
+                .map(asset => ({ source: asset.source, creator: asset.creator, width: asset.width, height: asset.height, rights: asset.eligibility.status })),
+              sequence: sequenceNotes(story.media, assets), rendered: renders, caption: renders.length ? credits : undefined,
+              track: track && track.artist + ' · ' + track.title, complete: packaged,
+              preparation: story.creative.preparation?.steps });
+          }
+          return complete ? 'success' as const : 'partial' as const;
+        } finally {
+          await new Promise<void>(resolve => server.close(() => resolve()));
+          for (let i = 0; !isIdle() && i < 220; i++) await delay(500);
+          cleanup = isIdle();
+          if (cleanup) store.db.close();
+        }
+      }, { maxRequests: saved ? 12 : 28, maxUsd: saved ? .14 : .44,
+        providerLimits: { deadline, searchRequests: saved ? 4 : 15 }, outcome: value => value,
+        onComplete: cost => log({ ...cost, stage: 'v32_cost', case: name, memory: monitor.end() }) });
+    } catch (error) { log({ stage: 'v32_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
+    finally { if (cleanup) await rm(work, { recursive: true, force: true }); }
+  }
+  try {
+    for (const item of founderCases) {
+      if (shutdown?.aborted) break;
+      const saved = founderStory(original, item.subject);
+      if (!saved) continue;
+      // The prior image-copyright diagnosis is read-only. Avoid spending again on the Lenna control.
+      if (item.name === 'lenna') {
+        const assets = original.assetList(saved.id);
+        log({ stage: 'v32_research_only', case: item.name, subject: saved.idea.subject,
+          exact: assets.filter(asset => asset.relevance === 'exact').length,
+          ready: assets.filter(asset => asset.eligibility.status === 'ready').length });
+        continue;
+      }
+      await verify(item.name, saved.brandId, saved.preset, saved, item.sources);
+    }
+    for (const [name, brand, preset] of [['global', globalPublication, 'forgotten-pop-culture'], ['brasil', brazilPublication, 'brazil']] as const) {
+      if (shutdown?.aborted) break;
+      await verify(name, brand, original.preset(brand, preset));
+    }
+    log({ stage: 'v32_memory', ...monitor.report() });
+  } finally { monitor.stop(); }
+}

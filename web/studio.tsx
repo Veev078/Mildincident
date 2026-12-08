@@ -471,7 +471,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           {!photoBusy && photoResearch?.state === 'interrupted' && !error && <p className="research-note" role="status">{photoResearch.message}</p>}
           {feedback && <details className="research-details"><summary>Research run · {feedback.examined} source leads, {feedback.duplicates} duplicates</summary>
             {feedback.unavailable.length > 0 && <p>Unavailable during this run: {feedback.unavailable.join(', ')}.</p>}
-            {feedback.stages && <p>{feedback.stages.records} original records · {feedback.stages.downloaded} images decoded · {feedback.stages.undersized} below resolution · {feedback.stages.visionChecks} vision checks · {feedback.stages.exact} exact · {feedback.stages.ready} ready before deduplication</p>}
+            {feedback.stages && <p>{feedback.stages.records} original records{feedback.stages.candidateRecords !== undefined && ' · ' + feedback.stages.candidateRecords + ' files selected for checking'} · {feedback.stages.downloaded} images decoded · {feedback.stages.undersized} below resolution · {feedback.stages.visionChecks} vision checks · {feedback.stages.exact} exact · {feedback.stages.ready} ready before deduplication</p>}
             {feedback.shots?.length ? <><strong>Shot list</strong><ul>{feedback.shots.map(shot => <li key={shot}>{shot}</li>)}</ul></> : null}
             <ul>{feedback.queries.map(query => <li key={query}>{query}</li>)}</ul>
           </details>}

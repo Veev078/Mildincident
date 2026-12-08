@@ -34,6 +34,16 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
       && !sequence.some(existing => existing.sourceName === photo.sourceName)) ?? options[0];
     if (choice) sequence.push(choice);
   }
+  if (cover.documentedCollection && cover.catalogueItem) {
+    const pages = new Set(sequence.map(asset => asset.catalogueItem));
+    for (const page of ranked) {
+      if (sequence.length >= 4) break;
+      if (page.documentedCollection !== cover.documentedCollection || !page.catalogueItem || pages.has(page.catalogueItem)) continue;
+      if (page.visualScore < 6 || page.visualScore < cover.visualScore - 2) continue;
+      sequence.push(page);
+      pages.add(page.catalogueItem);
+    }
+  }
   if (sequence.length === 1 && ranked.length > 1) {
     const alternate = ranked.find(photo => photo.id !== cover.id && photo.sourceName !== cover.sourceName);
     if (alternate) sequence.push(alternate);
@@ -48,7 +58,7 @@ export function sequenceNotes(media: Media, assets: Asset[]) {
     const isLead = index === 0;
     const isClose = !isLead && index === media.slides.length - 1;
     const role = isLead ? (media.slides.length === 1 ? 'Single-image lead' : 'Lead') : isClose ? 'Closing frame' : 'Supporting frame';
-    const reason = asset.viewpoint === 'detail' ? 'Brings the specific detail up close.' :
+    const reason = asset.catalogueItem && asset.documentedCollection ? 'A distinct leaf from the original collection.' : asset.viewpoint === 'detail' ? 'Brings the specific detail up close.' :
       asset.viewpoint === 'document' ? 'Adds a photographed record or original artifact.' :
       asset.viewpoint === 'establishing view' ? 'Shows the subject in its wider setting.' :
       asset.viewpoint === 'portrait' ? 'Puts the person at the center of the sequence.' : 'Offers another documented view of the subject.';

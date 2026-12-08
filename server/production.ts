@@ -50,8 +50,13 @@ export class StudioProduction {
       this.store.assertWritable(current);
       const existing = this.store.assetMetadataList(story.id);
       const prior = photo.evidence.imageUrl ? existing.find(asset => asset.imageUrl === photo.evidence.imageUrl) : undefined;
-      const duplicate = photo.checksum && existing.some(asset => asset.id !== prior?.id &&
-        (asset.checksum === photo.checksum || nearDuplicate(asset.perceptualHash, photo.perceptualHash)));
+      const duplicate = photo.checksum && existing.some(asset => {
+        if (asset.id === prior?.id) return false;
+        if (asset.checksum === photo.checksum) return true;
+        const distinctItem = asset.documentedCollection && asset.documentedCollection === photo.evidence.documentedCollection &&
+          asset.catalogueItem && photo.evidence.catalogueItem && asset.catalogueItem !== photo.evidence.catalogueItem;
+        return !distinctItem && nearDuplicate(asset.perceptualHash, photo.perceptualHash);
+      });
       if (prior) {
         const refreshed = photo.evidence;
         if (prior.permissionPendingAt) refreshed.permissionPendingAt = prior.permissionPendingAt;

@@ -32,6 +32,11 @@ const server = app.listen(config.port, config.host, () => {
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
+      if (release.visual === 'v32-workflow') {
+        const { checkV32Workflow } = await import('./check-v32-workflow.ts');
+        await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal);
+        return;
+      }
       if (release.visual === 'v32-sources') {
         const { probeV32Sources } = await import('./check-v32.ts');
         await probeV32Sources(config, store, usage, log);

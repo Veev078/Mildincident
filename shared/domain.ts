@@ -209,6 +209,8 @@ export type PhotoEvidence = {
   relevance: Relevance;
   matchNote: string;
   itemSubject?: string;
+  catalogueItem?: string;
+  documentedCollection?: string;
   pageContextOnly?: boolean;
   verifiedContext?: string;
   medium?: 'digital-artifact' | 'concept-render';

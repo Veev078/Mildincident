@@ -94,7 +94,7 @@ function peak(a: MemoryPoint, b: MemoryPoint): MemoryPoint {
     cgroup: a.cgroup === null || b.cgroup === null ? a.cgroup ?? b.cgroup : Math.max(a.cgroup, b.cgroup) };
 }
 
-function monitorMemory() {
+export function monitorMemory() {
   const baseline = memoryPoint();
   const limit = cgroupMemory('max');
   let high = baseline;
@@ -128,9 +128,9 @@ function monitorMemory() {
   };
 }
 
-function privateClient(socketPath: string, expiresAt: number, shutdown?: AbortSignal) {
+export function privateClient(socketPath: string, expiresAt: number, shutdown?: AbortSignal) {
   let cookie = '';
-  function call<T>(path: string, method = 'GET', body?: unknown, timeout = 15_000, binary = false) {
+  function call<T>(path: string, method = 'GET', body?: unknown, timeout = 15_000, binary: boolean | 'buffer' = false) {
     return new Promise<T>((resolve, reject) => {
       const remaining = Math.ceil(expiresAt - performance.now());
       if (remaining <= 0) {
@@ -148,7 +148,7 @@ function privateClient(socketPath: string, expiresAt: number, shutdown?: AbortSi
           if (bytes === 0 && binary) image = chunk.length >= 2 && chunk[0] === 0xff && chunk[1] === 0xd8;
           bytes += chunk.length;
           if (bytes > 3 * MiB) req.destroy(new CheckError('response_size'));
-          else if (!binary) chunks.push(chunk);
+          else if (!binary || binary === 'buffer') chunks.push(chunk);
         });
         res.on('end', () => {
           try {
@@ -162,7 +162,7 @@ function privateClient(socketPath: string, expiresAt: number, shutdown?: AbortSi
             const session = res.headers['set-cookie']?.[0];
             if (session) cookie = session.split(';')[0];
             if (binary && path !== '/healthz' && !image) throw new CheckError('preview_format');
-            resolve((binary ? bytes : bytes ? JSON.parse(Buffer.concat(chunks, bytes).toString()) : null) as T);
+            resolve((binary === 'buffer' ? Buffer.concat(chunks, bytes) : binary ? bytes : bytes ? JSON.parse(Buffer.concat(chunks, bytes).toString()) : null) as T);
           } catch (error) {
             reject(error instanceof CheckError ? error : new CheckError('response_parse'));
           }

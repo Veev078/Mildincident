@@ -27,6 +27,7 @@ export const sourceAdapterHosts = [
   'commons.wikimedia.org', 'upload.wikimedia.org',
   'www.rijksmuseum.nl', 'data.rijksmuseum.nl', 'iiif.micr.io',
   'archive.org', 'api.finna.fi', 'www.finna.fi', 'finna.fi',
+  'publicdomainreview.org', 'pdr-assets.b-cdn.net', 'www.archdaily.com', 'www.archdaily.com.br', 'images.adsttc.com',
   'ge.globo.com', 's2-ge.glbimg.com', 's2-g1.glbimg.com',
 ];
 const declinedPhoto = (evidence: PhotoEvidence): AssetWrite => ({
@@ -242,6 +243,7 @@ export class LiveEditorial implements EditorialProvider {
 
   async discover(request: DiscoveryRequest, onReport?: (report: DiscoveryReport) => void,
     onCover?: (idea: PitchedIdea, asset: AssetWrite) => void) {
+    if (!this.research) throw new AppError(503, 'openai_config', 'AI research is unavailable. Configure OPENAI_API_KEY to use live discovery, vision and caption refinement.');
     const start = performance.now();
     const { preset, previous } = request;
     const history = request.history || previous.map(subject => ({ subject }));

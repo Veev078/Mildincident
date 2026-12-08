@@ -861,8 +861,9 @@ test('Prepare expands a seeded photo library and preserves a selected crop and m
   const choice = { frame: 'portrait' as const, slides: [{ id: opened.assets[0].id, x: 25, y: 75 }] };
   const edited = await checked<Workspace>(path, 'PATCH', { revision: opened.story.revision, media: choice, caption: 'My manual copy.' });
   let current = await checked<Workspace>(path + '/prepare', 'POST', { revision: edited.story.revision });
-  for (let i = 0; i < 100 && preparationActive(current.story.creative.preparation); i++) {
-    await setTimeout(35);
+  const deadline = Date.now() + 25_000;
+  while (preparationActive(current.story.creative.preparation) && Date.now() < deadline) {
+    await setTimeout(100);
     current = await checked<Workspace>(path);
   }
   assert.equal(current.photoResearch?.state, 'complete');

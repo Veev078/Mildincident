@@ -85,7 +85,7 @@ test('Rijksmuseum obtains the object’s full image and uses only the item copyr
     return records.get(url.pathname.slice(1));
   });
   const [asset] = await sources.originals(museum, 'Hand-painted toy wagon');
-  assert.equal(asset.imageUrl, 'https://iiif.micr.io/AbcDE/full/!1600,1600/0/default.jpg');
+  assert.equal(asset.imageUrl, 'https://iiif.micr.io/AbcDE/full/!1800,1800/0/default.jpg');
   assert.equal(asset.creator, 'The maker');
   assert.equal(imageRights({ ...asset, relevance: 'exact', vision: true }, true).status, 'ready');
   hasGrant = false;
@@ -448,4 +448,55 @@ test('compact local catalogue search recovers a named original when the API gate
   assert.equal(results.length, 1);
   assert.equal(results[0].imageUrl, file);
   assert.equal(imageRights({ ...results[0], relevance: 'exact' }, true).status, 'ready');
+});
+
+test('credited collection inventory numbers resolve to individually licensed museum leaves', async t => {
+  const source = 'https://publicdomainreview.org/collection/a-travelling-wardrobe/';
+  const number = 'RP-P-OB-12.345';
+  const museum = 'https://www.rijksmuseum.nl/en/collection/' + number;
+  const http = new PublicHttp([], 'fixture@example.org');
+  const id = (number: number) => 'https://id.rijksmuseum.nl/' + number;
+  t.mock.method(http, 'get', async (url: string) => ({
+    url,
+    contentType: 'text/html',
+    bytes: Buffer.from(url === source
+      ? '<main><h1>A travelling wardrobe</h1><img alt="Rijksmuseum logo" src="/sources/rijksmuseum.jpg">' +
+        '<img alt="Print of a coat" src="https://pdr-assets.b-cdn.net/collections/a-travelling-wardrobe/' + number + '.jpg">' +
+        '<img alt="Publisher logo" src="/static/pdr-logo.png"></main>'
+      : '<main><h1>Coat with broad pleats</h1><h2>Copyright</h2><a href="https://creativecommons.org/publicdomain/mark/1.0/">Public domain</a>' +
+        '<h2>Credits</h2><a href="' + id(100) + '">Item here</a></main>'),
+  }));
+  t.mock.method(http, 'json', async (url: URL) => {
+    if (url.pathname === '/100') return { id: id(100), shows: [{ id: id(200), type: 'VisualItem' }] };
+    if (url.pathname === '/200') return { id: id(200), digitally_shown_by: [{ id: id(300), type: 'DigitalObject' }] };
+    return { id: id(300), access_point: [{ id: 'https://iiif.micr.io/AbcDE/full/max/0/default.jpg' }] };
+  });
+  const records = await new OriginalSources(http).originals(source, 'A travelling wardrobe');
+  const original = records.find(record => record.source === museum);
+  assert.equal(original?.catalogueItem, number);
+  assert.equal(original?.documentedCollection, source);
+  assert.match(original?.description || '', /A travelling wardrobe/);
+  assert.equal(imageRights({ ...original!, relevance: 'exact' }, true).status, 'ready');
+  assert.ok(!records.some(record => /pdr-logo|sources\/rijksmuseum/.test(record.imageUrl || '')));
+});
+
+test('the exact architecture project pairs gallery derivatives and credits without granting reuse', async t => {
+  const page = 'https://www.archdaily.com/pt/123456/apartamento-do-parque';
+  const base = 'https://images.adsttc.com/media/images/1234/aaaa/bbbb/cccc/dddd/eeee/';
+  const medium = base + 'medium_jpg/galeria.jpg?42';
+  const thumb = base + 'thumb_jpg/galeria.jpg?42';
+  const photographer = 'https://www.archdaily.com/pt/photographer/example?ad_name=project-specs';
+  const http = new PublicHttp([], 'fixture@example.org');
+  t.mock.method(http, 'get', async () => ({ url: page, contentType: 'text/html', bytes: Buffer.from(
+    '<main><h1>Apartamento do Parque / Example Arquitetura</h1><script type="application/ld+json">' +
+    JSON.stringify({ '@type': 'Article', url: page, headline: 'Apartamento do Parque / Example Arquitetura', image: [medium] }) + '</script>' +
+    '<a href="' + photographer + '">Bia Lima</a><img data-nr-picture-id="123" alt="Apartamento do Parque / Interior" data-src="' + thumb + '" src="placeholder"></main>',
+  ) }));
+  const [record, ...rest] = await new OriginalSources(http).originals(page, 'Apartamento do Parque');
+  assert.equal(rest.length, 0);
+  assert.equal(record.imageUrl, base + 'large_jpg/galeria.jpg?42');
+  assert.deepEqual(record.alternateFiles, [medium, thumb]);
+  assert.equal(record.creator, 'Bia Lima');
+  assert.equal(record.creatorContact, photographer);
+  assert.equal(imageRights({ ...record, relevance: 'exact', vision: true }, true).status, 'research');
 });

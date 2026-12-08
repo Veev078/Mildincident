@@ -544,10 +544,38 @@ const metMuseum: SourceAdapter = {
   },
 };
 
-const rijksItem = (url: URL) => url.hostname === 'www.rijksmuseum.nl' &&
-  /^\/(?:en|nl)\/(?:collection|collectie)\/object\/[^/]+--[a-f0-9]{32}\/?$/i.test(url.pathname);
+const rijksHost = (url: URL) => ['www.rijksmuseum.nl', 'rijksmuseum.nl'].includes(url.hostname);
+const rijksNumber = /^(?:BK|RP|SK|NG|AK|MB|KOG|HA)-[A-Z0-9][A-Z0-9.-]{2,55}$/i;
+const rijksItem = (url: URL) => rijksHost(url) && (
+  /^\/(?:en|nl)\/(?:collection|collectie)\/object\/[^/]+--[a-f0-9]{32}\/?$/i.test(url.pathname) ||
+  /^\/(?:en|nl)\/(?:collection|collectie)\//i.test(url.pathname) && rijksNumber.test(url.pathname.split('/').filter(Boolean).at(-1) || '')
+);
+const rijksLocator = (url: URL) => {
+  if (rijksHost(url) && /%(?:E2%80%93|E2%80%94)[a-f0-9]{32}\/?$/i.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/%(?:E2%80%93|E2%80%94)(?=[a-f0-9]{32}\/?$)/i, '--');
+  }
+  return url;
+};
 
-async function rijksOriginal($: ReturnType<typeof load>, source: string, http: PublicHttp): Promise<PhotoEvidence | null> {
+function catalogueNumberLinks($: ReturnType<typeof load>, page: string) {
+  const url = new URL(page);
+  if (url.hostname !== 'publicdomainreview.org' || !url.pathname.startsWith('/collection/')) return [];
+  const credited = $('a[href*="rijksmuseum.nl"],img[alt*="Rijksmuseum" i]').length;
+  if (!credited) return [];
+  const directory = url.pathname.replace(/^\/collection\//, '/collections/');
+  const numbers = new Set($('img').slice(0, 150).toArray().flatMap(element => {
+    const image = $(element);
+    const value = clean(image.attr('data-src') || image.attr('src'), page);
+    if (!value) return [];
+    const file = new URL(value);
+    if (!file.pathname.startsWith(directory)) return [];
+    const name = file.pathname.split('/').at(-1)?.replace(rasterFile, '') || '';
+    return rijksNumber.test(name) ? [name] : [];
+  }));
+  return [...numbers].slice(0, 8).map(number => ({ number, url: 'https://www.rijksmuseum.nl/en/collection/' + encodeURIComponent(number) }));
+}
+
+async function rijksOriginal($: ReturnType<typeof load>, source: string, http: PublicHttp): Promise<PhotoCandidate | null> {
   const scope = $('main').first();
   const title = limited(scope.find('h1').first().text() || $('h1').first().text(), 230);
   const ids = [...new Set(scope.find('a[href^="https://id.rijksmuseum.nl/"]').toArray()
@@ -557,7 +585,7 @@ async function rijksOriginal($: ReturnType<typeof load>, source: string, http: P
   let atRights = false;
   const licenses = [...new Set(scope.find('h2, a[href]').toArray().flatMap(node => {
     const element = $(node);
-    if (element.is('h2')) atRights = /^(acquisition and rights|verwerving en rechten|verwerving en auteursrecht)$/.test(normalized(element.text()));
+    if (element.is('h2')) atRights = /^(acquisition and rights|copyright|rights|verwerving en rechten|verwerving en auteursrecht|auteursrecht)$/.test(normalized(element.text()));
     if (!atRights || !element.is('a')) return [];
     const license = clean(element.attr('href'), source);
     return /^https:\/\/creativecommons\.org\//.test(license) ? [license] : [];
@@ -588,9 +616,10 @@ async function rijksOriginal($: ReturnType<typeof load>, source: string, http: P
   const date = limited(object(production.timespan)._label, 100);
   const license = licenses.length === 1 ? licenses[0] : '';
   const flags = licenses.length > 1 ? ['The item lists conflicting licenses.'] : [];
-  return evidence(source, { imageUrl: 'https://iiif.micr.io/' + imageIds[0] + '/full/!1600,1600/0/default.jpg',
+  const photo = evidence(source, { imageUrl: 'https://iiif.micr.io/' + imageIds[0] + '/full/!1800,1800/0/default.jpg',
     title, creator, date, description: factualExcerpt($.html(), title).slice(0, 1500) },
   itemRights(source, license, license ? 'The item’s Copyright section documents reuse and the Linked Art record identifies its sole digital image.' : '', flags));
+  return { ...photo, alternateFiles: points.filter(url => url.startsWith('https://iiif.micr.io/' + imageIds[0] + '/full/')).slice(0, 1) };
 }
 
 function imageObjects(node: unknown, remaining = 5): Json[] {
@@ -672,6 +701,64 @@ export function parseManifest(json: unknown, url: string, source = url): PhotoCa
   }).slice(0, 12);
 }
 
+function archdailyProject($: ReturnType<typeof load>, page: string): PhotoCandidate[] {
+  const url = new URL(page);
+  if (!/^(?:www\.)?archdaily\.(?:com|com\.br|cl|mx)$/i.test(url.hostname) ||
+      !/^\/(?:[a-z]{2}\/)?\d{5,}\/[^/]+\/?$/i.test(url.pathname)) return [];
+  const h1 = limited($('h1').first().text(), 200);
+  if (!h1) return [];
+  const hostFile = (value: unknown) => {
+    const cleaned = clean(value, page);
+    if (!cleaned) return '';
+    const asset = new URL(cleaned);
+    return asset.hostname === 'images.adsttc.com' && /^\/media\/images\/(?:[a-f0-9]{4}\/){6}(?:[a-z0-9_]+)\/[^/]+\.(?:jpe?g|webp|png)$/i.test(asset.pathname) ? cleaned : '';
+  };
+  const key = (value: string) => new URL(value).pathname.replace(/\/[^/]+\/([^/]+)$/, '/$1');
+  const media = new Map<string, { urls: Set<string>; label: string }>();
+  const add = (value: unknown, label = '') => {
+    const file = hostFile(value);
+    if (!file) return;
+    const id = key(file);
+    const prior = media.get(id) || { urls: new Set<string>(), label: '' };
+    prior.urls.add(file);
+    if (label && !prior.label) prior.label = label;
+    media.set(id, prior);
+  };
+  const title = normalized(h1.split(' / ')[0]);
+  let scoped = false;
+  for (const node of $('script[type="application/ld+json"]').slice(0, 12).toArray()) {
+    try {
+      const item = object(JSON.parse($(node).text()));
+      const canonical = clean(item.url || item.mainEntityOfPage, page);
+      if (!canonical || new URL(canonical).pathname !== url.pathname || !normalized(limited(item.headline)).includes(title)) continue;
+      scoped = true;
+      for (const value of array(item.image).slice(0, 50)) add(typeof value === 'string' ? value : object(value).contentUrl || object(value).url);
+    } catch {}
+  }
+  for (const node of $('img[data-nr-picture-id]').slice(0, 70).toArray()) {
+    const image = $(node);
+    const label = limited(image.attr('alt'), 230);
+    if (!normalized(label).includes(title)) continue;
+    for (const value of [image.attr('data-src'), image.attr('src')]) add(value, label);
+  }
+  if (!scoped || !media.size) return [];
+  const credited = $('a[href*="/photographer/"][href*="project-specs"],.project-specs a[href*="/photographer/"]').toArray();
+  const makers = [...new Map(credited.map(node => [normalized($(node).text()), node])).values()].filter(node => limited($(node).text(), 125));
+  const creator = makers.length === 1 ? limited($(makers[0]).text(), 125) : '';
+  const contact = creator ? clean($(makers[0]).attr('href'), page) : '';
+  return [...media.values()].sort((a, b) => Number(Boolean(b.label)) - Number(Boolean(a.label))).slice(0, 24).map(({ urls, label }) => {
+    const all = [...urls];
+    const best = all.find(file => /\/(?:large_jpg|original)\//.test(file)) || all.find(file => /\/medium_jpg\//.test(file)) || all[0];
+    // ArchDaily's public CDN variants share the same immutable frame path.
+    const larger = best.replace(/\/(?:thumb_jpg|medium_jpg|newsletter|slideshow)\//, '/large_jpg/');
+    const file = larger || best;
+    return { ...evidence(page, { imageUrl: file, creator, title: label || h1,
+      description: h1 + (label ? ' · ' + label : ' · Frame declared in the exact project gallery.'), date: '' },
+      itemRights(page, '', creator ? 'Photographer credited in the project listing. Publication rights require permission.' : 'The project gallery does not supply a reuse grant.', [], 'lead')),
+      creatorContact: contact || undefined, alternateFiles: [...new Set([best, ...all])].filter(value => value !== file).slice(0, 2) };
+  });
+}
+
 export function parseOriginalPage(html: string, url: string, $ = load(html)): PhotoCandidate[] {
   const meta = (key: string) => $('meta[property="' + key + '"]').attr('content') || $('meta[name="' + key + '"]').attr('content');
   const og = clean(meta('og:image:secure_url') || meta('og:image'), url);
@@ -718,7 +805,8 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     return images.slice(0, 2).map(value => clean(typeof value === 'string' ? value : object(value).url || object(value).contentUrl, url));
   }).filter(Boolean);
   const scopedArticle = $('article').first();
-  const figures = (scopedArticle.length ? scopedArticle.find('img') : $('body img')).slice(0, 110).toArray().flatMap(node => {
+  const scopedImages = scopedArticle.length ? scopedArticle.find('img') : $('main').length ? $('main img') : $('body img');
+  const figures = scopedImages.slice(0, 110).toArray().flatMap(node => {
     const image = $(node);
     if (image.closest('nav,footer,aside,[hidden],[aria-hidden=true],.site-header,.advertisement').length) return [];
     const [src, ...alternates] = imageSources(image);
@@ -730,6 +818,7 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     const width = parseInt(image.attr('width') || '', 10);
     const height = parseInt(image.attr('height') || '', 10);
     if (width > 0 && height > 0 && Math.min(width, height) <= 48 && !digitalArtifact(figureText + ' ' + alt)) return [];
+    if (src && /(?:\/static\/[^/?]*(?:logo|postcards-star)|\/sources\/[^/?]+\.jpg)/i.test(new URL(src).pathname)) return [];
     if (!src || (!figureText && !alt) || (!figureText && /^(logo|icon|banner|avatar|placeholder|thumbnail|foto|imagem|image|photo)\s*\d*$/i.test(alt))) return [];
     const creditNode = scoped ? figure.find('[itemprop=creator],[itemprop=creditText],.photo-credit,.credit').first() : $();
     return [{
@@ -1143,7 +1232,7 @@ export class OriginalSources {
   }
 
   private async readOriginals(url: string, subject: string, followGallery = true): Promise<PhotoCandidate[]> {
-    const parsed = publicUrl(url);
+    const parsed = rijksLocator(publicUrl(url));
     if (flickrHost(parsed) && parsed.pathname.includes('/sizes/') && flickrPath.test(parsed.pathname)) {
       parsed.pathname = parsed.pathname.split('/sizes/')[0] + '/';
     }
@@ -1165,6 +1254,8 @@ export class OriginalSources {
     }
     let source: string, photos: PhotoCandidate[], manifestLinks: string[], gallery = '';
     const creditedItems: string[] = [];
+    let collection: Array<{ number: string; url: string }> = [];
+    let collectionTitle = '';
     {
       const result = await this.http.get(parsed.href, 2_500_000, 'text/html,application/xhtml+xml,application/ld+json,application/json');
       source = result.url;
@@ -1179,6 +1270,12 @@ export class OriginalSources {
       if (rijksItem(new URL(source))) {
         const original = await rijksOriginal($, source, this.http).catch(() => null);
         if (original) return [original];
+      }
+      const architecture = archdailyProject($, source);
+      if (architecture.length) return architecture;
+      if (followGallery) {
+        collection = catalogueNumberLinks($, source);
+        collectionTitle = limited($('h1').first().text(), 300);
       }
       const item = parseBrasilianaItem(html, source, $);
       photos = [...(item ? [item] : []), ...parseOriginalPage(html, source, $)];
@@ -1227,7 +1324,18 @@ export class OriginalSources {
     if (!photos.length && failed && manifests.every(response => response.status === 'rejected')) throw failed.reason;
     const linked = (await Promise.all([...new Set([...creditedItems, gallery].filter(Boolean))].slice(0, 2)
       .map(page => this.readOriginals(page, subject, false).catch(() => [])))).flat();
-    const combined = [...manifests.flatMap(response => response.status === 'fulfilled' ? response.value : []), ...linked, ...photos];
+    const collectionItems: PhotoCandidate[] = [];
+    for (let index = 0; index < collection.length; index += 3) {
+      const part = await Promise.all(collection.slice(index, index + 3).map(async item => {
+        const records = await this.readOriginals(item.url, subject, false).catch(() => []);
+        return records.filter(record => rijksHost(new URL(record.source)) && record.rights.kind === 'item-record').map(record => ({
+          ...record, catalogueItem: item.number, documentedCollection: source,
+          description: [record.description, 'Inventory ' + item.number + ' belongs to ' + collectionTitle + '.'].filter(Boolean).join(' · ').slice(-1500),
+        }));
+      }));
+      collectionItems.push(...part.flat());
+    }
+    const combined = [...manifests.flatMap(response => response.status === 'fulfilled' ? response.value : []), ...collectionItems, ...linked, ...photos];
     const byImage = new Map<string, PhotoCandidate>();
     for (const photo of combined) {
       if (!photo.imageUrl) continue;
