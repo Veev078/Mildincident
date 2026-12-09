@@ -214,6 +214,9 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
   }
   const work = documentedWork(idea, photo);
   if (work) return work;
+  if (movingImage.test(normalized(idea.subject)) && !contains(visualKey(wording), visualKey(idea.subject))) {
+    return { relevance: 'uncertain', matchNote: 'The original record has not linked this frame to the specific film, video or production.' };
+  }
   const specificName = names.some(name => !genericFrameName.test(name) && contains(wording, name));
   const matchingMaker = workAndMaker || idea.context.some(name => contains(normalized(photo.creator), normalized(name)));
   const corroboratedLabel = names.some(name => contains(wording, name)) && when && where && matchingMaker;
@@ -441,18 +444,20 @@ const flickrHost = (url: URL) => ['www.flickr.com', 'flickr.com'].includes(url.h
 const flickrPath = /^\/photos\/[^/]+\/(\d+)(?:\/sizes\/(?:[a-z0-9]+\/)?)?\/?$/;
 const flickrWidths: Record<string, number> = { z: 640, c: 800, b: 1024, h: 1600, k: 2048, '3k': 3072, '4k': 4096, f: 4096, '5k': 5120, '6k': 6144 };
 
+function flickrFile(value: unknown, source: string) {
+  const url = clean(value, source);
+  if (!url || !/^(?:live|farm\d+|c\d+)\.staticflickr\.com$/.test(new URL(url).hostname)) return null;
+  const parts = new URL(url).pathname.split('/').at(-1)?.match(/^(\d+)_[a-z0-9]+(?:_([a-z0-9]+))?\.(?:jpe?g|png|webp|gif)$/i);
+  return parts ? { url, id: parts[1], size: parts[2] } : null;
+}
+
 function flickrVariants($: ReturnType<typeof load>, source: string, id: string) {
   const found = new Map<string, number>();
   const register = (value: unknown, width = 0) => {
-    const image = clean(value, source);
-    if (!image) return;
-    const url = new URL(image);
-    if (!/^(?:live|farm\d+)\.staticflickr\.com$/.test(url.hostname)) return;
-    const name = url.pathname.split('/').at(-1) || '';
-    const parts = name.match(/^(\d+)_[a-z0-9]+(?:_([a-z0-9]+))?\.(?:jpe?g|png|webp|gif)$/i);
-    if (parts?.[1] !== id) return;
-    const guessed = parts[2] === 'o' ? 0 : flickrWidths[parts[2]] || 500;
-    found.set(image, Math.max(found.get(image) || 0, width || guessed));
+    const image = flickrFile(value, source);
+    if (!image || image.id !== id) return;
+    const guessed = image.size === 'o' ? 0 : flickrWidths[image.size] || 500;
+    found.set(image.url, Math.max(found.get(image.url) || 0, width || guessed));
   };
   const meta = (key: string) => $('meta[property="' + key + '"],meta[name="' + key + '"]').first().attr('content');
   register(meta('og:image:secure_url') || meta('og:image'), Number(meta('og:image:width')) || 0);
@@ -484,7 +489,17 @@ export function flickrOriginal(html: string, source: string, $ = load(stripLayou
   if (!image) return null;
   const title = limited(meta('og:title'), 230);
   if (!title) return null;
-  const creator = limited(meta('author') || $('.owner-name').first().text() || $('[itemprop=creator]').first().text(), 180);
+  const owner = url.pathname.split('/')[2];
+  const ownerLinks = $('a[href]').not('nav a,header a,footer a,aside a').slice(0, 150).toArray().flatMap(node => {
+    const link = $(node);
+    const href = clean(link.attr('href'), source);
+    if (!href || !flickrHost(new URL(href)) || !['/photos/' + owner, '/people/' + owner].includes(new URL(href).pathname.replace(/\/$/, ''))) return [];
+    const name = limited(link.text(), 180);
+    return name && !/^(?:view (?:profile|photostream)|photostream|profile|about|albums?|follow)$/i.test(name) ? [{ href, name }] : [];
+  });
+  const ownerNames = [...new Set(ownerLinks.map(link => link.name))];
+  const creator = limited(meta('author') || $('.owner-name,.photo-owner-name').first().text() || $('[itemprop=creator]').first().text() ||
+    (ownerNames.length === 1 ? ownerNames[0] : ''), 180);
   const description = limited($('.description').first().text() || meta('og:description'), 1200);
   const licenses = [...new Set($('[rel~=license],.photo-license-url,.cc-license').not('nav a,header a,footer a,aside a').slice(0, 20).toArray()
     .map(node => clean($(node).attr('href'), source)).filter(link => /^https:\/\/creativecommons\.org\//i.test(link)))];
@@ -493,7 +508,29 @@ export function flickrOriginal(html: string, source: string, $ = load(stripLayou
   const photo = evidence(source, { imageUrl: image, title, creator, description,
     date: limited($('time[datetime]').first().attr('datetime') || meta('datePublished'), 100) },
   license || flags.length ? itemRights(source, license, 'License shown on the originating Flickr photograph page.', flags, 'image-object') : undefined);
-  return { ...photo, alternateFiles: variants.slice(1, 3).map(([file]) => file) };
+  return { ...photo, creatorContact: ownerLinks.find(link => link.name === creator)?.href, alternateFiles: variants.slice(1, 3).map(([file]) => file) };
+}
+
+async function flickrCredit(photo: PhotoCandidate, http: PublicHttp) {
+  const id = new URL(photo.source).pathname.match(flickrPath)?.[1];
+  if (!id || photo.creator || !/^https?:\/\/creativecommons\.org\/licenses\/by\//i.test(photo.rights.license) || photo.rights.flags.length) return photo;
+  const url = new URL('https://www.flickr.com/services/oembed/');
+  url.search = new URLSearchParams({ url: photo.source, format: 'json' }).toString();
+  const reply = object(await http.json(url).catch(() => null));
+  const creator = limited(reply.author_name, 180);
+  const author = clean(reply.author_url, photo.source);
+  const file = flickrFile(reply.url, photo.source) || flickrFile(reply.thumbnail_url, photo.source);
+  if (reply.type !== 'photo' || !file || file.id !== id || !creator || !author || !flickrHost(new URL(author))) return photo;
+  return { ...photo, creator, creatorContact: author };
+}
+
+export function preserveArtworkRights(idea: Idea, photo: PhotoEvidence): PhotoEvidence {
+  if (!flickrHost(new URL(photo.source)) || !/^https?:\/\/creativecommons\.org\/licenses\/by\//i.test(photo.rights.license)) return photo;
+  const separatelyDepicted = photo.visualType === 'artwork' || photo.visualType === 'film-still' ||
+    idea.kind === 'artwork' && !movingImage.test(normalized(idea.subject));
+  if (!separatelyDepicted) return photo;
+  const flags = [...new Set([...photo.rights.flags, 'The photo’s licence does not establish reuse of the separately depicted artwork. Check the artwork’s terms.'])];
+  return { ...photo, rights: { ...photo.rights, flags } };
 }
 
 async function flickrLargerVariant($: ReturnType<typeof load>, photo: PhotoCandidate, http: PublicHttp) {
@@ -947,8 +984,9 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
           pageContextOnly: true }];
       }
       const author = record.creator || record.author || record.copyrightHolder;
+      const inlineCredit = labels.flatMap(label => label.match(/(?:^|\s[-–—·]\s)(?:photo(?:graph)?|foto|fotografia|cr[eé]dito)\s*:\s*(.{3,160})$/i)?.[1] || [])[0];
       const credited = limited(string(record.creditText) || string(object(author).name) || string(object(array(author)[0]).name)
-        || string(author) || figure?.credit, 160);
+        || string(author) || figure?.credit || inlineCredit, 160);
       const courtesy = [credited, ...labels, figure?.figureText || ''].flatMap(value => value.match(courtesyLine)?.[1] || [])[0];
       const credit = limited(credited.replace(courtesyLine, '$1') || courtesy, 160);
       const license = licenseUri(record.license) || figure?.license || '';
@@ -1124,17 +1162,20 @@ export function originalReference(url: string, title: string, reason: string, un
 function projectLinks($: ReturnType<typeof load>, source: string, identity: string, aliases: readonly string[]) {
   const names = [...new Set([...aliases, identity].map(visualKey))].filter(name => name.length >= 7 && !genericFrameName.test(name));
   if (!names.length) return [];
-  const origin = new URL(source).origin;
+  const parent = new URL(source);
+  const parentPath = parent.pathname.replace(/\/$/, '');
   return [...new Set($('a[href]').not('nav a,footer a,aside a').slice(0, 250).toArray().flatMap(node => {
     const link = $(node);
     const href = clean(link.attr('href'), source);
     if (!href || originalPageKey(href) === originalPageKey(source)) return [];
     const target = new URL(href);
-    if (target.origin !== origin || target.pathname === '/' || rasterFile.test(target.pathname)) return [];
+    if (target.origin !== parent.origin || target.pathname === '/' || rasterFile.test(target.pathname)) return [];
     let path = target.pathname;
     try { path = decodeURIComponent(path); } catch { return []; }
-    const label = visualKey(limited(link.text(), 220) + ' ' + path);
-    return names.some(name => contains(label, name)) ? [target.href] : [];
+    const label = visualKey(limited(link.text() || link.attr('aria-label'), 220) + ' ' + path);
+    const dedicatedGallery = parentPath && target.pathname.startsWith(parentPath + '/') &&
+      /\b(?:slideshow|gallery|galeria|view all looks|collection photos|fotogaleria)\b/.test(label);
+    return dedicatedGallery || names.some(name => contains(label, name)) ? [target.href] : [];
   }))].slice(0, 2);
 }
 
@@ -1402,7 +1443,7 @@ export class OriginalSources {
       const html = stripLayout(result.bytes.toString('utf8'));
       const $ = load(html);
       const flickr = flickrOriginal(html, source, $);
-      if (flickr) return [await flickrLargerVariant($, flickr, this.http)];
+      if (flickr) return [await flickrLargerVariant($, await flickrCredit(flickr, this.http), this.http)];
       if (rijksItem(new URL(source))) {
         const original = await rijksOriginal($, source, this.http).catch(() => null);
         if (original) return [original];
@@ -1415,8 +1456,7 @@ export class OriginalSources {
       }
       const item = parseBrasilianaItem(html, source, $);
       photos = [...(item ? [item] : []), ...parseOriginalPage(html, source, $)];
-      if (followGallery && !photos.some(photo => !photo.pageContextOnly && aliases.some(alias =>
-        contains(visualKey(photo.title + ' ' + photo.description), visualKey(alias))))) namedProjects = projectLinks($, source, subject, aliases);
+      if (followGallery && photos.filter(photo => !photo.pageContextOnly).length < 6) namedProjects = projectLinks($, source, subject, aliases);
       if (followGallery && !photos.some(photo => !photo.pageContextOnly)) {
         gallery = $('article a[href], main a[href]').not('nav a, header a, footer a, aside a').slice(0, 100).toArray().flatMap(node => {
           const link = $(node);
@@ -1461,7 +1501,17 @@ export class OriginalSources {
     const failed = manifests.find(response => response.status === 'rejected');
     if (!photos.length && failed && manifests.every(response => response.status === 'rejected')) throw failed.reason;
     const linked = (await Promise.all([...new Set([...creditedItems, ...namedProjects, gallery].filter(Boolean))].slice(0, 3)
-      .map(page => this.readOriginals(page, subject, false).catch(() => [])))).flat();
+      .map(async page => {
+        const records = await this.readOriginals(page, subject, false).catch(() => []);
+        return records.map(record => {
+          const header = visualKey(record.sourceTitle || '');
+          const galleryIdentity = [subject, ...aliases].map(visualKey).some(name => name.length > 6 && contains(header, name));
+          const look = normalized(record.title).match(/^(?:look|saida|look de passarela)\s*(\d{1,3})(?: |$)/)?.[1];
+          if (!namedProjects.includes(page) || !look || !galleryIdentity || record.pageContextOnly || !record.sourceTitle) return record;
+          return { ...record, visualType: 'fashion' as const, documentedCollection: record.source, catalogueItem: 'look-' + look,
+            description: [record.description, 'Look ' + look + ' in ' + record.sourceTitle].filter(Boolean).join(' · ').slice(0, 1500) };
+        });
+      }))).flat();
     const collectionItems: PhotoCandidate[] = [];
     for (let index = 0; index < collection.length; index += 3) {
       const part = await Promise.all(collection.slice(index, index + 3).map(async item => {

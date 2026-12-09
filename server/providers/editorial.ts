@@ -13,7 +13,7 @@ import { editorialResolution, imageWork, inspectImage, nativeArtifact, thumbnail
 import { originalHost, PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
 import type { ImageSearchProvider, ImageSearchQuery } from './image-search.ts';
 import { OpenAIEditorial } from './openai.ts';
-import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, originalPageKey, originalReference, OriginalSources, photoQueries,
+import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, originalPageKey, originalReference, OriginalSources, photoQueries, preserveArtworkRights,
   sceneContext, stripCandidateHints, subjectsFor, visualIdentity, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
 import { frameSubject, viableFrame, visualTerritories } from './visual-commission.ts';
 import type { EditorialProvider, PhotoRunOptions } from './types.ts';
@@ -51,7 +51,8 @@ export type DiscoveryReport = {
   pathways?: ReturnType<typeof sourcePathways>;
   diversity?: ReturnType<typeof batchDiversity>;
   picturedScoutLeads?: number;
-  visualIntake?: { queries: number; records: number; downloads: number; vision: number; usable: number; pitched: number; passed: number; reused: number; error?: string };
+  visualIntake?: { queries: number; records: number; downloads: number; vision: number; usable: number; pitched: number; passed: number; reused: number;
+    documentedOptions?: number; priorFrames?: number; alternateTerritory?: boolean; error?: string };
 };
 
 function scoutingPlans(request: DiscoveryRequest, broad: boolean): ScoutPlan[] {
@@ -126,7 +127,8 @@ export class LiveEditorial implements EditorialProvider {
 
     const imageMaker = normalized(idea.commission.sketch.imageMaker || '');
     const matching = new Map<string, { photo: PhotoCandidate; subject: Idea }>();
-    for (const record of records) {
+    for (const found of records) {
+      const record = { ...found, ...preserveArtworkRights(idea, found) };
       if (!record.imageUrl) continue;
       const { subject, relevance, matchNote, visualRelation } = identify(idea, record);
       const context = relevance === 'uncertain' ? sceneContext(subject, record) : undefined;
@@ -171,6 +173,7 @@ export class LiveEditorial implements EditorialProvider {
           photo.evidence.visualDetail = vision.visibleDetail || undefined;
           photo.evidence.visualEdit = vision.editingNote || undefined;
           if (!photo.evidence.visualType && vision.visualType) photo.evidence.visualType = vision.visualType;
+          photo.evidence = preserveArtworkRights(subject, photo.evidence);
           photo.evidence.matchNote += ' ' + vision.detail;
           const resolution = editorialResolution(photo.width, photo.height);
           const native = nativeArtifact(photo.evidence, photo.width, photo.height);
@@ -198,21 +201,35 @@ export class LiveEditorial implements EditorialProvider {
   }
 
   private async commissionFrames(request: DiscoveryRequest, report: NonNullable<DiscoveryReport['visualIntake']>) {
-    const queries = visualTerritories(request);
-    report.queries = queries.length + Number(Boolean(queries[0]));
+    const territories = visualTerritories(request);
+    const queries = territories.slice(0, 2);
+    const dedicated = queries[0] && !request.direction.trim() ? this.sources.dedicated : undefined;
+    report.queries = queries.length + Number(Boolean(queries[0])) + Number(Boolean(dedicated));
     const results = await Promise.all([
       ...queries.map(query => this.sources.catalogueFrames(query).catch(() => [])),
       ...(queries[0] ? [this.sources.searchIndex(queries[0], queries[0]).then(links => Promise.all(links.slice(0, 2)
         .map(link => this.sources.originals(link, queries[0], true).catch(() => [])))).then(rows => rows.flat()).catch(() => [])] : []),
-      ...(this.sources.dedicated && queries[0] && !request.direction.trim() ? [this.sources.searchImages(this.sources.dedicated,
+      ...(dedicated ? [this.sources.searchImages(dedicated,
         { query: queries[0], language: request.preset.researchLanguages[0] }, queries[0]).then(links => Promise.all(links.slice(0, 2)
         .map(link => this.sources.originals(link, queries[0], true).catch(() => [])))).then(items => items.flat()).catch(() => [])] : []),
     ]);
-    report.records = results.reduce((count, rows) => count + rows.length, 0);
     const prior = new Set((request.history || []).flatMap(item => [item.subject, ...(item.aliases || [])]).map(normalized));
     const usedCovers = new Set((request.history || []).flatMap(item => item.coverSource ? [originalPageKey(item.coverSource)] : []));
-    const candidates = results.map(rows => rows.filter(row => viableFrame(row) && !usedCovers.has(originalPageKey(row.source)) && row.description &&
-      !prior.has(normalized(row.title)) && !/^(?:img|dsc|pxl|image) ?[0-9 ]+$/i.test(normalized(row.title))));
+    const used = (row: PhotoCandidate) => usedCovers.has(originalPageKey(row.source)) || prior.has(normalized(row.title));
+    const usable = (rows: PhotoCandidate[]) => rows.filter(row => viableFrame(preserveArtworkRights(frameSubject(row), row)) && !used(row) &&
+      (row.description || row.creator && normalized(row.title).split(' ').length >= 4) &&
+      !/^(?:img|dsc|pxl|image) ?[0-9 ]+$/i.test(normalized(row.title)));
+    const candidates = results.map(usable);
+    if (new Set(candidates.flatMap(group => group.map(row => originalPageKey(row.source)))).size < 2 && territories[2]) {
+      const alternate = await this.sources.catalogueFrames(territories[2]).catch(() => []);
+      results.push(alternate);
+      candidates.push(usable(alternate));
+      report.queries++;
+      report.alternateTerritory = true;
+    }
+    report.records = results.reduce((count, rows) => count + rows.length, 0);
+    report.documentedOptions = new Set(candidates.flatMap(group => group.map(row => originalPageKey(row.source)))).size;
+    report.priorFrames = results.flat().filter(used).length;
     const ready = new Map<string, AssetWrite>();
     let bytes = 0;
     const attempted = new Set<string>();
@@ -233,8 +250,10 @@ export class LiveEditorial implements EditorialProvider {
         const inspected = await this.model.inspect(frameSubject(candidate), file.evidence, jpeg);
         report.vision++;
         if (inspected.verdict !== 'consistent' || inspected.quality < coverQualityMinimum) return null;
+        const evidence = preserveArtworkRights(frameSubject(candidate), { ...file.evidence, visualType: file.evidence.visualType || inspected.visualType || undefined });
+        if (!viableFrame(evidence)) return null;
         const preview = await thumbnail(jpeg);
-        return { ...file, preview, evidence: { ...file.evidence, relevance: 'exact' as const,
+        return { ...file, preview, evidence: { ...evidence, relevance: 'exact' as const,
           matchNote: 'Vision confirms the original catalogue frame. ' + inspected.detail,
           fileState: 'verified' as const, vision: true, visualScore: inspected.quality, viewpoint: inspected.viewpoint,
           visualFocus: inspected.focus || undefined, visualDetail: inspected.visibleDetail || undefined,
@@ -628,7 +647,7 @@ export class LiveEditorial implements EditorialProvider {
       const context = relevance === 'uncertain' ? sceneContext(subject, original) : undefined;
       const match = hints.find(hint => originalPageKey(hint.file) === originalPageKey(original.imageUrl!));
       if (match) stages.visualIndexMatches = (stages.visualIndexMatches || 0) + 1;
-      const photo = { ...original, sourceSize: original.sourceSize || match?.dimensions,
+      const photo = { ...original, ...preserveArtworkRights(subject, original), sourceSize: original.sourceSize || match?.dimensions,
         relevance: context ? 'contextual' as const : relevance, verifiedContext: context, visualRelation,
         matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
         itemSubject: subjects.length > 1 && relevance === 'exact' ? subject.subject : undefined };
@@ -732,6 +751,7 @@ export class LiveEditorial implements EditorialProvider {
             image.evidence.visualDetail = result.visibleDetail || undefined;
             image.evidence.visualEdit = result.editingNote || undefined;
             if (!image.evidence.visualType && result.visualType) image.evidence.visualType = result.visualType;
+            image.evidence = preserveArtworkRights(subject, image.evidence);
             if (result.verdict === 'conflict') image.evidence.relevance = 'rejected';
             if (result.verdict === 'uncertain') image.evidence.relevance = 'uncertain';
             if (result.verdict !== 'consistent') {

@@ -7,7 +7,7 @@ import { editorialResolution, imageWork, inspectImage } from './images.ts';
 import { LiveEditorial } from './providers/editorial.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
 import { configuredImageSearch, type ImageSearchProvider } from './providers/image-search.ts';
-import { identify, originalPageKey, rankImageResults, visualIdentity, type PhotoCandidate } from './providers/sources.ts';
+import { identify, originalPageKey, preserveArtworkRights, rankImageResults, visualIdentity, type PhotoCandidate } from './providers/sources.ts';
 import { imageRights } from './rights.ts';
 import { UsageLedger } from './usage-ledger.ts';
 
@@ -39,7 +39,7 @@ type Log = (entry: Record<string, unknown>) => void;
 type Gallery = { candidates: PhotoCandidate[]; accessFailures: number; withoutOriginal: number };
 
 export async function checkVisualBenchmark(config: Configuration, store: Store, ledger: UsageLedger, log: Log, shutdown?: AbortSignal,
-  useConfiguredProvider = false) {
+  useConfiguredProvider = false, categories?: string[]) {
   const { sources } = new LiveEditorial(config, useConfiguredProvider ? configuredImageSearch(config.imageSearch, store) : undefined);
   const monitor = monitorMemory();
   let items = 0;
@@ -47,6 +47,7 @@ export async function checkVisualBenchmark(config: Configuration, store: Store, 
     await ledger.run({ operation: 'verification' }, async () => {
       for (const sample of visualBenchmark) {
         if (shutdown?.aborted) break;
+        if (categories && !categories.includes(sample.category)) continue;
         monitor.begin();
         const idea: Idea = { title: sample.subject, subject: sample.subject, kind: sample.kind, date: sample.date || '',
           place: sample.place || '', aliases: sample.aliases || [], angle: sample.subject, context: [], sources: [],
@@ -70,7 +71,7 @@ export async function checkVisualBenchmark(config: Configuration, store: Store, 
             const found = [...new Map(candidates.filter(item => item.imageUrl).map(item => [pageKey(item.imageUrl!), item])).values()];
             const relevant = found.flatMap(item => {
               const relation = identify(idea, item);
-              return relation.relevance === 'exact' ? [{ ...item, ...relation }] : [];
+              return relation.relevance === 'exact' ? [{ ...item, ...preserveArtworkRights(relation.subject, item), ...relation }] : [];
             });
             const selected = relevant.sort((a, b) => Number(Boolean(b.sourceSize)) - Number(Boolean(a.sourceSize))).slice(0, 3);
             const checked = [];

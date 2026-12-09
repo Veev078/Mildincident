@@ -22,7 +22,7 @@ export function visualTerritories(request: DiscoveryRequest) {
   if (!applicable.length) return preset.topics.slice(0, 2).map(item => [item, preset.geography.split(',')[0]].filter(Boolean).join(' ').slice(0, 125));
   const recent = normalized(history?.[0]?.subject || request.previous[0] || '');
   const offset = [...recent].reduce((sum, letter) => sum + letter.codePointAt(0)!, 0) % applicable.length;
-  return [...applicable.slice(offset), ...applicable.slice(0, offset)].slice(0, 2)
+  return [...applicable.slice(offset), ...applicable.slice(0, offset)].slice(0, 3)
     .map(([, international, br]) => local ? br : [international, preset.geography.split(',')[0]].filter(Boolean).join(' '));
 }
 

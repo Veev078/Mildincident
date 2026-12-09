@@ -12,7 +12,8 @@ export function renderRelease(env: NodeJS.ProcessEnv) {
 
 export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderRelease>>, message: string, path = artifact) {
   const trailers = message.split(/\r?\n/);
-  const visual = trailers.includes('Editorial-V33-Workflow: ' + release.service) ? 'v33-workflow'
+  const visual = trailers.includes('Editorial-V33-Source-Audit: ' + release.service) ? 'v33-source-audit'
+    : trailers.includes('Editorial-V33-Workflow: ' + release.service) ? 'v33-workflow'
     : trailers.includes('Editorial-V33-Research: ' + release.service) ? 'v33-research'
     : trailers.includes('Editorial-V32-Workflow: ' + release.service) ? 'v32-workflow'
     : trailers.includes('Editorial-V32-Sources: ' + release.service) ? 'v32-sources'
@@ -31,12 +32,12 @@ export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderR
   return true;
 }
 
-export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' | 'organic-global' | 'v32-sources' | 'v32-workflow' | 'v33-research' | 'v33-workflow' }) | null {
+export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' | 'organic-global' | 'v32-sources' | 'v32-workflow' | 'v33-research' | 'v33-workflow' | 'v33-source-audit' }) | null {
   const release = renderRelease(env);
   if (!release || env.MI_RENDER_STAGING !== '1') return null;
   try {
     const contents = readFileSync(path, 'utf8');
-    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic', 'organic-global', 'v32-sources', 'v32-workflow', 'v33-research', 'v33-workflow'] as const) {
+    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic', 'organic-global', 'v32-sources', 'v32-workflow', 'v33-research', 'v33-workflow', 'v33-source-audit'] as const) {
       const visualRelease = { ...release, visual };
       if (contents === JSON.stringify(visualRelease)) return visualRelease;
     }

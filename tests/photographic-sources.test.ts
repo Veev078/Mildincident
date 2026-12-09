@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { presets } from '../server/config.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { PublicHttp } from '../server/providers/http.ts';
-import { channelItems, flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
+import { channelItems, flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries, preserveArtworkRights } from '../server/providers/sources.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../server/rights.ts';
 
 const [idea] = fixtureIdeas(presets[0], '', []);
@@ -82,6 +82,7 @@ test('credited production frames, a poster and the creator portrait retain separ
   assert.equal(frames[4].relevance, 'uncertain');
   assert.equal(imageRights({ ...frames[1], vision: true }, true).status, 'research');
   assert.equal(canPreview({ ...frames[1], vision: true }), false);
+  assert.equal(identify(subject, { ...frames[4], visualType: undefined, title: 'Come to Brasil fans at a music venue' }).relevance, 'uncertain');
 });
 
 test('Rijksmuseum obtains the object’s full image and uses only the item copyright field', async t => {
@@ -304,6 +305,33 @@ test('public Flickr variants keep the photo identity and never generate larger-s
   assert.equal(footerOnly.rights.kind, 'lead');
 });
 
+test('Flickr credit can come from the exact original oEmbed record without inheriting rights for a depicted installation', async t => {
+  const item = 'https://www.flickr.com/photos/maker/12345/';
+  const author = 'https://www.flickr.com/photos/maker/';
+  const jpeg = 'https://live.staticflickr.com/1/12345_asdf_b.jpg';
+  const http = new PublicHttp([], 'fixture@example.org');
+  let file = 'https://live.staticflickr.com/1/22222_wrong_b.jpg';
+  t.mock.method(http, 'get', async () => ({ url: item, contentType: 'text/html', bytes: Buffer.from(
+    '<meta property="og:title" content="The Light Study installation"><meta property="og:image" content="' + jpeg + '">' +
+    '<main><a rel="license" href="' + deed + '">CC BY</a></main>',
+  ) }));
+  t.mock.method(http, 'json', async (url: URL) => {
+    assert.equal(url.pathname, '/services/oembed/');
+    assert.equal(url.searchParams.get('url'), item);
+    return { type: 'photo', url: file, author_name: 'Credited account', author_url: author };
+  });
+  const sources = new OriginalSources(http);
+  const [wrong] = await sources.originals(item, 'Light Study');
+  assert.equal(wrong.creator, '');
+  file = jpeg;
+  const [record] = await sources.originals(item, 'Light Study');
+  assert.equal(record.creator, 'Credited account');
+  assert.equal(record.creatorContact, author);
+  assert.equal(imageRights({ ...record, relevance: 'exact' }, true).status, 'ready');
+  const protectedWork = preserveArtworkRights({ ...idea, kind: 'artwork', subject: 'Light Study' }, { ...record, relevance: 'exact' });
+  assert.equal(imageRights(protectedWork, true).status, 'attention');
+});
+
 test('a numbered source frame finds documented siblings without inheriting its licence', async t => {
   const base = 'https://commons.wikimedia.org/wiki/File:';
   const first = 'Alder_Timer_At_The_Fair_1.jpg';
@@ -470,6 +498,21 @@ test('a publisher credit leads to the exact photo record with independent reuse 
   assert.equal(archived?.imageUrl, full);
   assert.equal(imageRights({ ...archived!, relevance: 'exact' }, true).status, 'ready');
   assert.equal(results.find(asset => asset.source === publication)?.rights.kind, 'lead');
+});
+
+test('a linked collection gallery distinguishes numbered runway views from a generic editorial cover', async t => {
+  const page = 'https://runway.example.org/fashion-shows/spring-2025/dara-lane';
+  const gallery = page + '/slideshow/collection';
+  const http = new PublicHttp([], 'fixture@example.org');
+  t.mock.method(http, 'get', async (url: string) => ({ url, contentType: 'text/html', bytes: Buffer.from(url === page
+    ? '<article><h1>Dara Lane Spring 2025</h1><img src="cover.jpg" alt="Magazine cover">' +
+      `<a href="${gallery}">View all looks</a></article>`
+    : '<article><h1>Dara Lane Spring 2025</h1><figure><img alt="Look 1" src="1.jpg"></figure>' +
+      '<figure><img alt="Look 2" src="2.jpg"></figure></article>') }));
+  const records = await new OriginalSources(http).originals(page, 'Dara Lane Spring 2025', false, ['Dara Lane']);
+  const looks = records.filter(record => record.documentedCollection === gallery);
+  assert.deepEqual(looks.map(record => record.catalogueItem), ['look-1', 'look-2']);
+  assert.ok(looks.every(record => record.description.includes('Dara Lane Spring 2025') && record.rights.kind === 'lead'));
 });
 
 test('compact local catalogue search recovers a named original when the API gateway is unavailable', async t => {
