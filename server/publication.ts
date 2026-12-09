@@ -46,7 +46,10 @@ export class Publication {
         throw new AppError(422, 'photo_resolution', asset.title.slice(0, 100) + ' is too small for the approved carousel.');
       }
     }
-    const text = prepareCaption(story.caption, assets.flatMap((asset, i) => asset ? [slideCredit(asset.eligibility.credit, Boolean(story.media.slides[i].composition), asset.fileState === 'native')] : []), story.preset.language);
+    const text = prepareCaption(story.caption, assets.flatMap((asset, i) => {
+      const slide = story.media.slides[i];
+      return asset ? [slideCredit(asset.eligibility.credit, Boolean(slide.composition), asset.fileState === 'native', slide.fit === 'contain')] : [];
+    }), story.preset.language);
     if ([...text].length > 2200) throw new AppError(422, 'caption_length', 'The caption and credits exceed 2,200 characters. Shorten the caption.');
     return { text, assets };
   }

@@ -48,7 +48,8 @@ async function still(input: Buffer, allowGif: boolean) {
   if (!formats.includes(meta.format || '') || (meta.pages || 1) > 1) {
     throw new AppError(415, 'image_format', 'Choose a still JPEG, PNG or WebP image.');
   }
-  return image;
+  const originalSize = meta.width && meta.height ? { width: meta.width, height: meta.height } : undefined;
+  return { image, originalSize };
 }
 
 function imageError(error: unknown): never {
@@ -63,7 +64,7 @@ export function inspectImage(input: Buffer, evidence: PhotoEvidence, allowGif = 
   if (!input.length || input.length > PHOTO_BYTES_MAX) throw new AppError(413, 'upload_size', 'Use a JPEG, PNG or WebP up to 10 MB.');
   return nativeImageWork.run('decode', async () => {
     try {
-      const decoder = await still(input, allowGif);
+      const { image: decoder, originalSize } = await still(input, allowGif);
       const { data, info } = await decoder.autoOrient().flatten({ background: '#ffffff' })
         .resize({ width: 2600, height: 2600, fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: 91 }).toBuffer({ resolveWithObject: true });
@@ -75,7 +76,7 @@ export function inspectImage(input: Buffer, evidence: PhotoEvidence, allowGif = 
       for (let y = 0; y < 8; y++) {
         for (let x = 0; x < 8; x++) value = (value << 1n) | BigInt(reduced[y * 9 + x] > reduced[y * 9 + x + 1]);
       }
-      return { evidence, width: info.width, height: info.height, checksum: hash(data), perceptualHash: value.toString(16), bytes: data };
+      return { evidence: { ...evidence, originalSize }, width: info.width, height: info.height, checksum: hash(data), perceptualHash: value.toString(16), bytes: data };
     } catch (error) { imageError(error); }
   });
 }
@@ -84,7 +85,7 @@ export function visionImage(input: Buffer) {
   return nativeImageWork.run('vision', async () => {
     if (!input.length || input.length > PHOTO_BYTES_MAX) throw new AppError(413, 'upload_size', 'Choose an image up to 10 MB.');
     try {
-      const image = await still(input, false);
+      const { image } = await still(input, false);
       return await image.autoOrient().flatten({ background: '#ffffff' })
         .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: 76 }).toBuffer();
@@ -162,13 +163,14 @@ export function nativeArtifact(photo: Pick<PhotoEvidence, 'medium' | 'relevance'
 }
 
 export function renderSlide(bytes: Buffer | null, frame: Frame,
-  focus: { x: number; y: number; composition?: Composition }, native = false) {
+  focus: { x: number; y: number; fit?: 'contain'; composition?: Composition }, native = false) {
   return nativeImageWork.run('preview', async () => {
     const desired = frames[frame];
     const { width, height } = desired;
     const composition = focus.composition;
+    const contain = native || focus.fit === 'contain';
     if (!bytes && composition?.style !== 'text') throw new AppError(404, 'image_missing', 'The selected image is unavailable.');
-    if (bytes && !composition && !native) return (await croppedImage(bytes, desired, focus)).jpeg({ quality: 91 }).toBuffer();
+    if (bytes && !composition && !contain) return (await croppedImage(bytes, desired, focus)).jpeg({ quality: 91 }).toBuffer();
 
     const foreground = composition?.contrast === 'ink' ? paper : ink;
     const background = composition?.contrast === 'ink' ? ink : paper;
@@ -182,7 +184,7 @@ export function renderSlide(bytes: Buffer | null, frame: Frame,
     const photoHeight = split ? height - panelHeight : height;
     const photoTop = split && panelTop === 0 ? panelHeight : 0;
     const layers: OverlayOptions[] = [];
-    if (bytes && style !== 'text' && native) {
+    if (bytes && style !== 'text' && contain) {
       const tile = await sharp(bytes, imageOptions)
         .resize({ width: Math.floor(width * .82), height: Math.floor(photoHeight * .8), fit: 'inside', withoutEnlargement: true })
         .png().toBuffer({ resolveWithObject: true });

@@ -10,6 +10,7 @@ import type { UsageLedger } from './usage-ledger.ts';
 
 export const rightsOrder = { ready: 0, attention: 1, research: 2 };
 const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
+const visualResearchVersion = 3;
 
 export class StudioProduction {
   readonly store: Store;
@@ -95,13 +96,17 @@ export class StudioProduction {
   photos(story: Story, direction: string, example?: PhotoEvidence) {
     this.store.assertWritable(story);
     const job = this.once(story.id + '/photos', () => this.track(story, 'photos', async () => {
-      let progress: PhotoResearchProgress = { state: 'running', completed: 0, message: 'Finding original sources.' };
+      let progress: PhotoResearchProgress = { state: 'running', completed: 0, message: 'Finding original sources.', engine: visualResearchVersion };
       const record = (data: Partial<PhotoResearchProgress>) => {
         progress = { ...progress, ...data };
         this.store.savePhotoResearch(story.id, progress);
       };
       record({});
-      const known = this.store.assetList(story.id).flatMap(asset => asset.eligibility.status === 'ready' && asset.imageUrl ? [asset.imageUrl] : []);
+      const known = this.store.assetList(story.id).flatMap(asset => {
+        const recentlyChecked = !direction && asset.vision && (asset.relevance === 'exact' || Boolean(asset.verifiedContext)) &&
+          ['verified', 'native'].includes(asset.fileState || '') && Date.now() - Date.parse(asset.rights.checkedAt) < 86_400_000;
+        return asset.imageUrl && (asset.eligibility.status === 'ready' || recentlyChecked) ? [asset.imageUrl] : [];
+      });
       let duplicates = 0;
       let limited = false;
       const onAsset = (asset: AssetWrite) => {
@@ -206,8 +211,10 @@ export class StudioProduction {
       const picked = current.media.slides.some(slide => !textSlide(slide));
       const initial = suggestedSequence(before, current.media.frame, current.idea);
       const openResearch = this.photoJobs.get(story.id);
+      const savedResearch = this.store.photoResearch(story.id);
+      const legacyShortfall = savedResearch?.engine !== visualResearchVersion && before.filter(asset => asset.eligibility.status === 'ready').length < 2;
       let interrupted = false;
-      if (openResearch || this.store.photoResearch(story.id)?.state !== 'complete') {
+      if (openResearch || savedResearch?.state !== 'complete' || legacyShortfall) {
         const seeded = before.find(asset => asset.eligibility.status === 'ready' &&
           (asset.source === current.idea.visuals.coverSource || current.media.slides.some(slide => slide.id === asset.id)));
         try { await (openResearch || this.photos(current, '', seeded)); }

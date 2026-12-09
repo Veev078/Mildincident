@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { identifier, presetInput, text, type Brand, type Preset } from '../shared/domain.ts';
 import presetsJson from '../config/presets.json' with { type: 'json' };
 import previousPresetsJson from '../config/presets-v1.json' with { type: 'json' };
+import type { ImageSearchConfig } from './providers/image-search.ts';
 
 export const bufferTarget = z.object({
   organizationId: text(100), channelId: text(100), handle: text(100),
@@ -15,6 +16,7 @@ export type Configuration = {
   openaiKey: string | undefined; reasoningModel: string; visionModel: string;
   bufferToken: string | undefined; allowBuffer: boolean;
   sourceHosts: string[]; contact: string;
+  imageSearch?: ImageSearchConfig;
 };
 
 const readPresets = (entries: Array<{ id: string }>) =>
@@ -41,6 +43,8 @@ const brandsSchema = z.array(z.object({
 
 export function configuration(env: NodeJS.ProcessEnv = process.env): Configuration {
   const fixture = env.MI_FIXTURE_MODE === '1';
+  const provider = z.enum(['brave', 'serpapi']).optional().parse(env.MI_IMAGE_SEARCH_PROVIDER || undefined);
+  const imageSearchKey = provider === 'brave' ? env.BRAVE_SEARCH_API_KEY : provider === 'serpapi' ? env.SERPAPI_API_KEY : undefined;
   const brands = brandsSchema.parse(env.MI_BRANDS_JSON ? JSON.parse(env.MI_BRANDS_JSON) : [
     { id: globalPublication, name: 'MILDINCIDENT' },
   ]);
@@ -73,5 +77,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Configurati
     allowBuffer: fixture || env.MI_ENABLE_BUFFER_DRAFTS === '1',
     sourceHosts: (env.MI_SOURCE_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean),
     contact: env.MI_SOURCE_CONTACT || 'https://github.com/Veev078/Mildincident',
+    imageSearch: !fixture && provider && imageSearchKey?.trim() ? { provider, key: imageSearchKey.trim(),
+      daily: z.coerce.number().int().min(1).max(20).parse(env.MI_IMAGE_SEARCH_DAILY_LIMIT || 8),
+      monthly: z.coerce.number().int().min(1).max(200).parse(env.MI_IMAGE_SEARCH_MONTHLY_LIMIT || 160) } : undefined,
   };
 }

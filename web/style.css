@@ -236,6 +236,8 @@ button:disabled:not(.quiet) { opacity: .55; }
 .tab-list button { border: 1px solid transparent; background: transparent; color: var(--muted); border-radius: 4px; padding: 7px 8px; font-size: .75rem; font-weight: 650; }
 .tab-list button[aria-pressed="true"] { color: var(--text); border-color: var(--line); background: #eeebe1; }
 .tab-list span { font: 400 .68rem var(--mono); }
+.alternate-covers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 4px; }
+.alternate-covers .button { max-width: 100%; min-height: 29px; text-align: left; white-space: normal; }
 .library-toolbar .button { min-height: 34px; }
 .use-best { margin: 0 10px 5px; color: var(--red); }
 .photo-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; padding: 8px 12px 13px; }
@@ -252,20 +254,13 @@ button:disabled:not(.quiet) { opacity: .55; }
 .photo-info p { font-size: .71rem; color: var(--muted); margin-block: 4px; line-height: 1.42; }
 .photo-info .button { min-height: 31px; padding: 4px; font-size: .71rem; }
 .photo-actions { display: flex; flex-wrap: wrap; gap: 1px 5px; }
-.photo-info .original-source:hover, .photo-leads a:hover { text-decoration: underline; }
+.photo-info .original-source:hover { text-decoration: underline; }
 .photo-source { border-top: 1px solid var(--line); }
 .photo-source summary { font-size: .7rem; }
 .research-note { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .79rem; line-height: 1.5; padding: 12px 15px 17px; }
 .research-details { margin: 5px 13px; font-size: .75rem; line-height: 1.55; color: var(--muted); }
 .research-details p { margin-top: 5px; }
 .research-details ul { padding-left: 21px; overflow-wrap: anywhere; }
-.photo-leads { padding: 7px 0 10px; border-top: 1px solid var(--line); }
-.photo-leads summary span { margin-left: 5px; }
-.photo-leads ul { list-style: none; padding: 0; margin-bottom: 0; }
-.photo-leads li { padding: 7px 0; border-top: 1px solid var(--line); }
-.photo-leads a, .photo-leads strong { color: var(--text); font-weight: 650; }
-.photo-leads small { display: block; font-size: .7rem; }
-.photo-leads p { margin: 2px 0 0; }
 .photo-permission { margin-top: 5px; }
 .photo-permission form { width: min(100%, 410px); padding: 4px 0 8px; }
 .photo-permission .button { min-height: 30px; }

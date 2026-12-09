@@ -83,7 +83,7 @@ export const compositionSchema = z.object({
   size: z.enum(['small', 'medium', 'large']),
   contrast: z.enum(['paper', 'ink']),
 }).strict();
-export const slideSchema = z.object({ id: identifier, ...focusSchema.shape, composition: compositionSchema.optional() });
+export const slideSchema = z.object({ id: identifier, ...focusSchema.shape, fit: z.literal('contain').optional(), composition: compositionSchema.optional() });
 export const mediaSchema = z.object({
   frame: frameSchema,
   slides: z.array(slideSchema).max(10).refine(slides => new Set(slides.map(s => s.id)).size === slides.length, 'Remove repeated photographs.'),
@@ -143,6 +143,15 @@ export type StoryStatus = 'candidate' | 'approved' | 'declined';
 export type Relevance = 'exact' | 'contextual' | 'uncertain' | 'rejected';
 export type RightsStatus = 'ready' | 'research' | 'attention';
 
+export const visualMedia = {
+  photograph: 'Photograph', archival: 'Historical photograph', 'film-still': 'Film still', 'press-image': 'Production or press image',
+  artwork: 'Artwork or installation', fashion: 'Fashion editorial', campaign: 'Campaign or advertisement', print: 'Poster or printed page',
+  illustration: 'Illustration or drawing', digital: 'Digital artifact', social: 'Social media artifact', product: 'Product image',
+  design: 'Design sketch or render', evidence: 'Map or evidence graphic',
+} as const;
+export type VisualMedia = keyof typeof visualMedia;
+export type VisualRelation = { role: 'primary' | 'supporting' | 'reference'; subject: string; basis: string };
+
 export const contentLanguages = { en: 'English', 'pt-BR': 'Português (Brasil)', es: 'Español', fr: 'Français' } as const;
 export const languageSchema = z.enum(['en', 'pt-BR', 'es', 'fr']);
 export const presetInput = z.object({
@@ -201,6 +210,7 @@ export type PhotoEvidence = {
   sourceName: string;
   imageUrl: string | null;
   creator: string;
+  creditRole?: 'courtesy';
   creatorContact?: string;
   permissionPendingAt?: string;
   date: string;
@@ -213,13 +223,18 @@ export type PhotoEvidence = {
   documentedCollection?: string;
   pageContextOnly?: boolean;
   verifiedContext?: string;
+  sourceTitle?: string;
+  visualType?: VisualMedia;
+  visualRelation?: VisualRelation;
   medium?: 'digital-artifact' | 'concept-render';
-  fileState?: 'unavailable' | 'unverified' | 'small' | 'native' | 'verified';
+  fileState?: 'unavailable' | 'source-only' | 'unverified' | 'small' | 'native' | 'verified';
+  originalSize?: { width: number; height: number };
   previewAllowed?: boolean;
   vision: boolean;
   visualScore: number;
   visualFocus?: { x: number; y: number };
   visualDetail?: string;
+  visualEdit?: string;
   viewpoint: string;
   rights: RightsEvidence;
 };
@@ -274,7 +289,7 @@ export type Workspace = {
   apiUsage?: OperationCost[];
 };
 export type PhotoResearchProgress = {
-  state: 'running' | 'interrupted' | 'complete'; completed: number; total?: number; message: string; feedback?: ResearchFeedback;
+  state: 'running' | 'interrupted' | 'complete'; completed: number; total?: number; message: string; feedback?: ResearchFeedback; engine?: number;
 };
 export type Bootstrap = {
   fixture: boolean;
@@ -288,9 +303,11 @@ export type ResearchFeedback = {
   duplicates: number;
   unavailable: string[];
   shots?: string[];
+  indexes?: Array<{ provider: string; results: number; pages: number; ms: number; outcome: string }>;
   stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
     visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number;
     contextual?: number; reuseBlocked?: number; rejected?: number; visualIndexMatches?: number; variantFetches?: number;
     catalogueMatches?: number; elapsedMs?: number; candidateRecords?: number;
-    matchingRecords?: number; skippedSmall?: number; knownFiles?: number; origins?: number };
+    matchingRecords?: number; skippedSmall?: number; knownFiles?: number; origins?: number; supporting?: number;
+    references?: number; noOriginal?: number; lowVisualQuality?: number };
 };

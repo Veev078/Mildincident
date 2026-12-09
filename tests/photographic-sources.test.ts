@@ -59,6 +59,31 @@ test('original responsive image markup retrieves a bounded file and binds its ow
   assert.ok(others.every(record => record.rights.kind === 'lead'));
 });
 
+test('credited production frames, a poster and the creator portrait retain separate subjects without granting reuse', () => {
+  const page = 'https://publication.example.org/features/come-to-brasil';
+  const hero = '/wp-content/uploads/sites/3/2026/08/come-to-brazil-documentary-still.jpg';
+  const html = `<meta property="og:image" content="${hero}">
+    <div class="lead"><img src="${hero}?fit=840,630&amp;crop=2,3,4,5" alt="Come to Brasil film still"></div>
+    <article><h1>Come to Brasil is now a documentary</h1>
+    <figure class="wp-block-image"><img alt="Come to Brazil doc" src="/wp-content/uploads/sites/3/2026/08/Delivery.Still033.png?fit=675,380"><figcaption>Courtesy of Lina Abascal</figcaption></figure>
+    <figure><img alt="Official poster for Come to Brasil" src="poster.jpg"><figcaption>Artwork supplied by the filmmaker.</figcaption></figure>
+    <figure><img alt="Portrait of the director of Come to Brasil" src="director.jpg"><figcaption>Lina Abascal, director of the film.</figcaption></figure>
+    <figure><img alt="Still from a different film" src="wrong.jpg"><figcaption>Courtesy of Lina Abascal</figcaption></figure></article>`;
+  const subject = { ...idea, subject: 'Come to Brasil documentary on superfans', aliases: ['Come to Brasil'], date: '2026',
+    place: 'Rio de Janeiro', kind: 'event' as const };
+  const records = parseOriginalPage(html, page);
+  const frames = records.map(record => ({ ...record, ...identify(subject, record) }));
+  assert.deepEqual(frames.map(record => record.visualRelation?.role), ['primary', 'primary', 'supporting', 'supporting', undefined]);
+  assert.equal(frames[0].imageUrl, new URL(hero, page).href);
+  assert.match(frames[1].imageUrl!, /Still033\.png$/);
+  assert.match(frames[1].alternateFiles?.[0] || '', /\?fit=/);
+  assert.equal(frames[1].creator, 'Lina Abascal');
+  assert.equal(frames[1].creditRole, 'courtesy');
+  assert.equal(frames[4].relevance, 'uncertain');
+  assert.equal(imageRights({ ...frames[1], vision: true }, true).status, 'research');
+  assert.equal(canPreview({ ...frames[1], vision: true }), false);
+});
+
 test('Rijksmuseum obtains the object’s full image and uses only the item copyright field', async t => {
   const museum = 'https://www.rijksmuseum.nl/en/collection/object/An-object--00000000000000000000000000000000';
   const rights = 'https://creativecommons.org/publicdomain/mark/1.0/';
@@ -245,7 +270,7 @@ test('Openverse prioritizes subject-specific original-file hints without treatin
     ] };
   });
   const received: import('../server/providers/sources.ts').IndexHint[] = [];
-  assert.deepEqual(await instance.searchIndex('arcade cabinet brochure', 'Arcade cabinet', undefined, hints => received.push(...hints)), [portrait, source]);
+  assert.deepEqual(await instance.searchIndex('arcade cabinet brochure', 'Arcade cabinet', undefined, hints => received.push(...hints)), [portrait]);
   assert.deepEqual(received[0], { landing: portrait, file: jpeg, dimensions: { width: 1400, height: 1600 } });
   t.mock.method(instance.http, 'get', async () => ({ url: portrait, contentType: 'text/html', bytes: Buffer.from(
     script({ '@type': 'ImageObject', name: 'Arcade cabinet', contentUrl: jpeg, creator }),

@@ -24,6 +24,7 @@ import { BufferDrafts, type DraftProvider } from './providers/buffer.ts';
 import { LiveEditorial, type DiscoveryReport } from './providers/editorial.ts';
 import { FixtureDrafts, FixtureEditorial } from './providers/fixtures.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
+import { configuredImageSearch } from './providers/image-search.ts';
 import { Publication } from './publication.ts';
 import { rightsOrder, StudioProduction } from './production.ts';
 import { UsageLedger, usageHeader } from './usage-ledger.ts';
@@ -42,6 +43,7 @@ const photoInput = z.object({
 const cropQuery = z.object({
   frame: frameSchema.default('portrait'),
   x: z.coerce.number().pipe(focusSchema.shape.x).default(50), y: z.coerce.number().pipe(focusSchema.shape.y).default(50),
+  fit: z.literal('contain').optional(),
 }).strict();
 const rawUpload = express.raw({ type: 'multipart/form-data', limit: PHOTO_BYTES_MAX + 48 * 1024 });
 
@@ -68,7 +70,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   const app = express();
   const auth = authentication(config);
   const store = new Store(config.databasePath, config.fixture, config.brands);
-  const live = new LiveEditorial(config);
+  const live = new LiveEditorial(config, configuredImageSearch(config.imageSearch, store));
   const editorial = overrides.editorial || (config.fixture ? new FixtureEditorial() : live);
   const draftProvider = config.fixture ? overrides.drafts || new FixtureDrafts() : new BufferDrafts(config.bufferToken);
   const publications = new Map([...config.brands, ...store.managedPublications()].map(brand => [brand.id, brand]));
@@ -110,7 +112,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.delete('/api/session', (_req, res) => { auth.logout(res); });
   app.get('/api/verification/carousel/:file', (req, res) => {
     const file = String(req.params.file);
-    if (process.env.MI_RENDER_STAGING !== '1' || !/^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9])\.jpg$/.test(file)) return res.sendStatus(404);
+    if (process.env.MI_RENDER_STAGING !== '1' || !/^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9]|v33-(?:global|brasil)-[12]-[1-9])\.jpg$/.test(file)) return res.sendStatus(404);
     const path = resolve(dirname(config.databasePath), '.mildincident-v31-photo-proof', file);
     if (!existsSync(path)) return res.sendStatus(404);
     res.sendFile(path);

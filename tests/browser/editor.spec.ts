@@ -47,11 +47,12 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await page.getByRole('button', { name: 'Use suggested sequence' }).click();
   await page.getByRole('button', { name: 'Move slide 2 earlier' }).click();
   await page.getByRole('button', { name: 'Remove slide 2' }).click();
-  await page.getByRole('button', { name: /^Research \d/ }).click();
+  await page.getByRole('button', { name: /^Research references \d/ }).click();
   await expect(page.locator('.photo-grid .photo-card')).toHaveCount(1);
-  await page.getByText('Sources without previews', { exact: false }).click();
-  await expect(page.locator('.photo-leads')).toContainText('The image record identifies a different exhibition.');
-  await expect(page.locator('.photo-leads img')).toHaveCount(0);
+  await expect(page.locator('.photo-grid')).toContainText('The image record identifies a different exhibition.');
+  await expect(page.locator('.photo-grid img')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Permission needed \d/ }).click();
+  await expect(page.locator('.photo-grid .photo-card')).toHaveCount(1);
   await screenshot('photo-research-fixture');
   await page.getByRole('button', { name: 'Preview in carousel' }).click();
   await expect(page.getByRole('button', { name: 'Approve & send draft' })).toBeDisabled();
@@ -63,6 +64,8 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await expect.poll(() => firstSlide.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1080);
   await page.getByRole('button', { name: 'Crop', exact: true }).click();
   await page.getByLabel('Frame').selectOption('square');
+  await page.getByLabel('Image fit').selectOption('contain');
+  await expect(firstSlide).toHaveAttribute('src', /fit=contain/);
   await page.getByRole('button', { name: 'Crop', exact: true }).click();
 
   await page.getByRole('button', { name: 'Generate caption' }).click();

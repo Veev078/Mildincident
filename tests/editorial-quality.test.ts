@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import sharp from 'sharp';
 import { emptyCreative, type Idea, type Preset, type Story } from '../shared/domain.ts';
-import { suggestedSequence } from '../shared/production.ts';
+import { suggestedCovers, suggestedSequence, visualLibrarySection } from '../shared/production.ts';
 import { configuration, presets } from '../server/config.ts';
 import { LiveEditorial } from '../server/providers/editorial.ts';
 import { isBroadBrief, repeatedStory, reviewResult, selectIdeas, wideningFor } from '../server/editorial-selection.ts';
@@ -106,6 +106,24 @@ test('reusable exact photos represent distinct scoped items in the suggested seq
     return { ...photo, id: 'photo-' + i, width: 1200, height: 1100, hasImage: true, eligibility: imageRights(photo, true) };
   });
   assert.deepEqual(suggestedSequence(options, 'portrait', idea).slides.map(slide => slide.id), ['photo-0', 'photo-2']);
+});
+
+test('sequence leads with the exact work, keeps poster edges and offers a complementary cover', () => {
+  const asset = (id: string, score: number, kind: 'film-still' | 'print', viewpoint: string, supporting = false) => {
+    const proof = { ...fixturePhoto(base, 0), id, title: id, sourceName: 'origin archive', width: 1000, height: 1900,
+      visualScore: score, visualType: kind, viewpoint, vision: true, hasImage: true, visualDetail: id,
+      visualRelation: { role: supporting ? 'supporting' as const : 'primary' as const, subject: id, basis: 'Bound to the named work.' } };
+    return { ...proof, eligibility: imageRights(proof, true) };
+  };
+  const options = [asset('poster', 9, 'print', 'document', true), asset('opening frame', 8, 'film-still', 'establishing view'),
+    asset('close-up frame', 7, 'film-still', 'detail'), asset('blurry frame', 3, 'film-still', 'other')];
+  const sequence = suggestedSequence(options, 'portrait');
+  assert.equal(sequence.slides[0].id, 'opening frame');
+  assert.equal(sequence.slides.find(slide => slide.id === 'poster')?.fit, 'contain');
+  assert.deepEqual(suggestedCovers(options, 'portrait').map(slide => slide.id), ['opening frame', 'poster', 'close-up frame']);
+  assert.ok(sequence.slides.every(slide => slide.id !== 'blurry frame'));
+  const research = { ...options[1], hasImage: false, fileState: 'verified' as const, rights: { ...options[1].rights, kind: 'lead' as const } };
+  assert.equal(visualLibrarySection({ ...research, eligibility: imageRights(research, false) }), 'permission');
 });
 
 test('HTML, Brasiliana item and IIIF painting metadata keep reuse tied to the same image', () => {
@@ -245,9 +263,9 @@ test('original extraction, bad downloads, bounded sparse verification and rights
   const result = await live.photos(storyFor(idea), '', undefined);
   const { elapsedMs, ...stages } = result.feedback.stages!;
   assert.ok(typeof elapsedMs === 'number' && elapsedMs >= 0);
-  assert.deepEqual(stages, { pageFailures: 1, records: 3, downloaded: 2, imageFailures: 1,
-    undersized: 0, visionChecks: 2, visionFailures: 0, exact: 1, ready: 1, previews: 1,
-    knownFiles: 0, origins: 1, skippedSmall: 0, matchingRecords: 2, candidateRecords: 3 });
+  assert.deepEqual(stages, { pageFailures: 1, records: 3, downloaded: 1, imageFailures: 1,
+    undersized: 0, visionChecks: 1, visionFailures: 0, exact: 1, ready: 1, previews: 1,
+    knownFiles: 0, origins: 1, skippedSmall: 0, matchingRecords: 2, candidateRecords: 2 });
   assert.equal(result.assets.find(result => result.evidence.title === 'Untitled')?.bytes, null);
   assert.equal(result.assets.find(result => result.evidence.title === 'Festa do Papel')?.evidence.relevance, 'exact');
 });

@@ -11,9 +11,10 @@ import {
 import { discoverySources, sourcePathways } from '../discovery-sources.ts';
 import { editorialResolution, imageWork, inspectImage, nativeArtifact, thumbnail, visionImage } from '../images.ts';
 import { originalHost, PublicHttp, PHOTO_BYTES_MAX } from './http.ts';
+import type { ImageSearchProvider, ImageSearchQuery } from './image-search.ts';
 import { OpenAIEditorial } from './openai.ts';
-import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, originalPageKey, OriginalSources, photoQueries,
-  modelIdentity, sceneContext, stripCandidateHints, subjectsFor, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
+import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, originalPageKey, originalReference, OriginalSources, photoQueries,
+  sceneContext, stripCandidateHints, subjectsFor, visualIdentity, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
 import { frameSubject, viableFrame, visualTerritories } from './visual-commission.ts';
 import type { EditorialProvider, PhotoRunOptions } from './types.ts';
 import { MusicBrainz } from './music.ts';
@@ -28,6 +29,7 @@ export const sourceAdapterHosts = [
   'www.rijksmuseum.nl', 'data.rijksmuseum.nl', 'iiif.micr.io',
   'archive.org', 'api.finna.fi', 'www.finna.fi', 'finna.fi',
   'publicdomainreview.org', 'pdr-assets.b-cdn.net', 'www.archdaily.com', 'www.archdaily.com.br', 'images.adsttc.com',
+  'remezcla.com', 'discordiacine.com', 'framerusercontent.com', 'billboard.com.br',
   'ge.globo.com', 's2-ge.glbimg.com', 's2-g1.glbimg.com',
 ];
 const declinedPhoto = (evidence: PhotoEvidence): AssetWrite => ({
@@ -80,9 +82,9 @@ export class LiveEditorial implements EditorialProvider {
   readonly music: boolean;
   readonly catalogue: MusicBrainz;
 
-  constructor(config: Configuration) {
+  constructor(config: Configuration, imageSearch?: ImageSearchProvider) {
     this.model = new OpenAIEditorial(config.openaiKey, config.reasoningModel, config.visionModel);
-    this.sources = new OriginalSources(new PublicHttp([...sourceAdapterHosts, ...config.sourceHosts], config.contact));
+    this.sources = new OriginalSources(new PublicHttp([...sourceAdapterHosts, ...config.sourceHosts], config.contact), imageSearch);
     this.catalogue = new MusicBrainz(new PublicHttp(['musicbrainz.org', 'itunes.apple.com'], 'MILDINCIDENT-V2/0.2 (' + config.contact + ')'));
     this.research = this.vision = this.caption = this.music = Boolean(config.openaiKey);
   }
@@ -96,14 +98,14 @@ export class LiveEditorial implements EditorialProvider {
     const itemPages = idea.commission.items.flatMap(item => item.evidenceUrls);
     const pages = [...new Set([...idea.visuals.leads.map(lead => lead.url), ...itemPages, ...idea.commission.sketch.hingeSources])]
       .filter(url => originalHost(url, idea.subject)).slice(0, 2);
-    const checked = await Promise.allSettled(pages.map(page => this.sources.originals(page, idea.subject)));
+    const checked = await Promise.allSettled(pages.map(page => this.sources.originals(page, idea.subject, true, [visualIdentity(idea), ...idea.aliases])));
     const records = checked.flatMap(result => result.status === 'fulfilled' ? result.value : []);
     let unavailable = checked.some(result => result.status === 'rejected');
     if (report.coverAttempts < fileBudget && (report.visualIndexLookups || 0) < 3 && !records.some(record => identify(idea, record).relevance === 'exact' &&
       imageRights({ ...record, relevance: 'exact' }, true).status === 'ready')) {
       report.visualIndexLookups = (report.visualIndexLookups || 0) + 1;
       try {
-        const alternate = await this.sources.searchIndex(visualSearchPlan(idea, preset.researchLanguages.includes('pt-BR')).query, modelIdentity(idea) || idea.subject);
+        const alternate = await this.sources.searchIndex(visualSearchPlan(idea, preset.researchLanguages.includes('pt-BR')).query, visualIdentity(idea));
         const index = alternate.find(url => !pages.includes(url));
         if (index) records.push(...await this.sources.originals(index, idea.subject));
       } catch { unavailable = true; }
@@ -126,12 +128,12 @@ export class LiveEditorial implements EditorialProvider {
     const matching = new Map<string, { photo: PhotoCandidate; subject: Idea }>();
     for (const record of records) {
       if (!record.imageUrl) continue;
-      const { subject, relevance, matchNote } = identify(idea, record);
+      const { subject, relevance, matchNote, visualRelation } = identify(idea, record);
       const context = relevance === 'uncertain' ? sceneContext(subject, record) : undefined;
       if (relevance === 'rejected') continue;
       if (matching.get(record.imageUrl)?.photo.relevance === 'exact') continue;
       matching.set(record.imageUrl, { subject, photo: { ...record, relevance: context ? 'contextual' : relevance,
-        verifiedContext: context, matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote } });
+        verifiedContext: context, visualRelation, matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote } });
     }
     const candidateRank = ({ photo }: { photo: PhotoEvidence }) =>
       (photo.relevance === 'exact' ? 6 : photo.relevance === 'contextual' ? 3 : 0) +
@@ -167,6 +169,8 @@ export class LiveEditorial implements EditorialProvider {
           photo.evidence.viewpoint = vision.viewpoint;
           photo.evidence.visualFocus = vision.focus || undefined;
           photo.evidence.visualDetail = vision.visibleDetail || undefined;
+          photo.evidence.visualEdit = vision.editingNote || undefined;
+          if (!photo.evidence.visualType && vision.visualType) photo.evidence.visualType = vision.visualType;
           photo.evidence.matchNote += ' ' + vision.detail;
           const resolution = editorialResolution(photo.width, photo.height);
           const native = nativeArtifact(photo.evidence, photo.width, photo.height);
@@ -200,6 +204,9 @@ export class LiveEditorial implements EditorialProvider {
       ...queries.map(query => this.sources.catalogueFrames(query).catch(() => [])),
       ...(queries[0] ? [this.sources.searchIndex(queries[0], queries[0]).then(links => Promise.all(links.slice(0, 2)
         .map(link => this.sources.originals(link, queries[0], true).catch(() => [])))).then(rows => rows.flat()).catch(() => [])] : []),
+      ...(this.sources.dedicated && queries[0] && !request.direction.trim() ? [this.sources.searchImages(this.sources.dedicated,
+        { query: queries[0], language: request.preset.researchLanguages[0] }, queries[0]).then(links => Promise.all(links.slice(0, 2)
+        .map(link => this.sources.originals(link, queries[0], true).catch(() => [])))).then(items => items.flat()).catch(() => [])] : []),
     ]);
     report.records = results.reduce((count, rows) => count + rows.length, 0);
     const prior = new Set((request.history || []).flatMap(item => [item.subject, ...(item.aliases || [])]).map(normalized));
@@ -230,7 +237,8 @@ export class LiveEditorial implements EditorialProvider {
         return { ...file, preview, evidence: { ...file.evidence, relevance: 'exact' as const,
           matchNote: 'Vision confirms the original catalogue frame. ' + inspected.detail,
           fileState: 'verified' as const, vision: true, visualScore: inspected.quality, viewpoint: inspected.viewpoint,
-          visualFocus: inspected.focus || undefined, visualDetail: inspected.visibleDetail || undefined } };
+          visualFocus: inspected.focus || undefined, visualDetail: inspected.visibleDetail || undefined,
+          visualType: file.evidence.visualType || inspected.visualType || undefined, visualEdit: inspected.editingNote || undefined } };
       }).catch(() => null);
       if (!asset || [...ready.values()].some(prior => prior.checksum === asset.checksum) ||
           bytes + (asset.bytes?.length || 0) + (asset.preview?.length || 0) > 8 * 1024 * 1024) continue;
@@ -511,7 +519,7 @@ export class LiveEditorial implements EditorialProvider {
 
   async photos(story: Story, direction: string, example: PhotoEvidence | undefined, options: PhotoRunOptions | number = {}) {
     const started = performance.now();
-    const { imageLimit = 12, known, onAsset, onProgress, taste } = typeof options === 'number' ? { imageLimit: options } : options;
+    const { imageLimit = 14, known, onAsset, onProgress, taste } = typeof options === 'number' ? { imageLimit: options } : options;
     const subjects = subjectsFor(story.idea);
     const sourceLink = /^https?:\/\/\S+$/i.test(direction.trim()) ? direction.trim() : '';
     if (sourceLink && !originalHost(sourceLink, story.idea.subject)) {
@@ -523,6 +531,8 @@ export class LiveEditorial implements EditorialProvider {
     const queries = sourceLink ? [sourceLink] : [...new Set([...plans.map(plan => plan.query), ...subjects.flatMap(subject => photoQueries(subject, direction || story.direction, example, story.preset)
       .slice(0, subjects.length > 1 ? 2 : 7))])];
     const primary = subjects[0];
+    const byline = example?.creator || story.idea.commission?.sketch?.imageMaker || undefined;
+    const indexes: NonNullable<ResearchFeedback['indexes']> = [];
     const indexHints = new Map<string, IndexHint[]>();
     const noteHints = (hints: IndexHint[]) => {
       for (const hint of hints) {
@@ -531,6 +541,20 @@ export class LiveEditorial implements EditorialProvider {
         const previous = indexHints.get(key) || [];
         if (!previous.some(item => item.file === hint.file)) indexHints.set(key, [...previous, hint]);
       }
+    };
+    const lookup = async (provider: ImageSearchProvider, query: ImageSearchQuery, subject: string) => {
+      const start = performance.now();
+      let results = 0;
+      let pages = 0;
+      let outcome = 'ok';
+      try {
+        const links = await this.sources.searchImages(provider, query, subject, noteHints, count => { results = count; });
+        pages = links.length;
+        return links;
+      } catch (error) {
+        outcome = error instanceof AppError ? error.code : 'image_search_unavailable';
+        throw error;
+      } finally { indexes.push({ provider: provider.name, results, pages, outcome, ms: Math.round(performance.now() - start) }); }
     };
     const catalogueFirst = subjects.length === 1 && !direction && !example && ['object', 'artwork'].includes(primary.kind);
     const catalogued = catalogueFirst ? this.sources.reusableCatalogue(primary, local).catch(() => []) : Promise.resolve([]);
@@ -541,16 +565,19 @@ export class LiveEditorial implements EditorialProvider {
         ? Promise.resolve([] as string[]) : catalogued.then(records => records.length >= 2
           ? [] : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url))) },
       ...subjects.map(subject => ({ name: 'Original archive catalogue', run: this.sources.searchArchive(subject, story.preset) })),
+      ...(this.sources.dedicated ? [{ name: 'Dedicated image search', run: lookup(this.sources.dedicated,
+        { query: plans[0].dedicatedQuery, language: story.preset.researchLanguages[0], creator: byline },
+        visualIdentity(primary)) }] : []),
       ...subjects.slice(0, 3).map((subject, index) => ({ name: 'Openverse source index', run: this.sources.searchIndex(
-        plans[index].query, modelIdentity(subject) || subject.subject, undefined, noteHints,
+        plans[index].query, visualIdentity(subject), undefined, noteHints,
       ) })),
-      ...(primary.aliases[0] || example?.creator || story.idea.commission?.sketch?.imageMaker ? [{ name: 'Creator and alias index', run: this.sources.searchIndex(
-        primary.aliases[0] || primary.subject, primary.subject, example?.creator || story.idea.commission?.sketch?.imageMaker || undefined, noteHints,
+      ...(byline || (primary.aliases[0] && plans[0].query !== visualIdentity(primary)) ? [{ name: 'Creator and alias index', run: this.sources.searchIndex(
+        visualIdentity(primary), visualIdentity(primary), byline, noteHints,
       ) }] : []),
     ];
     const found = await Promise.allSettled(tasks.map(task => task.run));
     const unavailable = found.flatMap((result, i) => result.status === 'rejected' ? [tasks[i].name] : []);
-    const initial = story.idea.visuals.leads.map(lead => lead.url);
+    const initial = story.idea.visuals.leads.map(lead => lead.url).filter(url => originalHost(url, story.idea.subject));
     const firstHand = [...new Set([...(story.idea.commission?.sketch?.hingeSources || []), ...story.idea.sources.map(source => source.url)])]
       .filter(url => originalHost(url, story.idea.subject)).slice(0, 4);
     const checkedCover = [...new Set([example?.source, story.idea.visuals.coverSource].filter((url): url is string => Boolean(url)))];
@@ -564,10 +591,10 @@ export class LiveEditorial implements EditorialProvider {
       canonicalPages.add(key);
       pages.add(url);
     };
-    for (let i = 0; i < 6 && pages.size < 14; i++) {
+    for (let i = 0; i < 6 && pages.size < 16; i++) {
       for (const queue of queues) {
         if (queue[i]) addPage(queue[i]);
-        if (pages.size >= 14) break;
+        if (pages.size >= 16) break;
       }
     }
     if (!pages.size && unavailable.length === found.length) {
@@ -579,25 +606,30 @@ export class LiveEditorial implements EditorialProvider {
     const results: AssetWrite[] = [];
     const save = (asset: AssetWrite) => {
       const verifiedFile = ['small', 'native', 'verified'].includes(asset.evidence.fileState || '');
-      if (verifiedFile && asset.evidence.relevance === 'exact') stages.exact++;
+      if (verifiedFile && asset.evidence.visualRelation?.role === 'supporting') stages.supporting = (stages.supporting || 0) + 1;
+      else if (verifiedFile && asset.evidence.visualRelation?.role === 'reference') stages.references = (stages.references || 0) + 1;
+      else if (verifiedFile && asset.evidence.relevance === 'exact') stages.exact++;
       if (verifiedFile && asset.evidence.relevance === 'contextual') stages.contextual = (stages.contextual || 0) + 1;
       if (asset.evidence.relevance === 'rejected') stages.rejected = (stages.rejected || 0) + 1;
       if (asset.preview) stages.previews = (stages.previews || 0) + 1;
       if (imageRights(asset.evidence, Boolean(asset.bytes)).status === 'ready') stages.ready++;
-      else if (asset.evidence.fileState === 'verified' || asset.evidence.fileState === 'native') stages.reuseBlocked = (stages.reuseBlocked || 0) + 1;
+      else if (asset.evidence.visualRelation?.role !== 'reference' && (asset.evidence.fileState === 'verified' || asset.evidence.fileState === 'native')) stages.reuseBlocked = (stages.reuseBlocked || 0) + 1;
       if (onAsset) onAsset(asset);
       else results.push(asset);
     };
     const originals = new Map<string, { photo: PhotoCandidate; subject: Idea }>();
+    const sourceNotes = new Map([...story.idea.sources.filter(item => originalHost(item.url, story.idea.subject)).map(item => [originalPageKey(item.url), item.title] as const),
+      ...initial.map(url => [originalPageKey(url), 'Original source for ' + visualIdentity(primary)] as const),
+      ...(sourceLink ? [[originalPageKey(sourceLink), 'Submitted original source'] as const] : [])]);
     const urls = [...pages];
     const rememberOriginal = (original: PhotoCandidate, hints: IndexHint[] = []) => {
       if (!original.imageUrl) return;
-      const { subject, relevance, matchNote } = identify(story.idea, original);
+      const { subject, relevance, matchNote, visualRelation } = identify(story.idea, original);
       const context = relevance === 'uncertain' ? sceneContext(subject, original) : undefined;
       const match = hints.find(hint => originalPageKey(hint.file) === originalPageKey(original.imageUrl!));
       if (match) stages.visualIndexMatches = (stages.visualIndexMatches || 0) + 1;
       const photo = { ...original, sourceSize: original.sourceSize || match?.dimensions,
-        relevance: context ? 'contextual' as const : relevance, verifiedContext: context,
+        relevance: context ? 'contextual' as const : relevance, verifiedContext: context, visualRelation,
         matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
         itemSubject: subjects.length > 1 && relevance === 'exact' ? subject.subject : undefined };
       const key = originalPageKey(original.imageUrl);
@@ -609,9 +641,19 @@ export class LiveEditorial implements EditorialProvider {
     };
     for (let offset = 0; offset < urls.length; offset += 3) {
       const opened = await Promise.allSettled(urls.slice(offset, offset + 3).map(page =>
-        this.sources.originals(page, story.idea.subject, !direction && !example)));
+        this.sources.originals(page, story.idea.subject, !direction && !example, subjects.flatMap(subject => [visualIdentity(subject), ...subject.aliases]).slice(0, 10))));
       for (const [index, result] of opened.entries()) {
-        if (result.status === 'rejected') { stages.pageFailures++; continue; }
+        const page = urls[offset + index];
+        const sourceNote = sourceNotes.get(originalPageKey(page));
+        if (result.status === 'rejected') {
+          stages.pageFailures++;
+          if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'This original source could not be opened. Use the original link to check access.', true)));
+          continue;
+        }
+        if (!result.value.length) {
+          stages.noOriginal = (stages.noOriginal || 0) + 1;
+          if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'The source was reachable without an identifiable public image file.')));
+        }
         for (const original of result.value) {
           const hints = [...(indexHints.get(originalPageKey(urls[offset + index])) || []),
             ...(indexHints.get(originalPageKey(original.source)) || [])];
@@ -644,7 +686,9 @@ export class LiveEditorial implements EditorialProvider {
     const identifiable = viable.filter(({ photo }) => photo.relevance === 'exact' || photo.relevance === 'contextual');
     stages.matchingRecords = identifiable.length;
     const sparseLimit = identifiable.length ? Math.min(2, Math.max(0, imageLimit - 1)) : Math.min(4, imageLimit);
-    const sparse = viable.filter(({ photo }) => photo.relevance === 'uncertain').slice(0, sparseLimit);
+    const sparse = viable.filter(({ photo }) => photo.relevance === 'uncertain' &&
+      (sourceNotes.has(originalPageKey(photo.source)) || (photo.sourceTitle && photo.visualType) ||
+      normalized(photo.title + ' ' + photo.description).includes(normalized(visualIdentity(primary))))).slice(0, sparseLimit);
     const perItem = subjects.length > 1 ? subjects.flatMap(subject => identifiable.find(candidate => candidate.subject.subject === subject.subject) || []) : [];
     const candidates = [...new Set([...perItem, ...identifiable])].slice(0, imageLimit - sparse.length).concat(sparse);
     stages.candidateRecords = candidates.length;
@@ -686,9 +730,14 @@ export class LiveEditorial implements EditorialProvider {
             image.evidence.viewpoint = result.viewpoint;
             image.evidence.visualFocus = result.focus || undefined;
             image.evidence.visualDetail = result.visibleDetail || undefined;
+            image.evidence.visualEdit = result.editingNote || undefined;
+            if (!image.evidence.visualType && result.visualType) image.evidence.visualType = result.visualType;
             if (result.verdict === 'conflict') image.evidence.relevance = 'rejected';
             if (result.verdict === 'uncertain') image.evidence.relevance = 'uncertain';
-            if (result.verdict !== 'consistent') delete image.evidence.verifiedContext;
+            if (result.verdict !== 'consistent') {
+              delete image.evidence.verifiedContext;
+              delete image.evidence.visualRelation;
+            } else if (result.quality > 0 && result.quality < 5) stages.lowVisualQuality = (stages.lowVisualQuality || 0) + 1;
             if (result.verdict === 'consistent' && subjects.length === 1 &&
                 confirmSparseRecord(subject, photo, result.visibleIdentity)) {
               image.evidence.relevance = 'exact';
@@ -733,7 +782,8 @@ export class LiveEditorial implements EditorialProvider {
     if (stages.busy) unavailable.push(stages.busy + ' images deferred while processing was busy');
     stages.elapsedMs = Math.round(performance.now() - started);
     console.info(JSON.stringify({ operation: 'photo_funnel', pages: pages.size, ...stages }));
-    return { assets: results, feedback: { queries, shots, examined: pages.size, duplicates: 0, unavailable: [...new Set(unavailable)], stages } };
+    return { assets: results, feedback: { queries, shots, examined: pages.size, duplicates: 0, unavailable: [...new Set(unavailable)], stages,
+      ...(indexes.length ? { indexes } : {}) } };
   }
 
   async write(story: Story, preset: Preset, options: CaptionOptions) {

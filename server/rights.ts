@@ -2,16 +2,17 @@ import type { PhotoEvidence, Preset, Rights, RightsEvidence } from '../shared/do
 
 const cropCredit = 'Cropped and resized';
 const nativeCredit = 'Presented at native size';
+const fitCredit = 'Fit to frame without cropping';
 const compositionCredit = 'Composed with editorial text';
 const supportedLicense = /^https?:\/\/creativecommons\.org\/(?:(publicdomain)\/(zero|mark)\/1\.0|(licenses)\/(by)\/(1\.0|2\.0|2\.5|3\.0|4\.0))(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
 const ownedUploadLicense = 'Creator-owned file';
 const ownedUploadStatement = 'The editor confirmed ownership and the rights to edit and use this upload on commercial social channels.';
 export const privateGrantLicense = 'Creator permission';
 const creditText = {
-  en: { heading: 'Image credits', crop: cropCredit, composition: compositionCredit, native: nativeCredit },
-  'pt-BR': { heading: 'Créditos das imagens', crop: 'Imagem recortada e redimensionada', composition: 'Composição com texto editorial', native: 'Apresentada em tamanho nativo' },
-  es: { heading: 'Créditos de las imágenes', crop: 'Imagen recortada y redimensionada', composition: 'Composición con texto editorial', native: 'Presentada en tamaño nativo' },
-  fr: { heading: 'Crédits des images', crop: 'Image recadrée et redimensionnée', composition: 'Composition avec texte éditorial', native: 'Présentée à sa taille d’origine' },
+  en: { heading: 'Image credits', crop: cropCredit, composition: compositionCredit, native: nativeCredit, fit: fitCredit },
+  'pt-BR': { heading: 'Créditos das imagens', crop: 'Imagem recortada e redimensionada', composition: 'Composição com texto editorial', native: 'Apresentada em tamanho nativo', fit: 'Ajustada ao quadro sem recorte' },
+  es: { heading: 'Créditos de las imágenes', crop: 'Imagen recortada y redimensionada', composition: 'Composición con texto editorial', native: 'Presentada en tamaño nativo', fit: 'Ajustada al marco sin recorte' },
+  fr: { heading: 'Crédits des images', crop: 'Image recadrée et redimensionnée', composition: 'Composition avec texte éditorial', native: 'Présentée à sa taille d’origine', fit: 'Ajustée au cadre sans recadrage' },
 };
 
 export function ownedUploadRights(source: string): RightsEvidence {
@@ -32,13 +33,17 @@ export function canPreview(photo: PhotoEvidence) {
   if (photo.previewAllowed) return true;
   if (rights.kind === 'lead' || !rights.statement) return false;
   const cc = rights.license.match(supportedLicense);
-  return Boolean((cc && (!cc[4] || photo.creator)) || (rights.kind === 'permission' && photo.creator && rights.license === 'Documented social reuse'));
+  return Boolean((cc && (!cc[4] || (photo.creator && photo.creditRole !== 'courtesy'))) || (rights.kind === 'permission' && photo.creator && rights.license === 'Documented social reuse'));
 }
 
 export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organic' | 'paid' = 'organic'): Rights {
   const { rights } = photo;
   const result = (status: Rights['status'], label: string, reason: string, credit = '', edits = false): Rights =>
     ({ status, label, reason, credit, edits });
+
+  if (photo.visualRelation?.role === 'reference') {
+    return result('research', 'Research only', 'The frame is a documented editorial reference.');
+  }
 
   if (photo.fileState === 'small') {
     return result('research', 'Research only', photo.medium === 'digital-artifact'
@@ -90,7 +95,7 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organ
     return result('research', 'Research only', 'The recorded terms do not establish reuse with edits for this Instagram draft.');
   }
   const attributionRequired = isPermission || Boolean(cc?.[4]);
-  if (attributionRequired && !photo.creator) {
+  if (attributionRequired && (!photo.creator || (cc?.[4] && photo.creditRole === 'courtesy'))) {
     return result('attention', 'Needs attention', 'The applicable permission requires a creator credit. Look for the original credited image.');
   }
   if (!hasImage) return result('research', 'Research only', 'The source documents reuse, but the original file still needs to be retrieved.');
@@ -102,10 +107,11 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organ
     context ? 'Context · ' + context + ' · ' + credit : credit, true);
 }
 
-export function slideCredit(credit: string, composed: boolean, native = false) {
+export function slideCredit(credit: string, composed: boolean, native = false, contained = false) {
   if (!credit) return credit;
-  const parts = credit.split(' · ').filter(part => !native || part !== cropCredit);
+  const parts = credit.split(' · ').filter(part => !(native || contained) || part !== cropCredit);
   if (native) parts.push(nativeCredit);
+  else if (contained) parts.push(fitCredit);
   if (composed) parts.push(compositionCredit);
   return parts.join(' · ');
 }
@@ -114,6 +120,6 @@ export function prepareCaption(caption: string, credits: string[], language: Pre
   const unique = [...new Set(credits.filter(Boolean))];
   const labels = creditText[language];
   const lines = unique.map(credit => credit.split(' · ').map(part =>
-    part === cropCredit ? labels.crop : part === compositionCredit ? labels.composition : part === nativeCredit ? labels.native : part).join(' · '));
+    part === cropCredit ? labels.crop : part === compositionCredit ? labels.composition : part === nativeCredit ? labels.native : part === fitCredit ? labels.fit : part).join(' · '));
   return lines.length ? caption.trimEnd() + '\n\n' + labels.heading + '\n' + lines.join('\n') : caption.trimEnd();
 }

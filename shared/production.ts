@@ -1,6 +1,19 @@
 import type { Asset, Idea, Media, MusicChoice } from './domain.ts';
 
+export type VisualLibrarySection = 'ready' | 'permission' | 'research' | 'unavailable';
+
+export function visualLibrarySection(asset: Asset): VisualLibrarySection {
+  if (asset.eligibility.status === 'ready' && asset.hasImage) return 'ready';
+  if (asset.fileState === 'unavailable') return 'unavailable';
+  if (asset.relevance === 'exact' && (asset.fileState === 'verified' || asset.fileState === 'native' || asset.hasImage) &&
+      asset.visualRelation?.role !== 'reference') return 'permission';
+  return 'research';
+}
+
 function suggestedCrop(asset: Asset, frame: Media['frame']) {
+  if (asset.fileState !== 'native' && ['print', 'illustration', 'digital', 'social', 'evidence'].includes(asset.visualType || '')) {
+    return { x: 50, y: 50, fit: 'contain' as const };
+  }
   const focus = asset.vision && asset.medium !== 'digital-artifact' ? asset.visualFocus : undefined;
   if (!focus || !asset.width || !asset.height) return { x: 50, y: 50 };
   const target = frame === 'square' ? 1 : frame === 'landscape' ? 1080 / 566 : 4 / 5;
@@ -10,15 +23,30 @@ function suggestedCrop(asset: Asset, frame: Media['frame']) {
   return ratio > target ? { x: offset(focus.x, target / ratio), y: 50 } : { x: 50, y: offset(focus.y, ratio / target) };
 }
 
-export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?: Idea): Media {
-  const eligible = assets.filter(asset => asset.eligibility.status === 'ready' && asset.hasImage &&
-    (asset.relevance === 'exact' || Boolean(asset.verifiedContext) && !idea?.commission?.items.length));
-  const ranked = eligible.sort((a, b) => Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore);
-  if (!ranked.length) return { frame, slides: [] };
+function photoPool(assets: Asset[], idea?: Idea) {
+  return assets.filter(asset => asset.eligibility.status === 'ready' && asset.hasImage && asset.visualRelation?.role !== 'reference' &&
+    (asset.relevance === 'exact' || Boolean(asset.verifiedContext) && !idea?.commission?.items.length))
+    .sort((a, b) => Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore);
+}
+
+export function suggestedCovers(assets: Asset[], frame: Media['frame'], idea?: Idea): Media['slides'] {
+  const ranked = photoPool(assets, idea);
+  if (!ranked.length) return [];
+  const primary = ranked.filter(photo => photo.relevance === 'exact' && photo.visualRelation?.role !== 'supporting');
+  const options = primary.length ? primary : ranked;
   const viewpoints = idea?.commission?.format === 'visual-mystery' || idea?.commission?.format === 'hidden-detail'
     ? ['detail', 'document'] : idea?.kind === 'place' ? ['establishing view'] : ['portrait', 'establishing view'];
-  const cover = ranked.find(photo => viewpoints.includes(photo.viewpoint) && photo.visualScore >= ranked[0].visualScore - 1)
-    ?? ranked[0];
+  const cover = options.find(photo => viewpoints.includes(photo.viewpoint) && photo.visualScore >= options[0].visualScore - 1) ?? options[0];
+  const alternatives = ranked.filter(photo => photo.id !== cover.id && photo.visualScore >= Math.max(6, cover.visualScore - 2));
+  alternatives.sort((a, b) => Number(b.viewpoint !== cover.viewpoint) - Number(a.viewpoint !== cover.viewpoint) || b.visualScore - a.visualScore);
+  return [cover, ...alternatives.slice(0, 2)].map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) }));
+}
+
+export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?: Idea): Media {
+  const ranked = photoPool(assets, idea);
+  const lead = suggestedCovers(assets, frame, idea)[0];
+  const cover = ranked.find(photo => photo.id === lead?.id);
+  if (!cover) return { frame, slides: [] };
   const sequence = [cover];
   const items = idea?.commission?.items || [];
   for (const item of items) {
@@ -29,11 +57,15 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
   if (items.length) return { frame, slides: sequence.map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) })) };
   for (const viewpoint of ['establishing view', 'portrait', 'alternate view', 'document', 'detail', 'other']) {
     if (sequence.some(photo => photo.viewpoint === viewpoint)) continue;
-    const options = ranked.filter(photo => photo.viewpoint === viewpoint && !sequence.includes(photo));
+    const options = ranked.filter(photo => photo.viewpoint === viewpoint && !sequence.includes(photo) &&
+      (photo.visualScore >= Math.max(5, cover.visualScore - 3) || !photo.vision));
     const choice = options.find(photo => photo.visualScore >= (options[0]?.visualScore ?? 0) - 1
       && !sequence.some(existing => existing.sourceName === photo.sourceName)) ?? options[0];
     if (choice) sequence.push(choice);
   }
+  const supporting = ranked.find(photo => !sequence.includes(photo) && photo.visualRelation?.role === 'supporting' &&
+    photo.visualScore >= 6 && !sequence.some(selected => selected.visualType === photo.visualType));
+  if (supporting && sequence.length < 5) sequence.splice(Math.min(2, sequence.length), 0, supporting);
   if (cover.documentedCollection && cover.catalogueItem) {
     const pages = new Set(sequence.map(asset => asset.catalogueItem));
     for (const page of ranked) {
@@ -45,7 +77,8 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
     }
   }
   if (sequence.length === 1 && ranked.length > 1) {
-    const alternate = ranked.find(photo => photo.id !== cover.id && photo.sourceName !== cover.sourceName);
+    const alternate = ranked.find(photo => photo.id !== cover.id && photo.visualScore >= 6 &&
+      (photo.sourceName !== cover.sourceName || photo.visualDetail && cover.visualDetail && photo.visualDetail !== cover.visualDetail));
     if (alternate) sequence.push(alternate);
   }
   return { frame, slides: sequence.slice(0, 5).map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) })) };
@@ -58,14 +91,15 @@ export function sequenceNotes(media: Media, assets: Asset[]) {
     const isLead = index === 0;
     const isClose = !isLead && index === media.slides.length - 1;
     const role = isLead ? (media.slides.length === 1 ? 'Single-image lead' : 'Lead') : isClose ? 'Closing frame' : 'Supporting frame';
-    const reason = asset.catalogueItem && asset.documentedCollection ? 'A distinct leaf from the original collection.' : asset.viewpoint === 'detail' ? 'Brings the specific detail up close.' :
+    const reason = asset.visualRelation?.role === 'supporting' ? asset.visualRelation.basis :
+      asset.catalogueItem && asset.documentedCollection ? 'A distinct leaf from the original collection.' : asset.viewpoint === 'detail' ? 'Brings the specific detail up close.' :
       asset.viewpoint === 'document' ? 'Adds a photographed record or original artifact.' :
       asset.viewpoint === 'establishing view' ? 'Shows the subject in its wider setting.' :
       asset.viewpoint === 'portrait' ? 'Puts the person at the center of the sequence.' : 'Offers another documented view of the subject.';
-    const treatment = asset.medium === 'digital-artifact' ? 'Keep the original graphic intact.' :
-      isLead && asset.visualScore >= 7 ? 'Preview as photography only. Add a short headline if the subject needs naming.' :
+    const treatment = asset.medium === 'digital-artifact' || slide.fit === 'contain' ? 'Keep the full original frame visible.' :
+      isLead && asset.visualScore >= 7 ? 'Try the image alone. Add a short headline if the subject needs naming.' :
       asset.viewpoint === 'document' ? 'A short label can identify the record and its date.' : '';
-    return [{ id: asset.id, title: asset.title, role, reason, treatment, observation: asset.vision ? asset.visualDetail : undefined }];
+    return [{ id: asset.id, title: asset.title, role, reason, treatment, observation: asset.vision ? asset.visualDetail : undefined, edit: asset.visualEdit }];
   });
 }
 

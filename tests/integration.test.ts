@@ -857,6 +857,7 @@ test('Prepare expands a seeded photo library and preserves a selected crop and m
   idea.visuals = { ...idea.visuals, check: 'ready', coverSource: cover.evidence.source };
   const [saved] = store.addIdeas('mildincident', preset, '', [idea], undefined, new Map([[idea, cover]]));
   const path = brand + '/stories/' + saved.id;
+  store.savePhotoResearch(saved.id, { state: 'complete', completed: 1, total: 1, message: 'Previous one-image run.' });
   const opened = await checked<Workspace>(path + '/decision', 'POST', { revision: saved.revision, decision: 'approved' });
   const choice = { frame: 'portrait' as const, slides: [{ id: opened.assets[0].id, x: 25, y: 75 }] };
   const edited = await checked<Workspace>(path, 'PATCH', { revision: opened.story.revision, media: choice, caption: 'My manual copy.' });
@@ -867,6 +868,7 @@ test('Prepare expands a seeded photo library and preserves a selected crop and m
     current = await checked<Workspace>(path);
   }
   assert.equal(current.photoResearch?.state, 'complete');
+  assert.equal(current.photoResearch?.engine, 3);
   assert.ok(current.assets.some(asset => asset.id !== choice.slides[0].id && asset.hasImage && asset.eligibility.status === 'ready'));
   assert.deepEqual(current.story.media, choice);
   assert.equal(current.story.caption, 'My manual copy.');
