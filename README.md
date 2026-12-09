@@ -24,12 +24,13 @@ Open http://127.0.0.1:3000/discover. The migration also runs at startup. Mount a
 | MI_DB_PATH, MI_STUDIO_PASSWORD, MI_SESSION_KEY, MI_SECURE_COOKIES | V2 storage and single-editor access. Use a distinct database per workspace and a session key of at least 32 characters. |
 | OPENAI_API_KEY, MI_REASONING_MODEL, MI_VISION_MODEL | Responses API for discovery, sourced photo leads, inspection of original image bytes, caption refinement and music curation. The model IDs default to gpt-5.4-mini. Without a key, start from a cited source, edit directly, add original images and enter a track. |
 | MI_SOURCE_HOSTS, MI_SOURCE_CONTACT | Public original page and CDN hosts required when outbound access uses a proxy, and an identifier sent with source requests. Allow these hosts in the runtime network policy as well. API hostnames from the installed source adapters are recognized in the app. |
+| MI_IMAGE_SEARCH_PROVIDER, SERPAPI_API_KEY, BRAVE_SEARCH_API_KEY | Optional dedicated image search. Set `MI_IMAGE_SEARCH_PROVIDER` to `serpapi` or `brave` and add only the selected key in server secrets. The application caps requests with `MI_IMAGE_SEARCH_DAILY_LIMIT` and a rolling `MI_IMAGE_SEARCH_MONTHLY_LIMIT` (defaults 8 and 160). Enable a key on an approved provider plan with its own spend controls. |
 | MI_BRANDS_JSON, BUFFER_ACCESS_TOKEN, MI_ENABLE_BUFFER_DRAFTS | Server-side per-brand organization/channel ID and handle. Enable drafts explicitly after verifying API access. The token needs the permissions for channel and post reads, draft creation and asset uploads. |
 | MI_PROVIDER_LOG | Set to 1 for outcome codes and operation durations. Provider request bodies, credentials and editorial text are excluded from these logs. |
 
 The account binding belongs to the brand. Each story records its original preset and one-off direction. The app checks the bound channel before handoff and sends the exact JPEGs produced by the renderer. Buffer media uploads use uploads.buffer.com and GraphQL uses api.buffer.com. Music verification uses musicbrainz.org and retains the approved track in Studio.
 
-Photo research starts with exact subjects, local aliases and cited original sources. Openverse helps locate original item pages. The policy derives eligibility from item-level records and keeps three visible states. Eligible CC BY images receive creator, source, license and crop details in the final caption. Unknown evidence, named restrictions and other exceptions stay out of external drafts.
+Visual research starts with exact subjects, local aliases and cited original sources. Openverse and optional dedicated indexes help locate original item pages. Studio keeps ready visuals, permission requests, research references and unavailable sources easy to find. Eligible CC BY images receive creator, source, license and framing details in the final caption. Unknown evidence, named restrictions and other exceptions stay out of external drafts.
 
 ## Verify
 
@@ -41,6 +42,8 @@ npm run check:buffer
 ```
 
 Build before running the browser test. Set MI_CHROMIUM to use a system Chromium and MI_CAPTURE_DIR to save screenshots. The browser suite chooses a separate new fixture database automatically. MI_FIXTURE_MODE=1 also opens the isolated fixture workspace for local exploration and uses only the test draft provider. The read-only Buffer check requires a real server-side target binding and token.
+
+`npm run check:visual` compares Openverse, specialist catalogues and explicitly labeled original-source controls across ten fixed subjects. The benchmark opens original records and decodes sample files without a vision model. For an approved dedicated index, pass `-- --configured-index` with `MI_DB_PATH` set to the active workspace so the same quota is enforced. The benchmark uses identical search text across enabled indexes. Use its search and transfer measurements separately from live editorial verification.
 
 [Assignment](AGENTS.md) · [Acceptance scenarios](docs/acceptance.md) · [Editorial presets](config/presets.json)
 

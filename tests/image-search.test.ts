@@ -67,5 +67,6 @@ test('workspace image search quotas are atomic and use Eastern billing days', t 
   assert.throws(() => reserveImageSearch(store, config, Date.parse('2026-12-09T04:59:00Z')), /workspace limit/);
   reserveImageSearch(store, config, Date.parse('2026-12-09T05:01:00Z'));
   assert.throws(() => reserveImageSearch(store, config, Date.parse('2026-12-10T05:01:00Z')), /workspace limit/);
-  reserveImageSearch(store, config, Date.parse('2027-01-01T05:01:00Z'));
+  assert.throws(() => reserveImageSearch(store, config, Date.parse('2027-01-01T05:01:00Z')), /workspace limit/);
+  reserveImageSearch(store, config, Date.parse('2027-01-11T05:01:00Z'));
 });

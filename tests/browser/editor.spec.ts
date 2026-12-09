@@ -32,7 +32,7 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await page.getByRole('button', { name: 'Find better photos' }).click();
   await page.getByLabel('Photo direction').fill('No credible photos');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
-  await expect(page.getByText(/No verified photos in this view/)).toBeVisible();
+  await expect(page.getByText(/No verified visuals found/)).toBeVisible();
   await page.getByRole('button', { name: 'Find better photos' }).click();
   await page.getByLabel('Photo direction').fill('Contact sheets and different viewpoints');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
@@ -63,8 +63,8 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await expect(firstSlide).toHaveAttribute('alt', 'Light Study No. 4 — Folded surface detail');
   await expect.poll(() => firstSlide.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1080);
   await page.getByRole('button', { name: 'Crop', exact: true }).click();
-  await page.getByLabel('Frame').selectOption('square');
-  await page.getByLabel('Image fit').selectOption('contain');
+  await page.getByRole('combobox', { name: 'Frame', exact: true }).selectOption('square');
+  await page.getByRole('combobox', { name: 'Image fit', exact: true }).selectOption('contain');
   await expect(firstSlide).toHaveAttribute('src', /fit=contain/);
   await page.getByRole('button', { name: 'Crop', exact: true }).click();
 

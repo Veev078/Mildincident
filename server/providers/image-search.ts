@@ -19,6 +19,7 @@ const record = (value: unknown): Json => value && typeof value === 'object' && !
 const string = (value: unknown, limit = 230) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const positive = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 const stock = /(?:^|\.)(?:stocksnap\.io|pixabay\.com|pexels\.com|unsplash\.com|depositphotos\.com|shutterstock\.com|rawpixel\.com|gettyimages\.com|alamy\.com|stock\.adobe\.com)$/i;
+const proxy = /(?:^|\.)(?:serpapi\.com|imgs\.search\.brave\.com|gstatic\.com|openverse\.org|openverse\.engineering)$/i;
 
 function safeUrl(value: unknown) {
   try { return publicUrl(string(value, 1800)).href; } catch { return ''; }
@@ -26,11 +27,11 @@ function safeUrl(value: unknown) {
 
 function hit(page: unknown, file: unknown, title: unknown, creator?: unknown, width?: unknown, height?: unknown, tags = '', bytes?: unknown): ImageSearchHit | null {
   const landing = safeUrl(page);
-  if (!landing || !originalHost(landing, string(title)) || stock.test(new URL(landing).hostname)) return null;
+  if (!landing || !originalHost(landing, string(title)) || stock.test(new URL(landing).hostname) || proxy.test(new URL(landing).hostname)) return null;
   const x = positive(width);
   const y = positive(height);
   const image = safeUrl(file);
-  return { page: landing, file: image, title: string(title), creator: string(creator, 180), tags,
+  return { page: landing, file: image && !proxy.test(new URL(image).hostname) ? image : '', title: string(title), creator: string(creator, 180), tags,
     dimensions: x && y && x < 100_000 && y < 100_000 ? { width: x, height: y } : undefined, bytes: positive(bytes) };
 }
 
@@ -68,16 +69,17 @@ const usageDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York'
 
 export function reserveImageSearch(store: Store, config: ImageSearchConfig, now = Date.now()) {
   const day = usageDay.format(now);
+  const start = usageDay.format(now - 31 * 24 * 60 * 60_000);
   return store.transaction(() => {
     const prefix = 'image-search/' + config.provider + '/';
-    const counters = [[prefix + day, config.daily], [prefix + day.slice(0, 7), config.monthly]] as const;
-    const read = store.db.prepare('SELECT value FROM workspace_meta WHERE key=?');
-    const write = store.db.prepare('INSERT INTO workspace_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
-    const prior = counters.map(([key]) => Number(read.get(key)?.value || 0));
-    if (counters.some(([, limit], index) => prior[index] >= limit)) {
+    const key = prefix + day;
+    const daily = Number(store.db.prepare('SELECT value FROM workspace_meta WHERE key=?').get(key)?.value || 0);
+    const rolling = Number(store.db.prepare('SELECT COALESCE(SUM(CAST(value AS INTEGER)),0) AS used FROM workspace_meta WHERE key BETWEEN ? AND ?')
+      .get(prefix + start, key)?.used || 0);
+    if (daily >= config.daily || rolling >= config.monthly) {
       throw new AppError(429, 'image_search_quota', 'Dedicated image search reached its workspace limit. Other source routes are still available.');
     }
-    for (const [index, [key]] of counters.entries()) write.run(key, String(prior[index] + 1));
+    store.db.prepare('INSERT INTO workspace_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(daily + 1));
   });
 }
 

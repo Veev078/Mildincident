@@ -12,6 +12,7 @@ import { globalPublication, brazilPublication } from '../shared/publications.ts'
 import { createApp } from './app.ts';
 import { monitorMemory, privateClient } from './check-runtime.ts';
 import { founderCases, founderStory } from './check-v32.ts';
+import { documentaryStory } from './check-v33.ts';
 import type { Configuration } from './config.ts';
 import type { Store } from './db.ts';
 import { prepareCaption, slideCredit } from './rights.ts';
@@ -19,7 +20,8 @@ import type { UsageLedger } from './usage-ledger.ts';
 
 type Log = (entry: Record<string, unknown>) => void;
 
-export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log, shutdown?: AbortSignal) {
+export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log,
+  shutdown?: AbortSignal, version: 'v32' | 'v33' = 'v32') {
   const monitor = monitorMemory();
   const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -27,7 +29,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
   async function verify(name: string, brandId: string, preset: Preset, saved?: NonNullable<ReturnType<typeof founderStory>>,
     supplied: readonly string[] = []) {
     const deadline = performance.now() + (saved ? 120_000 : 245_000);
-    const work = await mkdtemp(join(tmpdir(), 'mi-v32-'));
+    const work = await mkdtemp(join(tmpdir(), 'mi-' + version + '-'));
     let cleanup = true;
     try {
       monitor.begin();
@@ -36,9 +38,9 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
         const socketPath = join(work, 'studio.sock');
         const { app, store, isIdle } = createApp({
           ...config, databasePath: join(work, 'studio.sqlite'), password, sessionKey: randomBytes(40).toString('hex'),
-          allowBuffer: false, bufferToken: undefined, targets: new Map(),
+          allowBuffer: false, bufferToken: undefined, targets: new Map(), imageSearch: undefined,
         }, { observeDiscovery: (_brand, request, report) => {
-          if (report) log({ stage: 'v32_discovery_funnel', case: name, preference: request.preference, ...report });
+          if (report) log({ stage: version + '_discovery_funnel', case: name, preference: request.preference, ...report });
         } });
         const server = createServer(AsyncResource.bind(app));
         const call = privateClient(socketPath, deadline, shutdown);
@@ -60,7 +62,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
             ? store.addIdeas(brandId, active, saved.direction, [{ ...saved.idea, visuals: { ...saved.idea.visuals, preview: undefined,
               leads: [...supplied.map(url => ({ url, note: 'Original source supplied for the founder case.' })), ...saved.idea.visuals.leads] } }])
             : await call<Story[]>(route + '/discover', 'POST', { presetId: active.id, direction: '', language: active.language, preference: 'automatic' }, 220_000);
-          log({ stage: 'v32_shortlist', case: name, ideas: candidates.map(item => ({ title: item.idea.title, visual: item.idea.visuals.check })) });
+          log({ stage: version + '_shortlist', case: name, ideas: candidates.map(item => ({ title: item.idea.title, visual: item.idea.visuals.check })) });
           const ready = candidates.filter(item => item.idea.visuals.check === 'ready');
           const selections = saved ? candidates.slice(0, 1) : (ready.length ? ready.slice(0, 2) : candidates.slice(0, 1));
           let complete = 0;
@@ -69,7 +71,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
             const route = path(candidate.id);
             let workspace = await call<Workspace>(route + '/decision', 'POST', { revision: candidate.revision, decision: 'approved' });
             const before = workspace.assets.filter(asset => asset.eligibility.status === 'ready').length;
-            if (name === 'fidalga') await call<Workspace>(route + '/photos', 'POST', { direction: '', background: true });
+            if (name === 'fidalga' || name === 'documentary') await call<Workspace>(route + '/photos', 'POST', { direction: '', background: true });
             else await call<Workspace>(route + '/prepare', 'POST', { revision: workspace.story.revision });
             do {
               await delay(1200);
@@ -81,23 +83,25 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
             for (const [slot, slide] of story.media.slides.entries()) {
               if (textSlide(slide) || choice.find(asset => asset.id === slide.id)?.eligibility.status !== 'ready') continue;
               const bytes = await call<Buffer>(route + '/render-slide', 'POST', { frame: story.media.frame, slide }, 20_000, 'buffer');
-              const file = 'v32-' + name + '-' + (index + 1) + '-' + (slot + 1) + '.jpg';
+              const file = version + '-' + name + '-' + (index + 1) + '-' + (slot + 1) + '.jpg';
               await writeFile(join(directory, file), bytes, { mode: 0o600 });
               renders.push({ name: file, bytes: bytes.length });
             }
             const credits = prepareCaption(story.caption, choice.map((asset, slot) => slideCredit(asset.eligibility.credit,
-              Boolean(story.media.slides[slot]?.composition), asset.fileState === 'native')), story.preset.language);
+              Boolean(story.media.slides[slot]?.composition), asset.fileState === 'native', story.media.slides[slot]?.fit === 'contain')), story.preset.language);
             const track = story.creative.music.kind === 'track' ? story.creative.music.track : null;
             const packaged = Boolean(renders.length && renders.length === choice.length && story.caption.trim() &&
               story.creative.captionBasis === 'photos' && [...credits].length <= 2200 && track);
             complete += Number(packaged);
-            log({ stage: 'v32_package', case: name, title: story.idea.title, before,
+            log({ stage: version + '_package', case: name, title: story.idea.title, before,
               researches: photoResearch?.state, funnel: photoResearch?.feedback?.stages, unique: assets.length,
               relevant: assets.filter(asset => asset.relevance === 'exact' || asset.verifiedContext).length,
               eligible: assets.filter(asset => asset.eligibility.status === 'ready').length,
               sources: [...new Set(assets.filter(asset => asset.relevance === 'exact').map(asset => asset.sourceName))],
               examples: assets.filter(asset => asset.relevance === 'exact').slice(0, 6)
-                .map(asset => ({ source: asset.source, creator: asset.creator, width: asset.width, height: asset.height, rights: asset.eligibility.status })),
+                .map(asset => ({ title: asset.title, source: asset.source, creator: asset.creator, creditRole: asset.creditRole,
+                  kind: asset.visualType, relation: asset.visualRelation?.role, width: asset.width, height: asset.height,
+                  rights: asset.eligibility.status, original: asset.originalSize, quality: asset.visualScore, preview: Boolean(asset.hasPreview) })),
               sequence: sequenceNotes(story.media, assets), rendered: renders, caption: renders.length ? credits : undefined,
               track: track && track.artist + ' · ' + track.title, complete: packaged,
               preparation: story.creative.preparation?.steps });
@@ -111,12 +115,17 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
         }
       }, { maxRequests: saved ? 12 : 28, maxUsd: saved ? .14 : .44,
         providerLimits: { deadline, searchRequests: saved ? 4 : 15 }, outcome: value => value,
-        onComplete: cost => log({ ...cost, stage: 'v32_cost', case: name, memory: monitor.end() }) });
-    } catch (error) { log({ stage: 'v32_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
+        onComplete: cost => log({ ...cost, stage: version + '_cost', case: name, memory: monitor.end() }) });
+    } catch (error) { log({ stage: version + '_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
     finally { if (cleanup) await rm(work, { recursive: true, force: true }); }
   }
   try {
-    for (const item of founderCases) {
+    if (version === 'v33' && !shutdown?.aborted) {
+      const saved = documentaryStory(original);
+      if (saved) await verify('documentary', saved.brandId, saved.preset, saved);
+      else log({ stage: 'v33_failure', case: 'documentary', code: 'story_unavailable' });
+    }
+    for (const item of version === 'v32' ? founderCases : []) {
       if (shutdown?.aborted) break;
       const saved = founderStory(original, item.subject);
       if (!saved) continue;
@@ -134,6 +143,6 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
       if (shutdown?.aborted) break;
       await verify(name, brand, original.preset(brand, preset));
     }
-    log({ stage: 'v32_memory', ...monitor.report() });
+    log({ stage: version + '_memory', ...monitor.report() });
   } finally { monitor.stop(); }
 }

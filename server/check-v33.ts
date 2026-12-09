@@ -22,16 +22,51 @@ const documentation = {
   'openverse-api': 'https://api.openverse.org/v1/',
 };
 
+export function documentaryStory(store: Store) {
+  const row = store.db.prepare(`SELECT id, brand_id FROM stories WHERE brand_id='mildincident-brasil' AND
+    (json_extract(idea, '$.subject') LIKE '%Come to Brasil%' OR json_extract(idea, '$.title') LIKE '%meme%documentary%Rio%')
+    ORDER BY updated_at DESC LIMIT 1`).get();
+  return typeof row?.id === 'string' && typeof row.brand_id === 'string' ? store.get(row.brand_id, row.id) : undefined;
+}
+
+export async function probeProviderPolicy(config: Configuration, log: (event: Record<string, unknown>) => void) {
+  const { http } = new LiveEditorial(config).sources;
+  const origins = ['https://brave.com/search/api/', 'https://api-dashboard.search.brave.com/app/plans',
+    'https://api-dashboard.search.brave.com/terms-of-service', 'https://serpapi.com/pricing', 'https://openverse.org/terms'];
+  const checked = new Set<string>();
+  async function read(url: string, follow: boolean) {
+    if (checked.has(url) || checked.size >= 10) return;
+    checked.add(url);
+    try {
+      const reply = await http.get(url, 2_500_000, 'text/html');
+      const $ = load(reply.bytes.toString('utf8'));
+      const links = $('a[href]').toArray().flatMap(node => {
+        const link = $(node);
+        const label = link.text().trim() || link.attr('aria-label') || '';
+        const address = new URL(link.attr('href') || '', reply.url);
+        if (!/(?:^|\.)(?:brave\.com|serpapi\.com|openverse\.org)$/.test(address.hostname) || !/pricing|terms of (?:use|service)|storage rights/i.test(label)) return [];
+        return [address.href];
+      });
+      $('script,pre,style,svg').remove();
+      const plain = $('body').text().replace(/\s+/g, ' ');
+      const excerpts = [...plain.matchAll(/[^.!?]{0,65}(?:\$\s*5\b|250\s*(?:search|\/|per month)|free(?: plan| monthly)? credits|free plan|credit card|storing (?:api|search|results)|(?:right|license) to store|stor(?:e|age) (?:the|of) (?:search )?results|otherwise store|terms of use|cache expires|rate limits?|copyright licenses?|search credits)[^.!?]{0,110}/gi)]
+        .slice(0, 30).map(match => match[0].trim());
+      log({ stage: 'v33_provider_policy', url: reply.url, title: $('title').text().slice(0, 130), excerpts, links: [...new Set(links)].slice(0, 8) });
+      if (follow) {
+        for (const link of [...new Set(links)].slice(0, 2)) await read(link, false);
+      }
+    } catch (error) { log({ stage: 'v33_provider_policy', url, code: error instanceof AppError ? error.code : 'source_unavailable' }); }
+  }
+  for (const origin of origins) await read(origin, true);
+}
+
 export async function probeVisualResearch(config: Configuration, store: Store, ledger: UsageLedger, log: (event: Record<string, unknown>) => void) {
   const { sources } = new LiveEditorial(config);
   const failure = (error: unknown) => error instanceof AppError ? error.code : 'unexpected';
   await ledger.run({ operation: 'verification' }, async () => {
     log({ stage: 'v33_configuration', brave: Boolean(process.env.BRAVE_SEARCH_API_KEY), serpapi: Boolean(process.env.SERPAPI_API_KEY) });
-    const row = store.db.prepare(`SELECT id, brand_id FROM stories WHERE brand_id='mildincident-brasil' AND
-      (json_extract(idea, '$.subject') LIKE '%Come to Brasil%' OR json_extract(idea, '$.title') LIKE '%meme%documentary%Rio%')
-      ORDER BY updated_at DESC LIMIT 1`).get();
-    if (typeof row?.id === 'string' && typeof row.brand_id === 'string') {
-      const story = store.get(row.brand_id, row.id);
+    const story = documentaryStory(store);
+    if (story) {
       const progress = store.photoResearch(story.id);
       const assets = store.assetList(story.id).slice(0, 12).map(({ source, title, creator, date, description, relevance, matchNote, width, height, pageContextOnly }) =>
         ({ source, title, creator, date, description: description.slice(0, 230), relevance, matchNote, width, height, pageContextOnly }));

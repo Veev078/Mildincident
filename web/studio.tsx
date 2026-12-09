@@ -137,7 +137,9 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const assets = bundle?.assets || [];
   const groups: Record<VisualLibrarySection, Asset[]> = { ready: [], permission: [], research: [], unavailable: [] };
   for (const asset of assets) groups[visualLibrarySection(asset)].push(asset);
-  for (const group of Object.values(groups)) group.sort((a, b) => Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore);
+  const relevanceOrder = { exact: 0, contextual: 1, uncertain: 2, rejected: 3 };
+  for (const group of Object.values(groups)) group.sort((a, b) => relevanceOrder[a.relevance] - relevanceOrder[b.relevance] ||
+    Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore);
   const ready = groups.ready;
   const activeTab = tab ?? librarySections.find(section => groups[section].length) ?? 'ready';
   const libraryAssets = groups[activeTab];
@@ -514,7 +516,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           {!libraryAssets.length && !photoBusy
             ? <p className="research-note">{assets.length || feedback ? feedback?.stages && !feedback.stages.records && feedback.unavailable.length
               ? 'Some sources were unavailable. Retry, try a new direction or add a documented original.'
-              : 'No visuals in this category.' : 'Visuals appear here after research.'}</p>
+              : assets.length ? 'No visuals in this category.' : 'No verified visuals found. Try a creator’s name or an original source link.'
+              : 'Visuals appear here after research.'}</p>
             : libraryAssets.length > 0 && <div className="photo-grid">{libraryAssets.map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint} brand={brand.name}
               locked={locked} selected={chosen.some(item => item.id === asset.id)} full={media.slides.length >= 10}
               like={() => findPhotos(asset.id)} use={() => addPhoto(asset)} searching={photoBusy}
@@ -665,7 +668,8 @@ function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, 
       <div className="photo-actions">
         {canUse && <button className="button quiet use-photo" disabled={locked || selected || full} onClick={use}>{selected ? <Check size={14} /> : <Plus size={14} />}
           {selected ? 'In carousel' : asset.eligibility.status === 'ready' ? 'Use photo' : 'Preview in carousel'}</button>}
-        {hasPreview(asset) && !locked && <button className="button quiet" disabled={searching} onClick={like}><Sparkles size={13} /> More like this</button>}
+        {(hasPreview(asset) || section === 'permission') && !locked && <button className="button quiet" disabled={searching} onClick={like}><Sparkles size={13} />
+          {hasPreview(asset) ? 'More like this' : 'Find related visuals'}</button>}
       </div>
       <details className="sources photo-source"><summary>Evidence</summary>
         {asset.description && asset.description !== asset.title && asset.description !== asset.matchNote && <p>{asset.description}</p>}
