@@ -25,13 +25,19 @@ const server = app.listen(config.port, config.host, () => {
   console.log('MILDINCIDENT ' + (config.fixture ? 'fixture workspace' : 'Studio') + ' listening on port ' + config.port);
   if (!release || config.fixture) return;
   const log = (event: Record<string, unknown>) => console.info(JSON.stringify({ operation: 'editorial_runtime', commit: release.commit, ...event }));
-  if (!config.openaiKey && !['originals', 'credited', 'v32-sources', 'v33-research', 'v33-workflow', 'v33-source-audit'].includes(release.visual || '')) {
+  if (!config.openaiKey && !['originals', 'credited', 'v32-sources', 'v33-research', 'v33-workflow', 'v33-source-audit', 'v34-paired'].includes(release.visual || '')) {
     log({ stage: 'release', status: 'skipped', code: 'openai_runtime_missing' });
     return;
   }
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
+      if (release.visual === 'v34-paired') {
+        const { checkVisualBenchmark } = await import('./check-visual-benchmark.ts');
+        await checkVisualBenchmark(config, store, usage, log, runtimeShutdown.signal, true,
+          ['documentary', 'brazilian internet', 'installation', 'fashion', 'street music', 'football culture']);
+        return;
+      }
       if (release.visual === 'v33-source-audit') {
         const { probeProviderPolicy } = await import('./check-v33.ts');
         const { checkVisualBenchmark } = await import('./check-visual-benchmark.ts');

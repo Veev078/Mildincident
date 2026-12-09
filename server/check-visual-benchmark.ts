@@ -6,7 +6,7 @@ import { AppError } from './errors.ts';
 import { editorialResolution, imageWork, inspectImage } from './images.ts';
 import { LiveEditorial } from './providers/editorial.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
-import { configuredImageSearch, type ImageSearchProvider } from './providers/image-search.ts';
+import { dedicatedImageSearch, reserveImageSearch, type ImageSearchProvider } from './providers/image-search.ts';
 import { identify, originalPageKey, preserveArtworkRights, rankImageResults, visualIdentity, type PhotoCandidate } from './providers/sources.ts';
 import { imageRights } from './rights.ts';
 import { UsageLedger } from './usage-ledger.ts';
@@ -40,7 +40,14 @@ type Gallery = { candidates: PhotoCandidate[]; accessFailures: number; withoutOr
 
 export async function checkVisualBenchmark(config: Configuration, store: Store, ledger: UsageLedger, log: Log, shutdown?: AbortSignal,
   useConfiguredProvider = false, categories?: string[]) {
-  const { sources } = new LiveEditorial(config, useConfiguredProvider ? configuredImageSearch(config.imageSearch, store) : undefined);
+  let searchesReserved = 0;
+  const indexConfig = useConfiguredProvider ? config.imageSearch : undefined;
+  const dedicated = indexConfig && dedicatedImageSearch(indexConfig, () => {
+    reserveImageSearch(store, indexConfig);
+    searchesReserved++;
+  });
+  const { sources } = new LiveEditorial(config, dedicated);
+  if (useConfiguredProvider) log({ stage: 'visual_index_configuration', configured: dedicated?.name || null });
   const monitor = monitorMemory();
   let items = 0;
   try {
@@ -56,6 +63,7 @@ export async function checkVisualBenchmark(config: Configuration, store: Store, 
         const identity = sample.category === 'brazilian everyday life' ? sample.subject : visualIdentity(idea);
         const query = '"' + identity + '"';
         const transfers = new Map<string, { width: number; height: number; hash: string | null } | null>();
+        const baseline = new Set<string>();
         const pageKey = (value: string) => originalPageKey(value);
 
         const collect = async (links: string[]): Promise<Gallery> => {
@@ -97,11 +105,18 @@ export async function checkVisualBenchmark(config: Configuration, store: Store, 
             const verified = checked.filter(row => row.file);
             const sufficient = verified.filter(({ file }) => editorialResolution(file!.width, file!.height));
             const reusable = sufficient.filter(({ item }) => imageRights(item, true).status === 'ready');
+            const keyFor = ({ item, file }: typeof verified[number]) => file?.hash || pageKey(item.imageUrl!);
+            const supplemental = name === sources.dedicated?.name;
+            const additional = supplemental ? verified.filter(row => !baseline.has(keyFor(row))) : [];
+            if (!supplemental && name !== 'known original sources') verified.forEach(row => baseline.add(keyFor(row)));
             log({ stage: 'v33_benchmark', category: sample.category, provider: name, query, ...counts, records: candidates.length,
               originalRecords: found.length, duplicateFiles: candidates.length - found.length,
               matchingMetadata: relevant.length, attemptedFiles: checked.length, retrieved: verified.length,
               duplicateDownloads: verified.length - new Set(verified.map(entry => entry.file?.hash)).size,
               publishSize: sufficient.length, documentedReuse: reusable.length, permissionUnresolved: sufficient.length - reusable.length,
+              ...(supplemental ? { baselineOriginals: baseline.size, additionalOriginals: new Set(additional.map(keyFor)).size,
+                additionalFullSize: new Set(additional.filter(row => sufficient.includes(row)).map(keyFor)).size,
+                additionalReuse: new Set(additional.filter(row => reusable.includes(row)).map(keyFor)).size } : {}),
               origins: new Set(relevant.map(item => item.sourceName)).size, ms: Math.round(performance.now() - start),
               ...(!relevant.length && name === 'known original sources' && found.length ? { unmatched: found.slice(0, 4)
                 .map(item => ({ title: item.title, pageTitle: item.sourceTitle, source: item.source })) } : {}),
@@ -113,8 +128,9 @@ export async function checkVisualBenchmark(config: Configuration, store: Store, 
           }
         };
 
-        for (const index of [sources.openverse, sources.dedicated].filter((item): item is ImageSearchProvider => Boolean(item))) {
-          await measure(index.name, async () => {
+        const measureIndex = (index: ImageSearchProvider) =>
+
+          measure(index.name, async () => {
             const searchStart = performance.now();
             const results = await index.search({ query, language });
             const searchMs = Math.round(performance.now() - searchStart);
@@ -124,7 +140,7 @@ export async function checkVisualBenchmark(config: Configuration, store: Store, 
               indexedOriginalHints: results.filter(item => item.file).length, searchMs,
               duplicatePages: results.length - new Set(results.map(item => pageKey(item.page))).size };
           });
-        }
+        await measureIndex(sources.openverse);
         await measure('specialist catalogues', async () => {
           const preset = startingPresets(sample.local ? 'mildincident-brasil' : 'mildincident')[0];
           const links = await sources.searchArchive(idea, preset).catch(() => []);
@@ -132,11 +148,12 @@ export async function checkVisualBenchmark(config: Configuration, store: Store, 
           const records = await sources.catalogueFrames(query);
           return { ...gallery, candidates: [...gallery.candidates, ...records], cataloguePages: links.length, commonRecords: records.length };
         });
+        if (sources.dedicated) await measureIndex(sources.dedicated);
         if (sample.pages?.length) await measure('known original sources', async () => ({ ...await collect(sample.pages!), pages: sample.pages!.length }));
         items++;
       }
     }, { maxRequests: 0, onComplete: cost => log({ ...cost, stage: 'v33_benchmark_cost' }) });
-    log({ stage: 'v33_benchmark_summary', subjects: items, dedicated: sources.dedicated?.name || null, ...monitor.report() });
+    log({ stage: 'v33_benchmark_summary', subjects: items, dedicated: sources.dedicated?.name || null, searchesReserved, ...monitor.report() });
   } finally { monitor.stop(); }
 }
 
