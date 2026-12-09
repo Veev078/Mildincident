@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Store } from '../server/db.ts';
+import { configuration } from '../server/config.ts';
 import { dedicatedImageSearch, parseImageResults, reserveImageSearch } from '../server/providers/image-search.ts';
 import { rankImageResults } from '../server/providers/sources.ts';
 
 const page = 'https://culture.example.org/film/come-to-brasil';
 const file = 'https://media.example.org/production/film-still.jpg';
+
+test('a Brave key stays inactive until separate permission for the intended AI use is configured', () => {
+  const brave = { MI_IMAGE_SEARCH_PROVIDER: 'brave', BRAVE_SEARCH_API_KEY: 'test-only' };
+  assert.equal(configuration(brave).imageSearch, undefined);
+  assert.equal(configuration({ ...brave, MI_BRAVE_AI_CONTRACT: '1' }).imageSearch?.provider, 'brave');
+  assert.equal(configuration({ MI_IMAGE_SEARCH_PROVIDER: 'serpapi', SERPAPI_API_KEY: 'test-only' }).imageSearch?.provider, 'serpapi');
+});
 
 test('documented Brave and SerpApi fields supply public source leads and an original-file hint', () => {
   const brave = parseImageResults('brave', { results: [

@@ -44,7 +44,9 @@ const brandsSchema = z.array(z.object({
 export function configuration(env: NodeJS.ProcessEnv = process.env): Configuration {
   const fixture = env.MI_FIXTURE_MODE === '1';
   const provider = z.enum(['brave', 'serpapi']).optional().parse(env.MI_IMAGE_SEARCH_PROVIDER || undefined);
-  const imageSearchKey = provider === 'brave' ? env.BRAVE_SEARCH_API_KEY : provider === 'serpapi' ? env.SERPAPI_API_KEY : undefined;
+  // Brave's public terms restrict evaluating and improving AI services with its results.
+  const imageSearchKey = provider === 'serpapi' ? env.SERPAPI_API_KEY
+    : provider === 'brave' && env.MI_BRAVE_AI_CONTRACT === '1' ? env.BRAVE_SEARCH_API_KEY : undefined;
   const brands = brandsSchema.parse(env.MI_BRANDS_JSON ? JSON.parse(env.MI_BRANDS_JSON) : [
     { id: globalPublication, name: 'MILDINCIDENT' },
   ]);
