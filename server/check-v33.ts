@@ -56,7 +56,8 @@ export async function probeProviderPolicy(config: Configuration, log: (event: Re
         : /[^.!?]{0,65}(?:\$\s*5\b|250\s*(?:search|\/|per month)|free(?: plan| monthly)? credits|free plan|credit card|storing (?:api|search|results)|(?:right|license) to store|stor(?:e|age) (?:the|of) (?:search )?results|otherwise store|terms of use|cache expires|rate limits?|copyright licenses?|search credits)[^.!?]{0,110}/gi;
       const excerpts = [...plain.matchAll(indicator)]
         .slice(0, 30).map(match => match[0].trim());
-      log({ stage: 'v33_provider_policy', url: reply.url, title: $('title').text().slice(0, 130), excerpts, links: [...new Set(links)].slice(0, 8) });
+      const useClause = termsOnly && url.includes('brave.com') ? plain.match(/\(xiii\)\s+use the Search Results[\s\S]{0,1250}?(?=\(xiv\))/i)?.[0] : undefined;
+      log({ stage: 'v33_provider_policy', url: reply.url, title: $('title').text().slice(0, 130), excerpts, useClause, links: [...new Set(links)].slice(0, 8) });
       if (follow) {
         for (const link of [...new Set(links)].slice(0, 2)) await read(link, false);
       }

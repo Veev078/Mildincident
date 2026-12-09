@@ -7,6 +7,7 @@ const compositionCredit = 'Composed with editorial text';
 const supportedLicense = /^https?:\/\/creativecommons\.org\/(?:(publicdomain)\/(zero|mark)\/1\.0|(licenses)\/(by)\/(1\.0|2\.0|2\.5|3\.0|4\.0))(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
 const ownedUploadLicense = 'Creator-owned file';
 const ownedUploadStatement = 'The editor confirmed ownership and the rights to edit and use this upload on commercial social channels.';
+export const hasUsableCredit = (value: string) => Boolean(value.trim() && !/^(?:(?:back|go|return|view|open|visit)\s+(?:to\s+)?(?:the\s+)?(?:profile|photostream|albums?)|photostream|profile|about|albums?|follow|unknown)$/i.test(value.trim()));
 export const privateGrantLicense = 'Creator permission';
 const creditText = {
   en: { heading: 'Image credits', crop: cropCredit, composition: compositionCredit, native: nativeCredit, fit: fitCredit },
@@ -33,7 +34,7 @@ export function canPreview(photo: PhotoEvidence) {
   if (photo.previewAllowed) return true;
   if (rights.kind === 'lead' || !rights.statement) return false;
   const cc = rights.license.match(supportedLicense);
-  return Boolean((cc && (!cc[4] || (photo.creator && photo.creditRole !== 'courtesy'))) || (rights.kind === 'permission' && photo.creator && rights.license === 'Documented social reuse'));
+  return Boolean((cc && (!cc[4] || (hasUsableCredit(photo.creator) && photo.creditRole !== 'courtesy'))) || (rights.kind === 'permission' && photo.creator && rights.license === 'Documented social reuse'));
 }
 
 export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organic' | 'paid' = 'organic'): Rights {
@@ -95,7 +96,7 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organ
     return result('research', 'Research only', 'The recorded terms do not establish reuse with edits for this Instagram draft.');
   }
   const attributionRequired = isPermission || Boolean(cc?.[4]);
-  if (attributionRequired && (!photo.creator || (cc?.[4] && photo.creditRole === 'courtesy'))) {
+  if (attributionRequired && (!hasUsableCredit(photo.creator) || (cc?.[4] && photo.creditRole === 'courtesy'))) {
     return result('attention', 'Needs attention', 'The applicable permission requires a creator credit. Look for the original credited image.');
   }
   if (!hasImage) return result('research', 'Research only', 'The source documents reuse, but the original file still needs to be retrieved.');

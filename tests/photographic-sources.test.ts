@@ -313,7 +313,7 @@ test('Flickr credit can come from the exact original oEmbed record without inher
   let file = 'https://live.staticflickr.com/1/22222_wrong_b.jpg';
   t.mock.method(http, 'get', async () => ({ url: item, contentType: 'text/html', bytes: Buffer.from(
     '<meta property="og:title" content="The Light Study installation"><meta property="og:image" content="' + jpeg + '">' +
-    '<main><a rel="license" href="' + deed + '">CC BY</a></main>',
+    '<main><a href="/photos/maker/">Back to photostream</a><a rel="license" href="' + deed + '">CC BY</a></main>',
   ) }));
   t.mock.method(http, 'json', async (url: URL) => {
     assert.equal(url.pathname, '/services/oembed/');
@@ -323,6 +323,7 @@ test('Flickr credit can come from the exact original oEmbed record without inher
   const sources = new OriginalSources(http);
   const [wrong] = await sources.originals(item, 'Light Study');
   assert.equal(wrong.creator, '');
+  assert.equal(imageRights({ ...wrong, relevance: 'exact', creator: 'Back to photostream' }, true).status, 'attention');
   file = jpeg;
   const [record] = await sources.originals(item, 'Light Study');
   assert.equal(record.creator, 'Credited account');

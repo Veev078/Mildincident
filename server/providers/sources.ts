@@ -1,7 +1,7 @@
 import { load } from 'cheerio';
 import type { Idea, PhotoEvidence, Preset, RightsEvidence, VisualMedia, VisualRelation } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
-import { imageRights } from '../rights.ts';
+import { hasUsableCredit, imageRights } from '../rights.ts';
 import { originalHost, PHOTO_BYTES_MAX, publicUrl, PublicHttp } from './http.ts';
 import { openverseImageSearch, type ImageSearchHit, type ImageSearchProvider, type ImageSearchQuery } from './image-search.ts';
 
@@ -495,11 +495,11 @@ export function flickrOriginal(html: string, source: string, $ = load(stripLayou
     const href = clean(link.attr('href'), source);
     if (!href || !flickrHost(new URL(href)) || !['/photos/' + owner, '/people/' + owner].includes(new URL(href).pathname.replace(/\/$/, ''))) return [];
     const name = limited(link.text(), 180);
-    return name && !/^(?:view (?:profile|photostream)|photostream|profile|about|albums?|follow)$/i.test(name) ? [{ href, name }] : [];
+    return hasUsableCredit(name) ? [{ href, name }] : [];
   });
   const ownerNames = [...new Set(ownerLinks.map(link => link.name))];
-  const creator = limited(meta('author') || $('.owner-name,.photo-owner-name').first().text() || $('[itemprop=creator]').first().text() ||
-    (ownerNames.length === 1 ? ownerNames[0] : ''), 180);
+  const creator = [meta('author'), $('.owner-name,.photo-owner-name').first().text(), $('[itemprop=creator]').first().text(),
+    ownerNames.length === 1 ? ownerNames[0] : ''].map(value => limited(value, 180)).find(hasUsableCredit) || '';
   const description = limited($('.description').first().text() || meta('og:description'), 1200);
   const licenses = [...new Set($('[rel~=license],.photo-license-url,.cc-license').not('nav a,header a,footer a,aside a').slice(0, 20).toArray()
     .map(node => clean($(node).attr('href'), source)).filter(link => /^https:\/\/creativecommons\.org\//i.test(link)))];
@@ -520,7 +520,7 @@ async function flickrCredit(photo: PhotoCandidate, http: PublicHttp) {
   const creator = limited(reply.author_name, 180);
   const author = clean(reply.author_url, photo.source);
   const file = flickrFile(reply.url, photo.source) || flickrFile(reply.thumbnail_url, photo.source);
-  if (reply.type !== 'photo' || !file || file.id !== id || !creator || !author || !flickrHost(new URL(author))) return photo;
+  if (reply.type !== 'photo' || !file || file.id !== id || !hasUsableCredit(creator) || !author || !flickrHost(new URL(author))) return photo;
   return { ...photo, creator, creatorContact: author };
 }
 
@@ -1009,7 +1009,8 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
         date: limited(record.dateCreated || figure?.date, 100),
         description,
       }, rights);
-      if (itemTitle) photo.sourceTitle = itemTitle;
+      const completeTitle = limited(meta('og:title') || $('title').first().text(), 230);
+      if (itemTitle) photo.sourceTitle = completeTitle && contains(visualKey(completeTitle), visualKey(itemTitle)) ? completeTitle : itemTitle;
       if (courtesy && (!credited || courtesyLine.test(credited))) photo.creditRole = 'courtesy';
       const contact = figure?.contact || clean(object(author).url, url);
       if (contact) photo.creatorContact = contact;
@@ -1506,7 +1507,7 @@ export class OriginalSources {
         return records.map(record => {
           const header = visualKey(record.sourceTitle || '');
           const galleryIdentity = [subject, ...aliases].map(visualKey).some(name => name.length > 6 && contains(header, name));
-          const look = normalized(record.title).match(/^(?:look|saida|look de passarela)\s*(\d{1,3})(?: |$)/)?.[1];
+          const look = normalized(record.title).match(/\b(?:look|saida|look de passarela)\s*(\d{1,3})(?: |$)/)?.[1];
           if (!namedProjects.includes(page) || !look || !galleryIdentity || record.pageContextOnly || !record.sourceTitle) return record;
           return { ...record, visualType: 'fashion' as const, documentedCollection: record.source, catalogueItem: 'look-' + look,
             description: [record.description, 'Look ' + look + ' in ' + record.sourceTitle].filter(Boolean).join(' · ').slice(0, 1500) };

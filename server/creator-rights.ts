@@ -1,6 +1,6 @@
 import type { PhotoEvidence, PrivatePermissionInput } from '../shared/domain.ts';
 import { AppError } from './errors.ts';
-import { privateGrantLicense } from './rights.ts';
+import { hasUsableCredit, privateGrantLicense } from './rights.ts';
 
 const plain = (value: string) => value.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '')
   .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -11,7 +11,7 @@ export function recordCreatorGrant(asset: PhotoEvidence, checksum: string | null
     throw new AppError(422, 'permission_original', 'Identify and add the exact original image before recording a private grant.');
   }
   if (asset.rights.flags.length) throw new AppError(422, 'permission_conflict', 'Resolve the source’s conflicting restrictions before recording permission.');
-  if (asset.creator && plain(asset.creator) !== plain(input.holder)) {
+  if (hasUsableCredit(asset.creator) && plain(asset.creator) !== plain(input.holder)) {
     throw new AppError(422, 'permission_holder', 'The sender does not match the credited rights holder for this file.');
   }
   const today = new Date().toISOString().slice(0, 10);
@@ -38,7 +38,7 @@ export function recordCreatorGrant(asset: PhotoEvidence, checksum: string | null
     throw new AppError(422, 'permission_scope', 'Use the rights holder’s grant naming this exact image and the brand, with permission to crop and publish on Instagram. Record any expiry and paid-use restrictions.');
   }
   return {
-    ...asset, creator: asset.creator || input.holder,
+    ...asset, creator: hasUsableCredit(asset.creator) ? asset.creator : input.holder,
     rights: {
       kind: 'private-grant', url: '', license: privateGrantLicense, statement: input.grant, flags: [], checkedAt: new Date().toISOString(),
       privateGrant: { holder: input.holder, recipient, assetHash: checksum, channel: input.channel, use: input.use,

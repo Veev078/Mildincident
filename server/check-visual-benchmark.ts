@@ -103,6 +103,8 @@ export async function checkVisualBenchmark(config: Configuration, store: Store, 
               duplicateDownloads: verified.length - new Set(verified.map(entry => entry.file?.hash)).size,
               publishSize: sufficient.length, documentedReuse: reusable.length, permissionUnresolved: sufficient.length - reusable.length,
               origins: new Set(relevant.map(item => item.sourceName)).size, ms: Math.round(performance.now() - start),
+              ...(!relevant.length && name === 'known original sources' && found.length ? { unmatched: found.slice(0, 4)
+                .map(item => ({ title: item.title, pageTitle: item.sourceTitle, source: item.source })) } : {}),
               evidence: verified.map(({ item, file }) => ({ title: item.title, source: item.source, creator: item.creator,
                 kind: item.visualType, width: file?.width, height: file?.height, license: item.rights.license || undefined })) });
           } catch (error) {
