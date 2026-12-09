@@ -12,6 +12,9 @@ import { globalPublication, brazilPublication } from '../shared/publications.ts'
 import { createApp } from './app.ts';
 import { monitorMemory, privateClient } from './check-runtime.ts';
 import { founderCases, founderStory } from './check-v32.ts';
+import { LiveEditorial } from './providers/editorial.ts';
+import { dedicatedImageSearch, reserveImageSearch } from './providers/image-search.ts';
+import { AppError } from './errors.ts';
 import { documentaryStory } from './check-v33.ts';
 import type { Configuration } from './config.ts';
 import type { Store } from './db.ts';
@@ -21,7 +24,7 @@ import type { UsageLedger } from './usage-ledger.ts';
 type Log = (entry: Record<string, unknown>) => void;
 
 export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log,
-  shutdown?: AbortSignal, version: 'v32' | 'v33' = 'v32') {
+  shutdown?: AbortSignal, version: 'v32' | 'v33' | 'v34' = 'v32') {
   const monitor = monitorMemory();
   const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -31,6 +34,13 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
     const deadline = performance.now() + (saved ? 120_000 : 245_000);
     const work = await mkdtemp(join(tmpdir(), 'mi-' + version + '-'));
     let cleanup = true;
+    let searchesReserved = 0;
+    const indexConfig = version === 'v34' ? config.imageSearch : undefined;
+    const dedicated = indexConfig && dedicatedImageSearch(indexConfig, () => {
+      if (searchesReserved >= 1) throw new AppError(429, 'image_search_quota', 'Verification reached its supplemental index limit.');
+      reserveImageSearch(original, indexConfig);
+      searchesReserved++;
+    });
     try {
       monitor.begin();
       await ledger.run({ operation: 'verification', brandId, presetId: preset.id }, async () => {
@@ -39,7 +49,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
         const { app, store, isIdle } = createApp({
           ...config, databasePath: join(work, 'studio.sqlite'), password, sessionKey: randomBytes(40).toString('hex'),
           allowBuffer: false, bufferToken: undefined, targets: new Map(), imageSearch: undefined,
-        }, { observeDiscovery: (_brand, request, report) => {
+        }, { ...(version === 'v34' ? { editorial: new LiveEditorial(config, dedicated) } : {}), observeDiscovery: (_brand, request, report) => {
           if (report) log({ stage: version + '_discovery_funnel', case: name, preference: request.preference, ...report });
         } });
         const server = createServer(AsyncResource.bind(app));
@@ -51,6 +61,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           const starter = store.presets(brandId).find(item => item.id === id);
           const active = starter ? store.savePreset(brandId, profile, { id, revision: starter.revision }) : store.savePreset(brandId, profile);
           store.tasteContext = original.tasteContext.bind(original);
+          store.creativeGuidance = original.creativeGuidance.bind(original);
           for (const entry of original.list(brandId).slice(0, 35)) {
             if (entry.id !== saved?.id) store.addIdeas(brandId, entry.preset, entry.direction, [{ ...entry.idea, visuals: { ...entry.idea.visuals, preview: undefined } }]);
           }
@@ -94,7 +105,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
               story.creative.captionBasis === 'photos' && [...credits].length <= 2200 && track);
             complete += Number(packaged);
             log({ stage: version + '_package', case: name, title: story.idea.title, before,
-              researches: photoResearch?.state, funnel: photoResearch?.feedback?.stages, unique: assets.length,
+              researches: photoResearch?.state, funnel: photoResearch?.feedback?.stages, indexes: photoResearch?.feedback?.indexes, unique: assets.length,
               relevant: assets.filter(asset => asset.relevance === 'exact' || asset.verifiedContext).length,
               eligible: assets.filter(asset => asset.eligibility.status === 'ready').length,
               sources: [...new Set(assets.filter(asset => asset.relevance === 'exact').map(asset => asset.sourceName))],
@@ -115,7 +126,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
         }
       }, { maxRequests: saved ? 12 : 28, maxUsd: saved ? .14 : .44,
         providerLimits: { deadline, searchRequests: saved ? 4 : 15 }, outcome: value => value,
-        onComplete: cost => log({ ...cost, stage: version + '_cost', case: name, memory: monitor.end() }) });
+        onComplete: cost => log({ ...cost, stage: version + '_cost', case: name, searchesReserved, memory: monitor.end() }) });
     } catch (error) { log({ stage: version + '_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
     finally { if (cleanup) await rm(work, { recursive: true, force: true }); }
   }

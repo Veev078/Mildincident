@@ -4,6 +4,7 @@ import type { TasteContext } from '../../shared/taste.ts';
 
 export type PhotoRunOptions = {
   imageLimit?: number;
+  mode?: 'prepare' | 'research';
   known?: readonly string[];
   onAsset?: (asset: AssetWrite) => void;
   onProgress?: (completed: number, total: number) => void;

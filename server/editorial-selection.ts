@@ -250,11 +250,11 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
 
   // Keep alternatives at each shortlist size. This preserves diversity when a high
   // individual score consumes a shared source or photography slot, with a fixed search bound.
-  type Batch = { entries: Candidate[]; beats: number; quality: number; hasCover: boolean };
+  type Batch = { entries: Candidate[]; beats: number; quality: number; covers: number };
   const order = (a: Batch, b: Batch) => Math.min(4, b.entries.length) - Math.min(4, a.entries.length) ||
-    (prioritiseFrames ? Number(b.hasCover) - Number(a.hasCover) : 0) || b.beats - a.beats || b.entries.length - a.entries.length || b.quality - a.quality;
+    (prioritiseFrames ? b.covers - a.covers : 0) || b.beats - a.beats || b.entries.length - a.entries.length || b.quality - a.quality;
   const batch = (entries: Candidate[]): Batch => ({
-    entries, hasCover: entries.some(({ entry }) => entry.idea.visuals.check === 'ready'), beats: Math.min(3, new Set(entries.map(item => item.sketch.pillar)).size),
+    entries, covers: Math.min(2, entries.filter(({ entry }) => entry.idea.visuals.check === 'ready').length), beats: Math.min(3, new Set(entries.map(item => item.sketch.pillar)).size),
     quality: Math.min(2, new Set(entries.map(item => item.sketch.era)).size) * 3 +
       new Set(entries.map(item => item.sketch.grain)).size + entries.reduce((sum, item) => sum + item.rank, 0) +
       new Set(entries.map(item => item.identity.source)).size * 4 +

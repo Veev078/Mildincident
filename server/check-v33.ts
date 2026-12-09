@@ -29,9 +29,9 @@ export function documentaryStory(store: Store) {
   return typeof row?.id === 'string' && typeof row.brand_id === 'string' ? store.get(row.brand_id, row.id) : undefined;
 }
 
-export async function probeProviderPolicy(config: Configuration, log: (event: Record<string, unknown>) => void, termsOnly = false) {
+export async function probeProviderPolicy(config: Configuration, log: (event: Record<string, unknown>) => void, termsOnly = false, serpOnly = false) {
   const { http } = new LiveEditorial(config).sources;
-  const origins = termsOnly ? ['https://api-dashboard.search.brave.com/documentation/resources/terms-of-service',
+  const origins = serpOnly ? ['https://serpapi.com/legal'] : termsOnly ? ['https://api-dashboard.search.brave.com/documentation/resources/terms-of-service',
     'https://serpapi.com/terms-of-service', 'https://serpapi.com/privacy-policy', 'https://serpapi.com/legal', 'https://openverse.org/terms-of-service']
     : ['https://brave.com/search/api/', 'https://api-dashboard.search.brave.com/app/plans',
       'https://api-dashboard.search.brave.com/terms-of-service', 'https://serpapi.com/pricing', 'https://openverse.org/terms'];
@@ -49,10 +49,10 @@ export async function probeProviderPolicy(config: Configuration, log: (event: Re
         if (!/(?:^|\.)(?:brave\.com|serpapi\.com|openverse\.org)$/.test(address.hostname) || !/\b(pricing|terms|privacy|legal|storage rights)\b/i.test(label)) return [];
         return [address.href];
       });
-      $('script,pre,style,svg').remove();
+      $('script,pre,style,svg,nav,header,footer').remove();
       const plain = $('body').text().replace(/\s+/g, ' ');
       const indicator = termsOnly
-        ? /[^.!?]{0,90}\b(?:cache|caching|cached|storage|store|storing|stored|retain|retention|archiv\w*|redistribut\w*|resale|search results|third party content|terms of use)\b[^.!?]{0,130}/gi
+        ? /[^.!?]{0,90}\b(?:cache|caching|cached|storage|store|storing|stored|retain|retention|archiv\w*|redistribut\w*|resale|search results|third party content|terms of use|third.party|display|intellectual property|copyright|personal data|process\w*|fair use)\b[^.!?]{0,130}/gi
         : /[^.!?]{0,65}(?:\$\s*5\b|250\s*(?:search|\/|per month)|free(?: plan| monthly)? credits|free plan|credit card|storing (?:api|search|results)|(?:right|license) to store|stor(?:e|age) (?:the|of) (?:search )?results|otherwise store|terms of use|cache expires|rate limits?|copyright licenses?|search credits)[^.!?]{0,110}/gi;
       const excerpts = [...plain.matchAll(indicator)]
         .slice(0, 30).map(match => match[0].trim());

@@ -122,11 +122,16 @@ export function visualSearchPlan(idea: Idea, local: boolean) {
   const route = visualRoute(idea);
   const identity = visualIdentity(idea);
   const work = movingImage.test(normalized(idea.subject));
+  const clip = /\b(music video|lyric video|videoclipe)\b/.test(normalized(idea.subject));
+  const specific = clip ? idea.aliases.find(name => visualKey(name).includes(visualKey(identity)) && visualKey(name) !== visualKey(identity)) ||
+    idea.subject.replace(/\b(?:in the|in|no|na|lyric video|music video|videoclipe)\b/gi, ' ').replace(/\s+/g, ' ').trim() : '';
   const query = modelIdentity(idea) || (work ? identity : activity ? [local ? activity.pt : activity.en, place].filter(Boolean).join(' ')
     : idea.kind === 'event' ? [idea.aliases[0] || idea.subject, place].filter(Boolean).join(' ') : idea.aliases[0] || idea.subject);
   return {
     query: (idea.kind === 'object' || idea.kind === 'artwork') ? catalogueNames(idea)[0] || query : query,
-    dedicatedQuery: ['"' + identity.replace(/"/g, '') + '"', work ? local ? 'documentário foto de cena' : 'film still press image' : ''].filter(Boolean).join(' '),
+    dedicatedQuery: ['"' + identity.replace(/"/g, '') + '"',
+      clip ? [visualKey(specific).replace(visualKey(identity), '').trim(), local ? 'videoclipe' : 'music video'].join(' ')
+        : work ? local ? 'filme foto de cena' : 'film still' : ''].filter(Boolean).join(' '),
     shots: [...new Set([shot, coverQuestion, concernsDigitalArtifact(idea) ? 'Original file or a documented period display' :
       activity ? 'A wider frame of the activity and its setting' : route?.supporting || 'A second view that shows the documented detail in use'].filter((value): value is string => Boolean(value)))],
   };

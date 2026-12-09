@@ -32,6 +32,13 @@ const server = app.listen(config.port, config.host, () => {
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
+      if (release.visual === 'v34-workflow') {
+        const { probeProviderPolicy } = await import('./check-v33.ts');
+        await probeProviderPolicy(config, log, true, true);
+        const { checkV32Workflow } = await import('./check-v32-workflow.ts');
+        await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, 'v34');
+        return;
+      }
       if (release.visual === 'v34-paired') {
         const { checkVisualBenchmark } = await import('./check-visual-benchmark.ts');
         await checkVisualBenchmark(config, store, usage, log, runtimeShutdown.signal, true,

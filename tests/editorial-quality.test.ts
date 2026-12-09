@@ -350,3 +350,47 @@ test('Discover decodes an article image but keeps it a research lead when the sp
   assert.equal(report?.coverVision, 1);
   assert.equal(report?.confirmedCovers, 0);
 });
+
+test('Prepare reuses a rich original gallery before searching elsewhere and More like this still asks for alternatives', async t => {
+  let searches = 0;
+  const index = { name: 'serpapi' as const, search: async () => { searches++; return []; } };
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }), index);
+  const idea = { ...base, kind: 'person' as const, subject: 'Ana Meridian', aliases: [], date: '', place: '',
+    visuals: { ...base.visuals, coverSource: source, leads: [{ url: source, note: 'Original gallery' }] } };
+  const frames = Array.from({ length: 4 }, (_, i) => ({ ...fixturePhoto(idea, 0),
+    source, title: idea.subject, imageUrl: source + '/' + i + '.jpg' }));
+  const scout = t.mock.method(live.model, 'leads', async () => []);
+  t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'searchIndex', async () => []);
+  const open = t.mock.method(live.sources, 'originals', async () => frames);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
+  const opts = { imageLimit: 0, known: [frames[0].imageUrl] };
+  await live.photos(storyFor(idea), '', frames[0], { ...opts, mode: 'prepare' });
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(scout.mock.callCount(), 0);
+  assert.equal(searches, 0);
+  await live.photos(storyFor(idea), '', frames[0], opts);
+  assert.equal(scout.mock.callCount(), 1);
+});
+
+test('supplemental search opens documented source pages and keeps a blocked lead for review', async t => {
+  const indexed = 'https://culture.example.org/ana-meridian';
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }), { name: 'serpapi',
+    search: async input => {
+      assert.equal(input.language, 'pt-BR');
+      return [{ page: indexed, title: 'Ana Meridian', file: indexed + '/indexed.jpg', creator: '', tags: '' }];
+    } });
+  const idea = { ...base, kind: 'person' as const, subject: 'Ana Meridian', aliases: [], date: '', place: '',
+    visuals: { ...base.visuals, leads: [], coverSource: undefined } };
+  t.mock.method(live.model, 'leads', async () => []);
+  t.mock.method(live.sources, 'searchIndex', async () => []);
+  t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
+  t.mock.method(live.sources, 'originals', async (page: string) => { assert.equal(page, indexed); throw new Error('Page unavailable'); });
+  const get = t.mock.method(live.sources.http, 'get', async () => { throw new Error('No indexed file should be fetched'); });
+  const found = await live.photos(storyFor(idea), '', undefined);
+  assert.equal(get.mock.callCount(), 0);
+  assert.equal(found.assets[0]?.evidence.fileState, 'unavailable');
+  assert.equal(found.assets[0]?.evidence.source, indexed);
+  assert.equal(found.feedback.indexes?.[0]?.provider, 'serpapi');
+});

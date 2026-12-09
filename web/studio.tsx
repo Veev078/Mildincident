@@ -494,7 +494,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
             <ul>{feedback.queries.map(query => <li key={query}>{query}</li>)}</ul>
           </details>}
           {recommended.length > 0 && activeTab === 'ready' && <details className="research-details sequence-guide">
-            <summary>Recommended sequence · {recommended.length} {recommended.length === 1 ? 'image' : 'images'}</summary>
+            <summary>{recommended.length === 1 && ready.length === 1 ? 'Current lead · 1 cleared image' : `Recommended sequence · ${recommended.length} ${recommended.length === 1 ? 'image' : 'images'}`}</summary>
+            {recommended.length === 1 && ready.length === 1 && <p>Use this image on its own or look for additional cleared photographs.</p>}
             <ol>{recommended.map(({ id, title, role, reason, treatment, observation, edit }) => <li key={id}>
               <strong>{role} · {title}</strong><p>{reason} {observation} {edit || treatment}</p>
             </li>)}</ol>

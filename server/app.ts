@@ -112,7 +112,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.delete('/api/session', (_req, res) => { auth.logout(res); });
   app.get('/api/verification/carousel/:file', (req, res) => {
     const file = String(req.params.file);
-    if (process.env.MI_RENDER_STAGING !== '1' || !/^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9]|v33-(?:global|brasil)-[12]-[1-9])\.jpg$/.test(file)) return res.sendStatus(404);
+    if (process.env.MI_RENDER_STAGING !== '1' || !/^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9]|v3[34]-(?:global|brasil)-[12]-[1-9])\.jpg$/.test(file)) return res.sendStatus(404);
     const path = resolve(dirname(config.databasePath), '.mildincident-v31-photo-proof', file);
     if (!existsSync(path)) return res.sendStatus(404);
     res.sendFile(path);

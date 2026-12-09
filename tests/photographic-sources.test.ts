@@ -594,3 +594,13 @@ test('the exact architecture project pairs gallery derivatives and credits witho
   assert.equal(record.creatorContact, photographer);
   assert.equal(imageRights({ ...record, relevance: 'exact', vision: true }, true).status, 'research');
 });
+
+test('local moving-image queries keep the performer and use the appropriate visual vocabulary', () => {
+  const clip = { ...idea, kind: 'artwork' as const, subject: 'Gretchen in the Swish Swish lyric video',
+    aliases: ['Swish Swish', 'Katy Perry Gretchen Swish Swish'] };
+  const search = visualSearchPlan(clip, true).dedicatedQuery;
+  assert.match(search, /"Swish Swish"/);
+  assert.match(search, /gretchen/i);
+  assert.match(search, /videoclipe/);
+  assert.doesNotMatch(search, /document/);
+});

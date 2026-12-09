@@ -19,3 +19,25 @@ test('the discovery controls stay separate and usable at desktop and mobile widt
     await expect(language).toHaveValue('pt-BR');
   }
 });
+
+test('Discover submits Visual-first and Story-first from the same controls', async ({ page }) => {
+  await page.goto('/discover');
+  await page.getByLabel('Studio password').fill('fixture-browser-password');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('link', { name: 'Intelligence' }).click();
+  await page.getByRole('button', { name: 'New publication' }).click();
+  await page.getByLabel('Workspace name').fill('Discovery preference fixture');
+  await page.getByRole('button', { name: 'Create publication' }).click();
+  await expect(page.getByRole('combobox', { name: 'Publication', exact: true }).locator('option:checked')).toHaveText('Discovery preference fixture');
+  await page.getByRole('link', { name: 'Discover', exact: true }).click();
+  for (const preference of ['visual-first', 'story-first']) {
+    await page.getByLabel('Discovery preference').selectOption(preference);
+    await page.getByLabel(/Custom direction/).fill('Preference verification ' + preference);
+    const submitted = page.waitForResponse(response => /\/api\/brands\/[^/]+\/discover$/.test(response.url())
+      && response.request().method() === 'POST');
+    await page.getByRole('button', { name: /Find stories|Generate more ideas/ }).click();
+    const response = await submitted;
+    expect(response.request().postDataJSON().preference).toBe(preference);
+    expect(response.status()).toBe(201);
+  }
+});

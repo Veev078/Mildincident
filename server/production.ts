@@ -10,7 +10,7 @@ import type { UsageLedger } from './usage-ledger.ts';
 
 export const rightsOrder = { ready: 0, attention: 1, research: 2 };
 const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
-const visualResearchVersion = 3;
+const visualResearchVersion = 4;
 
 export class StudioProduction {
   readonly store: Store;
@@ -93,7 +93,7 @@ export class StudioProduction {
     return recovered;
   }
 
-  photos(story: Story, direction: string, example?: PhotoEvidence) {
+  photos(story: Story, direction: string, example?: PhotoEvidence, mode: 'prepare' | 'research' = 'research') {
     this.store.assertWritable(story);
     const job = this.once(story.id + '/photos', () => this.track(story, 'photos', async () => {
       let progress: PhotoResearchProgress = { state: 'running', completed: 0, message: 'Finding original sources.', engine: visualResearchVersion };
@@ -116,7 +116,7 @@ export class StudioProduction {
       };
       try {
         const result = await this.editorial.photos(story, direction, example, {
-          known, onAsset, taste: this.store.tasteContext(story.brandId, story.presetId, 'photography', story.idea.subject + ' ' + direction),
+          mode, known, onAsset, taste: this.store.tasteContext(story.brandId, story.presetId, 'photography', story.idea.subject + ' ' + direction),
           onProgress: (completed, total) => record({ completed, total, message: 'Checking original images.' }),
         });
         for (const asset of result.assets) onAsset(asset);
@@ -217,7 +217,7 @@ export class StudioProduction {
       if (openResearch || savedResearch?.state !== 'complete' || legacyShortfall) {
         const seeded = before.find(asset => asset.eligibility.status === 'ready' &&
           (asset.source === current.idea.visuals.coverSource || current.media.slides.some(slide => slide.id === asset.id)));
-        try { await (openResearch || this.photos(current, '', seeded)); }
+        try { await (openResearch || this.photos(current, '', seeded, 'prepare')); }
         catch (error) {
           if (!picked && !initial.slides.length && !suggestedSequence(this.store.assetList(story.id), current.media.frame, current.idea).slides.length) throw error;
           interrupted = true;

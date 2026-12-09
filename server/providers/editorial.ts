@@ -45,7 +45,7 @@ export type DiscoveryReport = {
   rawLeads: number; citedLeads?: number; sourceRecoveredLeads?: number; uniqueLeads: number; developedLeads: number; screenedOutLeads: number; scoutFailures: number;
   visualLeads: number; leadSources: number;
   grounded: number; duplicates: number; assessed: number; passed: number; held: number; rejected: number;
-  excerpts: number; independentlyVerified: number; originalsChecked: number; coverAttempts: number; coverFiles: number; visualIndexLookups?: number; coverVision: number;
+  excerpts: number; independentlyVerified: number; originalsChecked: number; coverAttempts: number; coverFiles: number; visualIndexLookups?: number; coverVision: number; dedicatedCoverLookups?: number; dedicatedCoverOutcome?: string;
   confirmedCovers: number; eligibleCovers: number; catalogueLookups?: number; excellent: number; elapsedMs: number;
   scoutMs: number; developmentMs: number; reviewMs: number; feasibilityMs: number;
   pathways?: ReturnType<typeof sourcePathways>;
@@ -95,6 +95,35 @@ export class LiveEditorial implements EditorialProvider {
     return inspectImage(reply.bytes, { ...stripCandidateHints(photo), imageUrl: reply.url }, true);
   }
 
+  private classifyOriginal(idea: Idea, original: PhotoCandidate, hints: IndexHint[] = []) {
+    const { subject, relevance, matchNote, visualRelation } = identify(idea, original);
+    const context = relevance === 'uncertain' ? sceneContext(subject, original) : undefined;
+    const indexedSize = hints.find(hint => originalPageKey(hint.file) === originalPageKey(original.imageUrl!))?.dimensions;
+    const photo: PhotoCandidate = { ...original, ...preserveArtworkRights(subject, original),
+      sourceSize: original.sourceSize || indexedSize, relevance: context ? 'contextual' : relevance,
+      verifiedContext: context, visualRelation,
+      matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
+      itemSubject: idea.commission?.items.length && relevance === 'exact' ? subject.subject : undefined };
+    return { subject, photo, indexedSize };
+  }
+
+  private async downloadBest(photo: PhotoCandidate, alternates: string[], reserveVariant: () => boolean) {
+    const preferAlternates = photo.sourceSize && !editorialResolution(photo.sourceSize.width, photo.sourceSize.height);
+    const files = preferAlternates ? [...alternates, photo.imageUrl!] : [photo.imageUrl!, ...alternates];
+    let image: AssetWrite | undefined;
+    let failure: unknown;
+    for (const file of files) {
+      if (file !== photo.imageUrl && (photo.pageContextOnly || !reserveVariant())) continue;
+      try {
+        const result = await this.download(photo, file);
+        if (!image || Math.min(result.width, result.height) > Math.min(image.width, image.height)) image = result;
+        if (editorialResolution(image.width, image.height)) break;
+      } catch (error) { failure ||= error; }
+    }
+    if (!image) throw failure;
+    return image;
+  }
+
   private async assessCover(idea: PitchedIdea, preset: Preset, report: DiscoveryReport, fileBudget: number, save?: (asset: AssetWrite) => void): Promise<PitchedIdea> {
     const itemPages = idea.commission.items.flatMap(item => item.evidenceUrls);
     const pages = [...new Set([...idea.visuals.leads.map(lead => lead.url), ...itemPages, ...idea.commission.sketch.hingeSources])]
@@ -125,23 +154,35 @@ export class LiveEditorial implements EditorialProvider {
       catch { /* Existing original sources still get considered. */ }
     }
 
-    const imageMaker = normalized(idea.commission.sketch.imageMaker || '');
-    const matching = new Map<string, { photo: PhotoCandidate; subject: Idea }>();
-    for (const found of records) {
-      const record = { ...found, ...preserveArtworkRights(idea, found) };
-      if (!record.imageUrl) continue;
-      const { subject, relevance, matchNote, visualRelation } = identify(idea, record);
-      const context = relevance === 'uncertain' ? sceneContext(subject, record) : undefined;
-      if (relevance === 'rejected') continue;
-      if (matching.get(record.imageUrl)?.photo.relevance === 'exact') continue;
-      matching.set(record.imageUrl, { subject, photo: { ...record, relevance: context ? 'contextual' : relevance,
-        verifiedContext: context, visualRelation, matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote } });
+    const dedicated = this.sources.dedicated;
+    const hints: IndexHint[] = [];
+    if (dedicated && !report.dedicatedCoverLookups && report.coverAttempts < fileBudget && !records.some(record => {
+      const { photo } = this.classifyOriginal(idea, record);
+      return imageRights(photo, true).status === 'ready';
+    })) {
+      report.dedicatedCoverLookups = 1;
+      try {
+        const local = preset.researchLanguages.includes('pt-BR');
+        const plan = visualSearchPlan(idea, local);
+        const links = await this.sources.searchImages(dedicated, { query: plan.dedicatedQuery,
+          language: local ? 'pt-BR' : preset.researchLanguages[0] }, visualIdentity(idea), items => hints.push(...items));
+        const checked = await Promise.allSettled(links.filter(url => !pages.some(page => originalPageKey(page) === originalPageKey(url)))
+          .slice(0, 2).map(url => this.sources.originals(url, idea.subject, true, [visualIdentity(idea), ...idea.aliases])));
+        records.push(...checked.flatMap(row => row.status === 'fulfilled' ? row.value : []));
+        report.dedicatedCoverOutcome = checked.length ? 'sources_opened' : 'no_additional_sources';
+      } catch (error) {
+        report.dedicatedCoverOutcome = error instanceof AppError ? error.code : 'image_search_unavailable';
+      }
     }
-    const candidateRank = ({ photo }: { photo: PhotoEvidence }) =>
-      (photo.relevance === 'exact' ? 6 : photo.relevance === 'contextual' ? 3 : 0) +
-      ((photo.relevance === 'exact' || photo.verifiedContext) && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready' ? 5 : 0) +
-      (imageMaker && normalized(photo.creator) === imageMaker ? 1 : 0);
-    const options = [...matching.values()].sort((a, b) => candidateRank(b) - candidateRank(a)).slice(0, 2);
+    const matching = new Map<string, ReturnType<LiveEditorial['classifyOriginal']>>();
+    for (const found of records) {
+      if (!found.imageUrl) continue;
+      const candidate = this.classifyOriginal(idea, found, hints);
+      const key = originalPageKey(found.imageUrl);
+      if (candidate.photo.relevance === 'rejected' || matching.get(key)?.photo.relevance === 'exact') continue;
+      matching.set(key, candidate);
+    }
+    const options = orderPhotoCandidates([...matching.values()]).slice(0, 2);
     let best: Cover | undefined;
     let research: Cover | undefined;
     for (const { photo: record, subject } of options) {
@@ -149,13 +190,11 @@ export class LiveEditorial implements EditorialProvider {
       report.coverAttempts++;
       try {
         const cover = await imageWork.run('cover', async (): Promise<Cover | undefined> => {
-          let photo = await this.download(record).catch(() => null);
-          if ((!photo || !editorialResolution(photo.width, photo.height)) && record.alternateFiles?.[0] && report.coverAttempts < fileBudget) {
+          const photo = await this.downloadBest(record, record.alternateFiles?.slice(0, 1) || [], () => {
+            if (report.coverAttempts >= fileBudget) return false;
             report.coverAttempts++;
-            const variant = await this.download(record, record.alternateFiles[0]).catch(() => null);
-            if (variant && (!photo || Math.min(variant.width, variant.height) > Math.min(photo.width, photo.height))) photo = variant;
-          }
-          if (!photo) return;
+            return true;
+          });
           report.coverFiles++;
           if (!photo.bytes) return;
           research ||= { check: 'research', strength: 'limited', coverSource: record.source };
@@ -203,15 +242,11 @@ export class LiveEditorial implements EditorialProvider {
   private async commissionFrames(request: DiscoveryRequest, report: NonNullable<DiscoveryReport['visualIntake']>) {
     const territories = visualTerritories(request);
     const queries = territories.slice(0, 2);
-    const dedicated = queries[0] && !request.direction.trim() ? this.sources.dedicated : undefined;
-    report.queries = queries.length + Number(Boolean(queries[0])) + Number(Boolean(dedicated));
+    report.queries = queries.length * 2;
     const results = await Promise.all([
       ...queries.map(query => this.sources.catalogueFrames(query).catch(() => [])),
-      ...(queries[0] ? [this.sources.searchIndex(queries[0], queries[0]).then(links => Promise.all(links.slice(0, 2)
-        .map(link => this.sources.originals(link, queries[0], true).catch(() => [])))).then(rows => rows.flat()).catch(() => [])] : []),
-      ...(dedicated ? [this.sources.searchImages(dedicated,
-        { query: queries[0], language: request.preset.researchLanguages[0] }, queries[0]).then(links => Promise.all(links.slice(0, 2)
-        .map(link => this.sources.originals(link, queries[0], true).catch(() => [])))).then(items => items.flat()).catch(() => [])] : []),
+      ...queries.map(query => this.sources.searchIndex(query, query).then(links => Promise.all(links.slice(0, 2)
+        .map(link => this.sources.originals(link, query, true).catch(() => [])))).then(rows => rows.flat()).catch(() => [])),
     ]);
     const prior = new Set((request.history || []).flatMap(item => [item.subject, ...(item.aliases || [])]).map(normalized));
     const usedCovers = new Set((request.history || []).flatMap(item => item.coverSource ? [originalPageKey(item.coverSource)] : []));
@@ -238,11 +273,7 @@ export class LiveEditorial implements EditorialProvider {
       if (attempted.has(key) || attempted.size >= 7 || ready.size >= 4 || bytes >= 8 * 1024 * 1024) continue;
       attempted.add(key);
       const asset = await imageWork.run('cover', async () => {
-        let file = await this.download(candidate).catch(() => null);
-        if ((!file || !editorialResolution(file.width, file.height)) && candidate.alternateFiles?.[0]) {
-          const original = await this.download(candidate, candidate.alternateFiles[0]).catch(() => null);
-          if (original && (!file || Math.min(original.width, original.height) > Math.min(file.width, file.height))) file = original;
-        }
+        const file = await this.downloadBest(candidate, candidate.alternateFiles?.slice(0, 1) || [], () => true);
         if (!file?.bytes) return null;
         report.downloads++;
         if (!editorialResolution(file.width, file.height)) return null;
@@ -504,8 +535,9 @@ export class LiveEditorial implements EditorialProvider {
           report.wideningError = error instanceof AppError ? error.code : 'unexpected';
         }
       }
-      const missing = wideningFor(selectIdeas(pool, history, broad, eraScoped, prioritiseFrames), broad, eraScoped);
-      if (missing && !hasImageBrief) {
+      const firstShortlist = selectIdeas(pool, history, broad, eraScoped, prioritiseFrames);
+      const missing = wideningFor(firstShortlist, broad, eraScoped);
+      if (missing && (!hasImageBrief || firstShortlist.length < 4)) {
         report.widened = true;
         try { await run(missing); }
         catch (error) {
@@ -538,7 +570,7 @@ export class LiveEditorial implements EditorialProvider {
 
   async photos(story: Story, direction: string, example: PhotoEvidence | undefined, options: PhotoRunOptions | number = {}) {
     const started = performance.now();
-    const { imageLimit = 14, known, onAsset, onProgress, taste } = typeof options === 'number' ? { imageLimit: options } : options;
+    const { imageLimit = 14, known, onAsset, onProgress, taste, mode } = typeof options === 'number' ? { imageLimit: options } : options;
     const subjects = subjectsFor(story.idea);
     const sourceLink = /^https?:\/\/\S+$/i.test(direction.trim()) ? direction.trim() : '';
     if (sourceLink && !originalHost(sourceLink, story.idea.subject)) {
@@ -575,18 +607,43 @@ export class LiveEditorial implements EditorialProvider {
         throw error;
       } finally { indexes.push({ provider: provider.name, results, pages, outcome, ms: Math.round(performance.now() - start) }); }
     };
+    const aliases = subjects.flatMap(subject => [visualIdentity(subject), ...subject.aliases]).slice(0, 10);
+    const initial = story.idea.visuals.leads.map(lead => lead.url).filter(url => originalHost(url, story.idea.subject));
+    const firstHand = [...new Set([...(story.idea.commission?.sketch?.hingeSources || []), ...story.idea.sources.map(source => source.url)])]
+      .filter(url => originalHost(url, story.idea.subject)).slice(0, 4);
+    const checkedCover = [...new Set([example?.source, story.idea.visuals.coverSource].filter((url): url is string => Boolean(url)))];
+    const verified = new Set(known?.map(originalPageKey) || []);
+    const matchesKnown = (photo: PhotoCandidate) => [photo.imageUrl!, ...photo.alternateFiles || []].some(url => verified.has(originalPageKey(url)));
+    const promisingToClear = (photo: PhotoCandidate) => !matchesKnown(photo) &&
+      (photo.relevance === 'exact' || photo.verifiedContext) && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready' &&
+      (!photo.sourceSize || editorialResolution(photo.sourceSize.width, photo.sourceSize.height) || Boolean(photo.alternateFiles?.length) ||
+        photo.medium === 'digital-artifact');
+    const reading = new Map<string, Promise<PhotoCandidate[]>>();
+    const open = (page: string) => {
+      const key = originalPageKey(page);
+      let records = reading.get(key);
+      if (!records) {
+        records = this.sources.originals(page, story.idea.subject, true, aliases);
+        reading.set(key, records);
+      }
+      return records;
+    };
+    const hasLocalChoice = async (catalogued: PhotoCandidate[]) => {
+      if (direction || (example && mode !== 'prepare')) return false;
+      const existing = await Promise.allSettled([...new Set([...checkedCover, ...initial, ...firstHand])].slice(0, 2).map(open));
+      const clearable = [...catalogued, ...existing.flatMap(row => row.status === 'fulfilled' ? row.value : [])]
+        .filter(photo => photo.imageUrl && promisingToClear(this.classifyOriginal(story.idea, photo).photo));
+      return new Set(clearable.map(photo => originalPageKey(photo.imageUrl!))).size >= 3;
+    };
     const catalogueFirst = subjects.length === 1 && !direction && !example && ['object', 'artwork'].includes(primary.kind);
     const catalogued = catalogueFirst ? this.sources.reusableCatalogue(primary, local).catch(() => []) : Promise.resolve([]);
     const seed = !sourceLink && (example?.source || story.idea.visuals.coverSource);
     const neighbours = seed ? this.sources.neighbouringFrames(seed).catch(() => []) : Promise.resolve([]);
     const tasks = sourceLink ? [] : [
       { name: 'AI source search', run: this.model.searchPaused()
-        ? Promise.resolve([] as string[]) : catalogued.then(records => records.length >= 2
+        ? Promise.resolve([] as string[]) : catalogued.then(hasLocalChoice).then(enough => enough
           ? [] : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url))) },
       ...subjects.map(subject => ({ name: 'Original archive catalogue', run: this.sources.searchArchive(subject, story.preset) })),
-      ...(this.sources.dedicated ? [{ name: 'Dedicated image search', run: lookup(this.sources.dedicated,
-        { query: plans[0].dedicatedQuery, language: story.preset.researchLanguages[0], creator: byline },
-        visualIdentity(primary)) }] : []),
       ...subjects.slice(0, 3).map((subject, index) => ({ name: 'Openverse source index', run: this.sources.searchIndex(
         plans[index].query, visualIdentity(subject), undefined, noteHints,
       ) })),
@@ -596,10 +653,6 @@ export class LiveEditorial implements EditorialProvider {
     ];
     const found = await Promise.allSettled(tasks.map(task => task.run));
     const unavailable = found.flatMap((result, i) => result.status === 'rejected' ? [tasks[i].name] : []);
-    const initial = story.idea.visuals.leads.map(lead => lead.url).filter(url => originalHost(url, story.idea.subject));
-    const firstHand = [...new Set([...(story.idea.commission?.sketch?.hingeSources || []), ...story.idea.sources.map(source => source.url)])]
-      .filter(url => originalHost(url, story.idea.subject)).slice(0, 4);
-    const checkedCover = [...new Set([example?.source, story.idea.visuals.coverSource].filter((url): url is string => Boolean(url)))];
     const grounded = found.map(result => result.status === 'fulfilled' ? result.value : []);
     const queues = sourceLink ? [[sourceLink]] : [checkedCover, initial, firstHand, grounded[0], ...grounded.slice(1), story.idea.commission?.items.flatMap(item => item.evidenceUrls) || []];
     const pages = new Set<string>();
@@ -615,9 +668,6 @@ export class LiveEditorial implements EditorialProvider {
         if (queue[i]) addPage(queue[i]);
         if (pages.size >= 16) break;
       }
-    }
-    if (!pages.size && unavailable.length === found.length) {
-      throw new AppError(503, 'photo_research_unavailable', 'Original photo research is unavailable. Retry or add a documented original source.');
     }
     const stages: NonNullable<ResearchFeedback['stages']> = {
       pageFailures: 0, records: 0, downloaded: 0, imageFailures: 0, undersized: 0, visionChecks: 0, visionFailures: 0, exact: 0, ready: 0,
@@ -643,14 +693,9 @@ export class LiveEditorial implements EditorialProvider {
     const urls = [...pages];
     const rememberOriginal = (original: PhotoCandidate, hints: IndexHint[] = []) => {
       if (!original.imageUrl) return;
-      const { subject, relevance, matchNote, visualRelation } = identify(story.idea, original);
-      const context = relevance === 'uncertain' ? sceneContext(subject, original) : undefined;
-      const match = hints.find(hint => originalPageKey(hint.file) === originalPageKey(original.imageUrl!));
-      if (match) stages.visualIndexMatches = (stages.visualIndexMatches || 0) + 1;
-      const photo = { ...original, ...preserveArtworkRights(subject, original), sourceSize: original.sourceSize || match?.dimensions,
-        relevance: context ? 'contextual' as const : relevance, verifiedContext: context, visualRelation,
-        matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
-        itemSubject: subjects.length > 1 && relevance === 'exact' ? subject.subject : undefined };
+      const { subject, photo, indexedSize } = this.classifyOriginal(story.idea, original, hints);
+      if (indexedSize) stages.visualIndexMatches = (stages.visualIndexMatches || 0) + 1;
+      const { relevance } = photo;
       const key = originalPageKey(original.imageUrl);
       const prior = originals.get(key)?.photo;
       if (!prior || (prior.relevance !== 'exact' && relevance === 'exact') ||
@@ -658,40 +703,55 @@ export class LiveEditorial implements EditorialProvider {
         originals.set(key, { photo, subject });
       }
     };
-    for (let offset = 0; offset < urls.length; offset += 3) {
-      const opened = await Promise.allSettled(urls.slice(offset, offset + 3).map(page =>
-        this.sources.originals(page, story.idea.subject, !direction && !example, subjects.flatMap(subject => [visualIdentity(subject), ...subject.aliases]).slice(0, 10))));
-      for (const [index, result] of opened.entries()) {
-        const page = urls[offset + index];
-        const sourceNote = sourceNotes.get(originalPageKey(page));
-        if (result.status === 'rejected') {
-          stages.pageFailures++;
-          if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'This original source could not be opened. Use the original link to check access.', true)));
-          continue;
-        }
-        if (!result.value.length) {
-          stages.noOriginal = (stages.noOriginal || 0) + 1;
-          if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'The source was reachable without an identifiable public image file.')));
-        }
-        for (const original of result.value) {
-          const hints = [...(indexHints.get(originalPageKey(urls[offset + index])) || []),
-            ...(indexHints.get(originalPageKey(original.source)) || [])];
-          rememberOriginal(original, hints);
+    const readPages = async (urls: string[]) => {
+      for (let offset = 0; offset < urls.length; offset += 3) {
+        const opened = await Promise.allSettled(urls.slice(offset, offset + 3).map(open));
+        for (const [index, result] of opened.entries()) {
+          const page = urls[offset + index];
+          const sourceNote = sourceNotes.get(originalPageKey(page));
+          if (result.status === 'rejected') {
+            stages.pageFailures++;
+            if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'This original source could not be opened. Use the original link to check access.', true)));
+            continue;
+          }
+          if (!result.value.length) {
+            stages.noOriginal = (stages.noOriginal || 0) + 1;
+            if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'The source was reachable without an identifiable public image file.')));
+          }
+          for (const original of result.value) {
+            const hints = [...(indexHints.get(originalPageKey(urls[offset + index])) || []),
+              ...(indexHints.get(originalPageKey(original.source)) || [])];
+            rememberOriginal(original, hints);
+          }
         }
       }
-    }
+    };
+    await readPages(urls);
     const earlyRecords = await catalogued;
     if (earlyRecords.length) stages.catalogueMatches = earlyRecords.length;
     for (const record of earlyRecords) rememberOriginal(record);
     for (const record of await neighbours) rememberOriginal(record);
-    const verified = new Set(known?.map(originalPageKey) || []);
-    const matchesKnown = (photo: PhotoCandidate) => [photo.imageUrl!, ...photo.alternateFiles || []].some(url => verified.has(originalPageKey(url)));
-    if (!sourceLink && !catalogueFirst && subjects.length === 1 && [...originals.values()].filter(({ photo }) => !matchesKnown(photo) &&
-      (photo.relevance === 'exact' || photo.verifiedContext) && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready' &&
-      (!photo.sourceSize || editorialResolution(photo.sourceSize.width, photo.sourceSize.height))).length < 2) {
+    const originalChoices = () => [...originals.values()].filter(({ photo }) => promisingToClear(photo)).length;
+    if (!sourceLink && !catalogueFirst && subjects.length === 1 && originalChoices() < 2) {
       const records = await this.sources.reusableCatalogue(primary, local).catch(() => { unavailable.push('Reusable visual catalogue'); return []; });
       if (records.length) stages.catalogueMatches = records.length;
       for (const record of records) rememberOriginal(record);
+    }
+    const dedicated = this.sources.dedicated;
+    if (dedicated && !sourceLink && originalChoices() < 3) {
+      try {
+        const language = local ? 'pt-BR' : story.preset.researchLanguages[0];
+        const links = await lookup(dedicated, { query: plans[0].dedicatedQuery, language, creator: byline }, visualIdentity(primary));
+        const additional = links.filter(page => !canonicalPages.has(originalPageKey(page))).slice(0, 3);
+        for (const page of additional) {
+          addPage(page);
+          sourceNotes.set(originalPageKey(page), 'Indexed source lead for ' + visualIdentity(primary));
+        }
+        await readPages(additional);
+      } catch { unavailable.push('Dedicated image search'); }
+    }
+    if (!pages.size && !originals.size && unavailable.length >= found.length) {
+      throw new AppError(503, 'photo_research_unavailable', 'Original photo research is unavailable. Retry or add a documented original source.');
     }
     stages.records = originals.size;
     const classified = orderPhotoCandidates([...originals.values()].filter(({ photo }) => !matchesKnown(photo)), story.idea.visuals.coverSource);
@@ -719,22 +779,11 @@ export class LiveEditorial implements EditorialProvider {
       try {
         inspected = await imageWork.run('research', async () => {
         const alternates = (photo.alternateFiles || []).filter(file => !verified.has(originalPageKey(file))).slice(0, 2);
-        const undersizedLead = photo.sourceSize && !editorialResolution(photo.sourceSize.width, photo.sourceSize.height);
-        const urls = undersizedLead ? [...alternates, photo.imageUrl!] : [photo.imageUrl!, ...alternates];
-        let image: AssetWrite | undefined;
-        let failure: unknown;
-        for (const file of urls) {
-          if (file !== photo.imageUrl) {
-            if (photo.pageContextOnly || (stages.variantFetches || 0) >= variantLimit) continue;
-            stages.variantFetches = (stages.variantFetches || 0) + 1;
-          }
-          try {
-            const result = await this.download(photo, file);
-            if (!image || Math.min(result.width, result.height) > Math.min(image.width, image.height)) image = result;
-            if (editorialResolution(image.width, image.height)) break;
-          } catch (error) { failure ||= error; }
-        }
-        if (!image) throw failure;
+        const image = await this.downloadBest(photo, alternates, () => {
+          if ((stages.variantFetches || 0) >= variantLimit) return false;
+          stages.variantFetches = (stages.variantFetches || 0) + 1;
+          return true;
+        });
         stages.downloaded++;
         const small = !editorialResolution(image.width, image.height);
         if (small) stages.undersized++;
