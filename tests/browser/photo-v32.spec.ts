@@ -31,7 +31,7 @@ test('Discover submits Visual-first and Story-first from the same controls', asy
   await expect(page.getByRole('combobox', { name: 'Publication', exact: true }).locator('option:checked')).toHaveText('Discovery preference fixture');
   await page.getByRole('link', { name: 'Discover', exact: true }).click();
   for (const preference of ['visual-first', 'story-first']) {
-    await page.getByLabel('Discovery preference').selectOption(preference);
+    await page.getByLabel('Discovery preference', { exact: true }).selectOption(preference);
     await page.getByLabel(/Custom direction/).fill('Preference verification ' + preference);
     const submitted = page.waitForResponse(response => /\/api\/brands\/[^/]+\/discover$/.test(response.url())
       && response.request().method() === 'POST');

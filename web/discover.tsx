@@ -116,7 +116,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
           <button className="button quiet" type="button" disabled={working} onClick={() => setEditor('new')}><Plus size={14} /> New preset</button>
         </div>
         <div className="brief-language"><label>Discovery preference
-          <select value={preference} disabled={working} onChange={event => changeBrief({ preference: event.target.value as Brief['preference'] })}>
+          <select aria-label="Discovery preference" value={preference} disabled={working} onChange={event => changeBrief({ preference: event.target.value as Brief['preference'] })}>
             <option value="automatic">Automatic</option><option value="visual-first">Visual-first</option><option value="story-first">Story-first</option>
           </select>
         </label>
