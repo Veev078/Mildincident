@@ -320,10 +320,11 @@ export function identify(idea: Idea, photo: PhotoCandidate) {
   const priority = { exact: 3, contextual: 2, uncertain: 1, rejected: 0 };
   const subjects = subjectsFor(idea);
   const matched = subjects.map(subject => {
-    // A translated label needs both a verified item category and image-specific wording.
-    const mayTranslate = subjects.length === 1 && photo.catalogueAliases?.length && ['object', 'artwork'].includes(subject.kind) &&
+    // A translated label needs both a verified item category and an image title that names it.
+    const translatedNames = photo.catalogueAliases?.filter(alias => contains(visualKey(photo.title), visualKey(alias))) || [];
+    const mayTranslate = subjects.length === 1 && translatedNames.length && ['object', 'artwork'].includes(subject.kind) &&
       !movingImage.test(normalized(subject.subject)) && !['film-still', 'press-image'].includes(photo.visualType || '');
-    const scoped = mayTranslate ? { ...subject, aliases: [...subject.aliases, ...photo.catalogueAliases!] } : subject;
+    const scoped = mayTranslate ? { ...subject, aliases: [...subject.aliases, ...translatedNames] } : subject;
     return { subject: scoped, ...classify(scoped, photo) };
   })
     .sort((a, b) => priority[b.relevance] - priority[a.relevance]);
@@ -1679,6 +1680,7 @@ export class OriginalSources {
     const terms = activity && location ? [[local ? activity.pt : activity.en, location].join(' ')] : names.slice(0, 2);
     const output = new Map<string, PhotoCandidate>();
     let terminology: Awaited<ReturnType<typeof commonsTerminology>>;
+    let expandedTerm: string | undefined;
     for (const [index, term] of terms.entries()) {
       const query = activity ? term : '"' + term + '"';
       const frames = await this.catalogueFrames(query, trace);
@@ -1689,16 +1691,21 @@ export class OriginalSources {
         terminology = await commonsTerminology(idea, unmatched, this.http).catch(() => undefined);
         if (terminology) {
           const alternate = terminology.aliases.find(alias => !terms.some(term => visualKey(term) === visualKey(alias)));
-          if (alternate && terms.length === 1) terms.push(alternate);
+          if (alternate && terms.length === 1) {
+            expandedTerm = alternate;
+            terms.push(alternate);
+          }
           trace?.({ stage: 'catalogue', provider: 'commons', query, outcome: 'verified-catalogue-labels', detail: terminology.aliases.join(' · ') });
         }
       }
+      const currentTerminology = terminology;
       for (const frame of frames) {
-        const photo = terminology && frame.catalogueCategories?.some(category => terminology!.categories.has(category))
-          ? { ...frame, catalogueAliases: terminology.aliases } : frame;
+        const photo = currentTerminology && frame.catalogueCategories?.some(category => currentTerminology.categories.has(category))
+          ? { ...frame, catalogueAliases: currentTerminology.aliases } : frame;
+        const namedResult = [...names, ...(photo.catalogueAliases || [])].some(name => contains(visualKey(photo.title), visualKey(name)));
         const rights = !includeResearch && imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready';
         const small = photo.sourceSize && Math.min(photo.sourceSize.width, photo.sourceSize.height) < 600 && !photo.alternateFiles?.length;
-        const outcome = rights ? 'rights-filter' : small ? 'resolution-filter'
+        const outcome = rights ? 'rights-filter' : small ? 'resolution-filter' : term === expandedTerm && !namedResult ? 'identity-filter'
           : identify(idea, photo).relevance === 'exact' || sceneContext(idea, photo) ? 'matched' : 'identity-filter';
         trace?.({ stage: 'catalogue', provider: 'commons', query, outcome, source: photo.source, file: photo.imageUrl || undefined });
         if (outcome === 'matched') output.set(originalPageKey(photo.source), photo);

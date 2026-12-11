@@ -569,9 +569,10 @@ test('compact local catalogue search recovers a named original when the API gate
 test('Commons category item labels bridge languages without admitting other categories or adding rights', async t => {
   const http = new PublicHttp([], 'test-contact');
   const subject = { ...idea, kind: 'object' as const, subject: 'Lanterne de rivage', aliases: [] };
-  const file = (name: string, category: string, licence: string) => ({ title: 'File:' + name + '.jpg', imageinfo: [{
+  const file = (name: string, category: string, licence: string, description = '') => ({ title: 'File:' + name + '.jpg', imageinfo: [{
     width: 3000, height: 2000, url: 'https://upload.wikimedia.org/wikipedia/commons/a/a0/' + name.replaceAll(' ', '_') + '.jpg',
-    extmetadata: { Artist: { value: 'Test photographer' }, LicenseShortName: { value: licence }, Categories: { value: category } },
+    extmetadata: { Artist: { value: 'Test photographer' }, LicenseShortName: { value: licence }, Categories: { value: category },
+      ImageDescription: { value: description } },
   }] });
   const queries: string[] = [];
   const request = t.mock.method(http, 'json', async (address: URL) => {
@@ -585,8 +586,10 @@ test('Commons category item labels bridge languages without admitting other cate
     }
     const phrase = address.searchParams.get('gsrsearch') || '';
     queries.push(phrase);
-    return { query: { pages: [file('Coast lantern at the port', 'Coast lanterns', 'CC BY-SA 4.0'),
-      file('Coast lantern game cover', 'Board games', 'CC BY 2.0')] } };
+    const pages = [file('Coast lantern at the port', 'Coast lanterns', 'CC BY-SA 4.0'),
+      file('Coast lantern game cover', 'Board games', 'CC BY 2.0')];
+    if (phrase === '"Coast lantern"') pages.push(file('Portrait on the beach', 'Portraits', 'CC BY 2.0', 'A portrait exhibited near a Lanterne de rivage.'));
+    return { query: { pages } };
   });
   const records = await new OriginalSources(http).reusableCatalogue(subject, false, true);
   assert.equal(request.mock.calls.length, 4);
