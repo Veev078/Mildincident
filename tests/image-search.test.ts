@@ -78,3 +78,26 @@ test('workspace image search quotas are atomic and use Eastern billing days', t 
   assert.throws(() => reserveImageSearch(store, config, Date.parse('2027-01-01T05:01:00Z')), /workspace limit/);
   reserveImageSearch(store, config, Date.parse('2027-01-11T05:01:00Z'));
 });
+
+test('image indexes skip commerce listings and preserve a maker’s editorial page', () => {
+  const result = parseImageResults('serpapi', { images_results: [
+    { link: 'https://shop.example.org/produtos/facet-tumbler', title: 'Facet tumbler' },
+    { link: 'https://shop.example.org/facet-tumbler', title: 'Facet tumbler – Comprar online' },
+    { link: 'https://maker.example.org/journal/facet-tumbler', title: 'Facet tumbler in local café culture' },
+  ] });
+  assert.deepEqual(result.map(row => row.page), ['https://maker.example.org/journal/facet-tumbler']);
+});
+
+test('the Brazilian supplemental search reports its deadline and does not retry a reserved search', async t => {
+  let reserved = 0;
+  let queries = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    queries++;
+    throw new DOMException('Request timed out', 'TimeoutError');
+  });
+  const provider = dedicatedImageSearch({ provider: 'serpapi', key: 'test-only', daily: 2, monthly: 20 }, () => { reserved++; });
+  await assert.rejects(provider.search({ query: 'galeria', language: 'pt-BR' }), error =>
+    (error as { code: string }).code === 'image_search_timeout');
+  assert.equal(reserved, 1);
+  assert.equal(queries, 1);
+});

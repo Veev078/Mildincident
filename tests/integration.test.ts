@@ -868,7 +868,7 @@ test('Prepare expands a seeded photo library and preserves a selected crop and m
     current = await checked<Workspace>(path);
   }
   assert.equal(current.photoResearch?.state, 'complete');
-  assert.equal(current.photoResearch?.engine, 3);
+  assert.equal(current.photoResearch?.engine, 5);
   assert.ok(current.assets.some(asset => asset.id !== choice.slides[0].id && asset.hasImage && asset.eligibility.status === 'ready'));
   assert.deepEqual(current.story.media, choice);
   assert.equal(current.story.caption, 'My manual copy.');

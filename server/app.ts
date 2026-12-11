@@ -112,7 +112,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.delete('/api/session', (_req, res) => { auth.logout(res); });
   app.get('/api/verification/carousel/:file', (req, res) => {
     const file = String(req.params.file);
-    if (process.env.MI_RENDER_STAGING !== '1' || !/^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9]|v3[34]-(?:global|brasil)-[12]-[1-9])\.jpg$/.test(file)) return res.sendStatus(404);
+    if (process.env.MI_RENDER_STAGING !== '1' || !/^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9]|v3[34]-(?:global|brasil)-[12]-[1-9]|v35-(?:passinho|copo|brasil)-[12]-[1-9])\.jpg$/.test(file)) return res.sendStatus(404);
     const path = resolve(dirname(config.databasePath), '.mildincident-v31-photo-proof', file);
     if (!existsSync(path)) return res.sendStatus(404);
     res.sendFile(path);
@@ -497,7 +497,9 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.post(storyRoute + '/assets/:asset/permission-pending', (req, res) => {
     const story = studioStory(req);
     const asset = store.asset(story.id, identifier.parse(req.params.asset), false);
-    if (asset.relevance !== 'exact' || asset.eligibility.status === 'ready' || !asset.checksum) {
+    const confirmedContext = asset.relevance === 'contextual' && asset.vision && Boolean(asset.verifiedContext);
+    if ((asset.relevance !== 'exact' && !confirmedContext) || asset.visualRelation?.role === 'reference' ||
+        asset.eligibility.status === 'ready' || !asset.checksum) {
       throw new AppError(422, 'permission_asset', 'Choose a verified original that still requires permission.');
     }
     const { id: _id, hasImage: _image, hasPreview: _preview, width: _width, height: _height, eligibility: _eligibility, ...evidence } = publicAsset(asset);

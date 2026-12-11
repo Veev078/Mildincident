@@ -1,6 +1,6 @@
 import { AppError, measured } from '../errors.ts';
 import type { Store } from '../db.ts';
-import { credentialedJson, originalHost, PublicHttp, publicUrl } from './http.ts';
+import { credentialedJson, originalHost, PublicHttp, publicUrl, retailImageLead } from './http.ts';
 
 export type DedicatedImageSearch = 'brave' | 'serpapi';
 export type ImageSearchName = 'openverse' | DedicatedImageSearch;
@@ -27,7 +27,8 @@ function safeUrl(value: unknown) {
 
 function hit(page: unknown, file: unknown, title: unknown, creator?: unknown, width?: unknown, height?: unknown, tags = '', bytes?: unknown): ImageSearchHit | null {
   const landing = safeUrl(page);
-  if (!landing || !originalHost(landing, string(title)) || stock.test(new URL(landing).hostname) || proxy.test(new URL(landing).hostname)) return null;
+  if (!landing || !originalHost(landing, string(title)) || stock.test(new URL(landing).hostname) ||
+      proxy.test(new URL(landing).hostname) || retailImageLead(landing, string(title))) return null;
   const x = positive(width);
   const y = positive(height);
   const image = safeUrl(file);
@@ -108,7 +109,7 @@ export function dedicatedImageSearch(config: ImageSearchConfig, reserve: () => v
     reserve();
     inFlight = true;
     try {
-      const result = await credentialedJson(url.href, { headers }, 8_000);
+      const result = await credentialedJson(url.href, { headers }, provider === 'serpapi' && local ? 12_000 : 8_000);
       if (!result.ok) {
         if ([401, 403, 429].includes(result.status)) pauseUntil = Date.now() + 5 * 60_000;
         throw new AppError(502, [401, 403].includes(result.status) ? 'image_search_access' : result.status === 429 ? 'image_search_rate' : 'image_search_response',
@@ -118,6 +119,9 @@ export function dedicatedImageSearch(config: ImageSearchConfig, reserve: () => v
     } catch (error) {
       // The SerpApi key is a query parameter. Never surface a provider URL or its raw error.
       if (error instanceof AppError) throw error;
+      if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) {
+        throw new AppError(504, 'image_search_timeout', 'The dedicated image search exceeded its deadline. Original source routes are still available.');
+      }
       throw new AppError(502, 'image_search_unavailable', 'The dedicated image search could not be reached.');
     } finally { inFlight = false; }
   }) };

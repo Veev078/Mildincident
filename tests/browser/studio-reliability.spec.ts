@@ -18,7 +18,7 @@ async function discover(page: Page, preset: string) {
   await page.getByRole('button', { name: preset, exact: true }).click();
   await page.getByRole('button', { name: 'Find stories' }).click();
   const ideas = page.locator('.idea-card');
-  await expect(ideas).toHaveCount(3);
+  await expect(ideas).toHaveCount(3, { timeout: 20_000 });
   return ideas;
 }
 

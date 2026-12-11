@@ -48,9 +48,13 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await page.getByRole('button', { name: 'Move slide 2 earlier' }).click();
   await page.getByRole('button', { name: 'Remove slide 2' }).click();
   await page.getByRole('button', { name: /^Research references \d/ }).click();
-  await expect(page.locator('.photo-grid .photo-card')).toHaveCount(1);
-  await expect(page.locator('.photo-grid')).toContainText('The image record identifies a different exhibition.');
-  await expect(page.locator('.photo-grid img')).toHaveCount(0);
+  await expect(page.locator('.photo-grid .photo-card')).toHaveCount(0);
+  const excluded = page.getByText('Excluded images · 1', { exact: true });
+  await expect(excluded).toBeVisible();
+  await expect(page.getByText('The image record identifies a different exhibition.')).toBeHidden();
+  await excluded.click();
+  await expect(page.getByText('The image record identifies a different exhibition.')).toBeVisible();
+  await excluded.click();
   await page.getByRole('button', { name: /^Permission needed \d/ }).click();
   await expect(page.locator('.photo-grid .photo-card')).toHaveCount(1);
   await screenshot('photo-research-fixture');

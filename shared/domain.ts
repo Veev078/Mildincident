@@ -224,6 +224,7 @@ export type PhotoEvidence = {
   pageContextOnly?: boolean;
   verifiedContext?: string;
   sourceTitle?: string;
+  productionTitle?: string;
   visualType?: VisualMedia;
   visualRelation?: VisualRelation;
   medium?: 'digital-artifact' | 'concept-render';

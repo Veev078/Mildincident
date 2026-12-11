@@ -135,7 +135,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
     return () => { request.abort(); clearTimeout(timeout); };
   }, [endpoint, preparing, preparation?.id, photoSearching]);
   const assets = bundle?.assets || [];
-  const groups: Record<VisualLibrarySection, Asset[]> = { ready: [], permission: [], research: [], unavailable: [] };
+  const groups: Record<VisualLibrarySection | 'diagnostics', Asset[]> = { ready: [], permission: [], research: [], unavailable: [], diagnostics: [] };
   for (const asset of assets) groups[visualLibrarySection(asset)].push(asset);
   const relevanceOrder = { exact: 0, contextual: 1, uncertain: 2, rejected: 3 };
   for (const group of Object.values(groups)) group.sort((a, b) => relevanceOrder[a.relevance] - relevanceOrder[b.relevance] ||
@@ -493,6 +493,13 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
             {feedback.shots?.length ? <><strong>Shot list</strong><ul>{feedback.shots.map(shot => <li key={shot}>{shot}</li>)}</ul></> : null}
             <ul>{feedback.queries.map(query => <li key={query}>{query}</li>)}</ul>
           </details>}
+          {groups.diagnostics.length > 0 && <details className="research-details">
+            <summary>Excluded images · {groups.diagnostics.length}</summary>
+            <ul>{groups.diagnostics.map(asset => <li key={asset.id}>
+              {asset.source.startsWith('https://') ? <a href={asset.source} target="_blank" rel="noreferrer">{asset.title}</a> : asset.title}
+              {asset.matchNote && <p>{asset.matchNote}</p>}
+            </li>)}</ul>
+          </details>}
           {recommended.length > 0 && activeTab === 'ready' && <details className="research-details sequence-guide">
             <summary>{recommended.length === 1 && ready.length === 1 ? 'Current lead · 1 cleared image' : `Recommended sequence · ${recommended.length} ${recommended.length === 1 ? 'image' : 'images'}`}</summary>
             {recommended.length === 1 && ready.length === 1 && <p>Use this image on its own or look for additional cleared photographs.</p>}
@@ -517,7 +524,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           {!libraryAssets.length && !photoBusy
             ? <p className="research-note">{assets.length || feedback ? feedback?.stages && !feedback.stages.records && feedback.unavailable.length
               ? 'Some sources were unavailable. Retry, try a new direction or add a documented original.'
-              : assets.length ? 'No visuals in this category.' : 'No verified visuals found. Try a creator’s name or an original source link.'
+              : librarySections.some(section => groups[section].length) ? 'No visuals in this category.'
+                : 'No verified visuals found. Try a creator’s name or an original source link.'
               : 'Visuals appear here after research.'}</p>
             : libraryAssets.length > 0 && <div className="photo-grid">{libraryAssets.map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint} brand={brand.name}
               locked={locked} selected={chosen.some(item => item.id === asset.id)} full={media.slides.length >= 10}
@@ -648,9 +656,10 @@ function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, 
 }) {
   const section = visualLibrarySection(asset);
   const canUse = asset.hasImage && ['exact', 'contextual'].includes(asset.relevance) && asset.visualRelation?.role !== 'reference';
-  const match = asset.relevance === 'rejected' ? 'Incorrect association' : asset.relevance === 'uncertain' ? 'Unconfirmed match' :
+  const verified = asset.vision || asset.hasImage;
+  const match = asset.relevance === 'uncertain' ? 'Unconfirmed match' : !verified ? 'Source-described candidate' :
     asset.visualRelation?.role === 'reference' ? 'Documented visual reference' : asset.visualRelation?.role === 'supporting' ? 'Supporting evidence' :
-      asset.relevance === 'contextual' ? 'Contextual evidence' : 'Exact subject';
+      asset.relevance === 'contextual' ? 'Contextual evidence' : 'Confirmed subject';
   const availableSize = asset.originalSize || asset;
   const dimensions = availableSize.width && availableSize.height ? availableSize.width + ' × ' + availableSize.height : '';
   return <article className="photo-card">
@@ -695,7 +704,9 @@ function DocumentedPermission({ asset, brand, onPermission, onPending }: {
   const [source, setSource] = useState(asset.imageUrl ? 'public' : 'email');
   const [submitting, setSubmitting] = useState(false);
   const [language, setLanguage] = useState<'en' | 'pt-BR'>('en');
-  const draft = `Hello, could you grant ${brand} permission to crop and publish “${asset.title}” (${asset.imageUrl || asset.source}) in an organic Instagram post? Please confirm you hold the rights to this exact image, the public credit you want, and any expiry date. If you also permit paid Instagram promotion, please state that separately.`;
+  const shareAlike = /\/licenses\/by-sa\//i.test(asset.rights.license);
+  const draft = `Hello, could you grant ${brand} permission to crop and publish “${asset.title}” (${asset.imageUrl || asset.source}) in an organic Instagram post? Please confirm you hold the rights to this exact image, the public credit you want, and any expiry date. If you also permit paid Instagram promotion, please state that separately.` + (shareAlike
+    ? ' Please also confirm that the grant covers Instagram’s transferable and sublicensable platform license for this use.' : '');
   const portuguese = 'Olá! Você autoriza ' + brand + ' a recortar e publicar a imagem “' + asset.title + '” (' +
     (asset.imageUrl || asset.source) + ') em uma publicação orgânica no Instagram? Confirme se detém os direitos sobre esta imagem e informe o crédito e a validade da autorização. Caso permita impulsionamento, indique isso separadamente.';
   async function record(event: FormEvent<HTMLFormElement>) {

@@ -184,8 +184,20 @@ export function originalHost(url: string, subject: string) {
   let address: URL;
   try { address = publicUrl(url); } catch { return false; }
   const { hostname: host, pathname } = address;
-  if (host === 'commons.wikimedia.org' && /^\/wiki\/File:[^/]+\.(?:jpe?g|png|webp)$/i.test(pathname)) return true;
+  if (host === 'commons.wikimedia.org' &&
+      /^\/wiki\/(?:File:[^/]+\.(?:jpe?g|png|webp)|Category:[^/:]+)$/i.test(pathname)) return true;
   if (host === 'artsandculture.google.com' && pathname.startsWith('/asset/')) return true;
   if (/(^|\.)(wikipedia\.org|wikimedia\.org|pinterest\.com|unsplash\.com|pexels\.com|openverse\.org|google\.com|bing\.com)$/.test(host)) return false;
   return !/(^|\.)nasa\.gov$/.test(host) || /\b(nasa|apollo|space shuttle|skylab|voyager|gemini|hubble|mars rover)\b/i.test(subject);
+}
+
+
+export function retailImageLead(url: string, title = '') {
+  const address = publicUrl(url);
+  const host = address.hostname;
+  const path = address.pathname;
+  // Recognize transactions, not the fact that an editorial page discusses a product.
+  return /(?:^|\.)(?:amazon\.[a-z.]+|mercadolivre\.com\.br|mercadolibre\.[a-z.]+|shopee\.[a-z.]+|ebay\.[a-z.]+|aliexpress\.com)$/i.test(host) ||
+    /(?:^|\/)(?:produtos|products|product-page|produto|checkout|cart|carrinho)(?:\/|$)/i.test(path) ||
+    /\b(?:comprar (?:online|agora)|adicione ao carrinho|add to (?:cart|basket)|free shipping|frete gr[aá]tis|order now|buy online)\b/i.test(title);
 }

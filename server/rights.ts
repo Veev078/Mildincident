@@ -5,6 +5,14 @@ const nativeCredit = 'Presented at native size';
 const fitCredit = 'Fit to frame without cropping';
 const compositionCredit = 'Composed with editorial text';
 const supportedLicense = /^https?:\/\/creativecommons\.org\/(?:(publicdomain)\/(zero|mark)\/1\.0|(licenses)\/(by)\/(1\.0|2\.0|2\.5|3\.0|4\.0))(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
+const shareAlikeLicense = /^https?:\/\/creativecommons\.org\/licenses\/by-sa\/(1\.0|2\.0|2\.5|3\.0|4\.0)(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
+export const shareAlikeVersion = (value: string) => value.match(shareAlikeLicense)?.[1];
+export function instagramPlatformGrant(value: string) {
+  const terms = value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  return /\b(?:instagram|meta)\b/.test(terms) && /\b(?:transferable|transferivel)\b/.test(terms) &&
+    /\b(?:sub[- ]?licens(?:able|e|ing)|sublicenciavel|sublicenciamento)\b/.test(terms) &&
+    !/\b(?:non[- ]?|not |no |sem |nao )(?:transfer|sub[- ]?licen)/.test(terms);
+}
 const ownedUploadLicense = 'Creator-owned file';
 const ownedUploadStatement = 'The editor confirmed ownership and the rights to edit and use this upload on commercial social channels.';
 export const hasUsableCredit = (value: string) => Boolean(value.trim() && !/^(?:(?:back|go|return|view|open|visit)\s+(?:to\s+)?(?:the\s+)?(?:profile|photostream|albums?)|photostream|profile|about|albums?|follow|unknown)$/i.test(value.trim()));
@@ -91,6 +99,11 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organ
   }
   // Evidence is created by the originating source adapter, never by an image search index or the vision model.
   const cc = rights.license.match(supportedLicense);
+  const shareAlike = shareAlikeVersion(rights.license);
+  if (shareAlike) {
+    return result('research', 'Research only', 'CC BY-SA ' + shareAlike +
+      ' is documented. Adaptations require a compatible license. Studio needs a separate grant covering Instagram’s platform license to export this image.');
+  }
   const isPermission = rights.kind === 'permission' && rights.license === 'Documented social reuse';
   if (!cc && !isPermission) {
     return result('research', 'Research only', 'The recorded terms do not establish reuse with edits for this Instagram draft.');

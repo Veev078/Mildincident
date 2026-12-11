@@ -10,7 +10,7 @@ import type { UsageLedger } from './usage-ledger.ts';
 
 export const rightsOrder = { ready: 0, attention: 1, research: 2 };
 const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
-const visualResearchVersion = 4;
+const visualResearchVersion = 5;
 
 export class StudioProduction {
   readonly store: Store;

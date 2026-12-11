@@ -604,3 +604,91 @@ test('local moving-image queries keep the performer and use the appropriate visu
   assert.match(search, /videoclipe/);
   assert.doesNotMatch(search, /document/);
 });
+
+test('the original player supplies production imagery and excludes adjacent film recommendations', () => {
+  const page = 'https://cinema.example.org/films/night-dancers';
+  const hero = 'https://media.example.org/night-dancers.jpg';
+  const poster = 'https://media.example.org/night-dancers-frame.jpg';
+  const html = '<meta property="og:image" content="' + hero + '"><main><article><h1>Scenes: Night Dancers</h1>' +
+    '<div class="film-player"><video poster="' + poster + '"></video></div>' +
+    '<a href="/films/other-film"><img src="/unrelated.jpg" alt="Another film"></a>' +
+    '<section class="recommended-films"><img src="/advert.jpg" alt="Also watch"></section></article></main>' +
+    '<script type="application/ld+json">' + JSON.stringify([
+      { '@type': 'VideoObject', name: 'Scenes: Night Dancers', thumbnailUrl: hero, director: { name: 'Ana Ferreira' } },
+      { '@type': 'NewsArticle', url: 'https://cinema.example.org/films/other-film', headline: 'Other film',
+        image: { '@type': 'ImageObject', caption: 'Other film', contentUrl: 'https://media.example.org/other.jpg' } },
+    ]) + '</script>';
+  const frames = parseOriginalPage(html, page);
+  assert.deepEqual(frames.map(frame => frame.imageUrl), [hero, poster]);
+  assert.ok(frames.every(frame => frame.productionTitle === 'Scenes: Night Dancers' && frame.creator === '' &&
+    frame.description.includes('directed by Ana Ferreira') && frame.rights.kind === 'lead'));
+  const event = { ...idea, subject: 'Night Dancers no metrô', kind: 'event' as const, aliases: [], date: '2021', place: 'Rio de Janeiro' };
+  assert.equal(identify(event, frames[0]).relevance, 'contextual');
+  assert.equal(identify(event, frames[0]).visualRelation?.role, 'reference');
+  assert.equal(imageRights({ ...frames[0], ...identify(event, frames[0]), vision: true }, true).status, 'research');
+  assert.equal(identify({ ...event, kind: 'artwork', subject: 'Scenes: Night Dancers' }, frames[0]).relevance, 'exact');
+  assert.equal(identify({ ...event, subject: 'Different Dancers no metrô' }, frames[0]).relevance, 'uncertain');
+});
+
+test('publisher data recovers a gallery original only when attached to the active article', () => {
+  const page = 'https://journal.example.org/feature/night-dancers';
+  const root = 'https://cdn.sanity.io/images/project/production/';
+  const hash = '1'.repeat(40);
+  const art = { _type: 'image', asset: { _ref: 'image-' + hash + '-1800x1200-jpg' },
+    caption: 'Night Dancers rehearsal', credit: 'Ana Ferreira' };
+  const other = { ...art, asset: { _ref: 'image-' + '2'.repeat(40) + '-1600x1000-jpg' }, caption: 'Adjacent gallery' };
+  const markup = '<main><h1>Night Dancers</h1></main><meta property="og:image" content="' + root + 'reference.jpg">' +
+    '<script type="application/json" id="__NEXT_DATA__">' + JSON.stringify({ props: { pageProps: {
+      current: { slug: { current: 'night-dancers' }, title: 'Night Dancers', blocks: [art], related: [other] },
+      homepage: { title: 'Some other story', blocks: [other] },
+    } } }) + '</script>';
+  const [frame, adjacent] = parseOriginalPage(markup, page);
+  assert.equal(adjacent, undefined);
+  assert.equal(frame.imageUrl, root + hash + '-1800x1200.jpg');
+  assert.deepEqual(frame.sourceSize, { width: 1800, height: 1200 });
+  assert.equal(frame.creator, 'Ana Ferreira');
+  assert.equal(frame.rights.kind, 'lead');
+});
+
+test('named archive category expands to individual files and preserves their separate permissions', async t => {
+  const collection = 'https://commons.wikimedia.org/wiki/Category:Facet_tumbler';
+  const baseFile = 'https://upload.wikimedia.org/wikipedia/commons/a/ab/';
+  const http = new PublicHttp([], 'fixture@example.org');
+  const request = t.mock.method(http, 'json', async (url: URL) => {
+    assert.equal(url.searchParams.get('gcmtitle'), 'Category:Facet tumbler');
+    assert.equal(url.searchParams.get('gcmtype'), 'file');
+    return { query: { pages: ['Object detail', 'Cafe table'].map((name, index) => ({
+      title: 'File:' + name + '.jpg',
+      imageinfo: [{ url: baseFile + name.replace(' ', '_') + '.jpg', size: 80000, width: 1200, height: 900,
+        extmetadata: { LicenseShortName: { value: index ? 'CC BY-SA 2.0' : 'CC0' }, Artist: { value: 'Ana Ferreira' } } }],
+    })) } };
+  });
+  const results = await new OriginalSources(http).originals(collection, 'Facet tumbler');
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(results.map(photo => new URL(photo.source).pathname), ['/wiki/File:Object_detail.jpg', '/wiki/File:Cafe_table.jpg']);
+  assert.deepEqual(results.map(photo => imageRights({ ...photo, relevance: 'exact' }, true).status), ['ready', 'research']);
+  assert.match(results[1].rights.license, /by-sa\/2\.0/);
+});
+
+test('structured offers and shopping links stay out of editorial visual research', () => {
+  const markup = '<h1>Facet tumbler</h1><figure><img src="cup.jpg" alt="Facet tumbler"></figure>' +
+    '<script type="application/ld+json">' + JSON.stringify({ '@type': 'Product', name: 'Facet tumbler', offers: { price: 10 } }) + '</script>';
+  assert.deepEqual(parseOriginalPage(markup, 'https://catalogue.example.org/facet-tumbler'), []);
+  const editorial = '<main><h1>Why the tumbler has facets</h1><figure>' +
+    '<img src="cup.jpg" alt="Facet tumbler in the maker’s workshop"></figure></main>';
+  assert.equal(parseOriginalPage(editorial, 'https://manufacturer.example.org/journal/facet-tumbler').length, 1);
+});
+
+test('a named object admits a contemporary view and a historical record through different directions', () => {
+  const subject = { ...idea, subject: 'Facet tumbler', aliases: [], kind: 'object' as const, date: '1947', place: 'Brazil' };
+  const current = { ...parseOriginalPage('<figure><img src="tumbler.jpg" alt="Facet tumbler on a café table"></figure>', source)[0], date: '2019' };
+  assert.equal(identify(subject, current).relevance, 'exact');
+  const advert = { ...current, title: '1950 original advertisement for the Facet tumbler', visualType: 'campaign' as const };
+  assert.equal(identify(subject, advert).visualRelation?.role, 'supporting');
+  const plan = visualSearchPlan(subject, true);
+  assert.ok(plan.shots.some(shot => shot.includes('in use')));
+  assert.ok(plan.shots.some(shot => shot.includes('manufacturing')));
+  assert.doesNotMatch(plan.dedicatedQuery, /1947|Brazil/);
+  const art = { ...subject, kind: 'artwork' as const, subject: 'The Cedar Portrait', title: 'The Cedar Portrait', angle: 'A portrait on wood.' };
+  assert.equal(identify(art, { ...current, title: 'The Cedar Portrait', description: 'A photograph of the original painting on wood.' }).relevance, 'exact');
+});

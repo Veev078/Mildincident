@@ -12,7 +12,9 @@ export function renderRelease(env: NodeJS.ProcessEnv) {
 
 export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderRelease>>, message: string, path = artifact) {
   const trailers = message.split(/\r?\n/);
-  const visual = trailers.includes('Editorial-Visual-Origin-Audit: ' + release.service) ? 'visual-origin-audit'
+  const visual = trailers.includes('Editorial-Visual-Regression: ' + release.service) ? 'visual-regression'
+    : trailers.includes('Editorial-Visual-Fresh: ' + release.service) ? 'visual-fresh'
+    : trailers.includes('Editorial-Visual-Origin-Audit: ' + release.service) ? 'visual-origin-audit'
     : trailers.includes('Editorial-V34-Workflow: ' + release.service) ? 'v34-workflow'
     : trailers.includes('Editorial-V34-Paired: ' + release.service) ? 'v34-paired'
     : trailers.includes('Editorial-V33-Source-Audit: ' + release.service) ? 'v33-source-audit'
@@ -35,12 +37,12 @@ export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderR
   return true;
 }
 
-export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' | 'organic-global' | 'v32-sources' | 'v32-workflow' | 'v33-research' | 'v33-workflow' | 'v33-source-audit' | 'v34-paired' | 'v34-workflow' | 'visual-origin-audit' }) | null {
+export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' | 'organic-global' | 'v32-sources' | 'v32-workflow' | 'v33-research' | 'v33-workflow' | 'v33-source-audit' | 'v34-paired' | 'v34-workflow' | 'visual-origin-audit' | 'visual-regression' | 'visual-fresh' }) | null {
   const release = renderRelease(env);
   if (!release || env.MI_RENDER_STAGING !== '1') return null;
   try {
     const contents = readFileSync(path, 'utf8');
-    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic', 'organic-global', 'v32-sources', 'v32-workflow', 'v33-research', 'v33-workflow', 'v33-source-audit', 'v34-paired', 'v34-workflow', 'visual-origin-audit'] as const) {
+    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic', 'organic-global', 'v32-sources', 'v32-workflow', 'v33-research', 'v33-workflow', 'v33-source-audit', 'v34-paired', 'v34-workflow', 'visual-origin-audit', 'visual-regression', 'visual-fresh'] as const) {
       const visualRelease = { ...release, visual };
       if (contents === JSON.stringify(visualRelease)) return visualRelease;
     }

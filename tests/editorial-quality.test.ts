@@ -347,7 +347,7 @@ test('Discover decodes an article image but keeps it a research lead when the sp
   assert.equal(result.visuals.check, 'research');
   assert.equal(result.visuals.preview, undefined);
   assert.equal(report?.coverFiles, 1);
-  assert.equal(report?.coverVision, 1);
+  assert.equal(report?.coverVision, 0);
   assert.equal(report?.confirmedCovers, 0);
 });
 

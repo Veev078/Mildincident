@@ -32,6 +32,11 @@ const server = app.listen(config.port, config.host, () => {
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
+      if (release.visual === 'visual-regression' || release.visual === 'visual-fresh') {
+        const { checkV32Workflow } = await import('./check-v32-workflow.ts');
+        await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, release.visual === 'visual-regression' ? 'v35-regression' : 'v35-fresh');
+        return;
+      }
       if (release.visual === 'visual-origin-audit') {
         const { probeVisualRegression } = await import('./check-visual-regression.ts');
         await probeVisualRegression(config, store, usage, log, runtimeShutdown.signal);

@@ -2,10 +2,12 @@ import type { Asset, Idea, Media, MusicChoice } from './domain.ts';
 
 export type VisualLibrarySection = 'ready' | 'permission' | 'research' | 'unavailable';
 
-export function visualLibrarySection(asset: Asset): VisualLibrarySection {
+export function visualLibrarySection(asset: Asset): VisualLibrarySection | 'diagnostics' {
+  if (asset.relevance === 'rejected') return 'diagnostics';
   if (asset.eligibility.status === 'ready' && asset.hasImage) return 'ready';
   if (asset.fileState === 'unavailable') return 'unavailable';
-  if (asset.relevance === 'exact' && (asset.fileState === 'verified' || asset.fileState === 'native' || asset.hasImage) &&
+  const confirmed = asset.relevance === 'exact' || asset.relevance === 'contextual' && asset.vision && Boolean(asset.verifiedContext);
+  if (confirmed && (asset.fileState === 'verified' || asset.fileState === 'native' || asset.hasImage) &&
       asset.visualRelation?.role !== 'reference') return 'permission';
   return 'research';
 }
