@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { presets } from '../server/config.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { PublicHttp } from '../server/providers/http.ts';
-import { channelItems, flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries, preserveArtworkRights } from '../server/providers/sources.ts';
+import { channelItems, flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries, preserveArtworkRights, rankImageResults } from '../server/providers/sources.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../server/rights.ts';
 
 const [idea] = fixtureIdeas(presets[0], '', []);
@@ -540,6 +540,48 @@ test('compact local catalogue search recovers a named original when the API gate
   assert.equal(results.length, 1);
   assert.equal(results[0].imageUrl, file);
   assert.equal(imageRights({ ...results[0], relevance: 'exact' }, true).status, 'ready');
+});
+
+test('a local game name can match a documented original under its precise English title', async t => {
+  const http = new PublicHttp([], 'test-contact');
+  const subject = { ...idea, kind: 'object' as const, subject: 'Futebol de botão', aliases: [], place: 'Brasil' };
+  const file = (name: string) => ({ title: 'File:' + name + '.jpg', imageinfo: [{
+    width: 3000, height: 2000, url: 'https://upload.wikimedia.org/wikipedia/commons/a/a0/' + name.replaceAll(' ', '_') + '.jpg',
+    extmetadata: { Artist: { value: 'Test photographer' }, LicenseShortName: { value: 'CC BY 2.0' } },
+  }] });
+  const request = t.mock.method(http, 'json', async (address: URL) => ({ query: { pages: address.searchParams.get('gsrsearch') === '"Button football"'
+    ? [file('Button football match'), file('Table football foosball')] : [] } }));
+  const records = await new OriginalSources(http).reusableCatalogue(subject, true, true);
+  assert.ok(request.mock.calls.length <= 2);
+  assert.deepEqual(records.map(record => record.title), ['Button football match']);
+  assert.equal(imageRights({ ...records[0], relevance: 'exact' }, true).status, 'ready');
+});
+
+test('the secondary original index slot uses known resolution instead of result order', () => {
+  const page = 'https://commons.wikimedia.org/wiki/File:';
+  const hit = (name: string, width: number, height: number) => ({ page: page + name.replaceAll(' ', '_') + '.jpg',
+    file: '', title: name, creator: '', tags: '', dimensions: { width, height } });
+  const { secondary } = rankImageResults([hit('Facet tumbler mini', 320, 240), hit('Facet tumbler at the workshop', 3000, 2000)],
+    'Facet tumbler', '', true);
+  assert.deepEqual(secondary, [page + 'Facet_tumbler_at_the_workshop.jpg']);
+});
+
+test('a cited topic page can lead to the independently credited original without inheriting article rights', async t => {
+  const article = 'https://pt.wikipedia.org/wiki/Relogio_de_pes';
+  const landing = 'https://commons.wikimedia.org/wiki/File:Foot_timer_workshop.jpg';
+  const original = 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Foot_timer_workshop.jpg';
+  const http = new PublicHttp([], 'test-contact');
+  const request = t.mock.method(http, 'json', async (address: URL) => address.hostname === 'pt.wikipedia.org' ? {
+    query: { pages: [
+      { title: 'File:Foot timer workshop.jpg', imagerepository: 'shared', imageinfo: [{ descriptionurl: landing, url: original }] },
+      { title: 'File:Foot timer advertisement.jpg', imagerepository: 'local', imageinfo: [{ descriptionurl: landing, url: original }] },
+      { title: 'File:Generic banner.jpg', imagerepository: 'shared', imageinfo: [{ descriptionurl: 'https://commons.wikimedia.org/wiki/File:Generic_banner.jpg', url: original }] },
+    ] },
+  } : { query: { pages: [{ title: 'File:Foot timer workshop.jpg', imageinfo: [{ url: original, width: 2200, height: 1600,
+    extmetadata: { Artist: { value: 'Item creator' }, LicenseShortName: { value: 'CC BY 2.0' } } }] }] } });
+  const records = await new OriginalSources(http).originals(article, 'Relógio de pés', false, ['Foot timer']);
+  assert.equal(request.mock.callCount(), 2);
+  assert.deepEqual(records.map(record => [record.source, record.imageUrl, record.creator]), [[landing, original, 'Item creator']]);
 });
 
 test('credited collection inventory numbers resolve to individually licensed museum leaves', async t => {

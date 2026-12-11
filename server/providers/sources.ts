@@ -95,8 +95,15 @@ export function modelIdentity(idea: Idea) {
   return '';
 }
 
+function catalogueTranslations(idea: Idea) {
+  // Use precise translations for named objects or games. "Table football" also describes foosball.
+  const game = ['Futebol de botão', 'Button football'];
+  const names = [idea.subject, ...idea.aliases].map(normalized);
+  return idea.kind === 'object' && game.some(name => names.includes(normalized(name))) ? game : [];
+}
+
 function subjectNames(idea: Idea) {
-  return [...new Set([idea.subject, ...idea.aliases, modelIdentity(idea)].filter(Boolean))];
+  return [...new Set([idea.subject, ...idea.aliases, modelIdentity(idea), ...catalogueTranslations(idea)].filter(Boolean))];
 }
 
 export function visualIdentity(idea: Idea) {
@@ -112,7 +119,12 @@ export function catalogueNames(idea: Idea) {
   const candidates = subjectNames(idea).map(value => value.replace(/["“”]/g, '').trim())
     .filter(value => value.length >= 5 && value.length <= 100 && !generic.test(value));
   const compact = candidates.filter(value => value.split(/\s+/).filter(word => !noise.test(word)).length <= 3);
-  return [...new Set([modelIdentity(idea), ...compact.sort((a, b) => a.length - b.length), ...candidates].filter(Boolean))].slice(0, 3);
+  const ordered = [modelIdentity(idea), ...catalogueTranslations(idea), ...compact.sort((a, b) => a.length - b.length), ...candidates];
+  const names = new Map<string, string>();
+  for (const name of ordered) {
+    if (name && !names.has(normalized(name))) names.set(normalized(name), name);
+  }
+  return [...names.values()].slice(0, 3);
 }
 
 function widerPractice(idea: Idea) {
@@ -147,7 +159,7 @@ export function visualSearchPlan(idea: Idea, local: boolean) {
   return {
     query: (idea.kind === 'object' || idea.kind === 'artwork') ? catalogueNames(idea)[0] || query : query,
     identity,
-    secondaryNames: [...new Set([...idea.aliases, practice])].filter(name => name && name !== identity).slice(0, 3),
+    secondaryNames: [...new Set([...catalogueTranslations(idea), ...idea.aliases, practice])].filter(name => name && visualKey(name) !== visualKey(identity)).slice(0, 3),
     dedicatedQuery: ['"' + identity.replace(/"/g, '') + '"',
       clip ? [visualKey(specific).replace(visualKey(identity), '').trim(), local ? 'videoclipe' : 'music video'].join(' ')
         : work ? local ? 'filme foto de cena' : 'film still'
@@ -428,6 +440,35 @@ const commonsCategory = (url: URL) => url.hostname === 'commons.wikimedia.org' &
 function commonsItemUrl(title: string, base: string) {
   const href = clean('/wiki/' + encodeURIComponent(title.replace(/ /g, '_')).replace(/^File%3A/i, 'File:'), base);
   return href && commonsFile(new URL(href)) ? href : '';
+}
+
+export function encyclopediaMediaLead(value: string, aliases: readonly string[]) {
+  try {
+    const url = publicUrl(value);
+    if (!/^[a-z]{2,3}\.wikipedia\.org$/.test(url.hostname)) return false;
+    const title = decodeURIComponent(url.pathname).match(/^\/wiki\/([^/:]+)$/)?.[1];
+    return Boolean(title && aliases.some(alias => visualKey(alias).length >= 6 && visualKey(title) === visualKey(alias)));
+  } catch { return false; }
+}
+
+async function encyclopediaOriginals(page: URL, http: PublicHttp, aliases: readonly string[]) {
+  const api = new URL('/w/api.php', page);
+  api.search = new URLSearchParams({ action: 'query', generator: 'images', titles: decodeURIComponent(page.pathname.slice(6)),
+    gimlimit: '16', prop: 'imageinfo', iiprop: 'url', format: 'json', formatversion: '2' }).toString();
+  const result = object(await http.json(api));
+  const items = array(object(result.query).pages).flatMap(entry => {
+    const record = object(entry);
+    const info = object(array(record.imageinfo)[0]);
+    const landing = clean(info.descriptionurl, page.href);
+    const file = clean(info.url, page.href);
+    if (record.imagerepository !== 'shared' || !landing || !commonsFile(new URL(landing)) || !file ||
+      !/^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\//.test(file)) return [];
+    const label = visualKey(decodeURIComponent(new URL(landing).pathname).slice('/wiki/File:'.length));
+    return aliases.some(alias => visualKey(alias).length >= 6 && contains(label, visualKey(alias))) ? [landing] : [];
+  });
+  // The article is only a lead. The file record supplies the author, original URL and reuse evidence.
+  const verified = await Promise.allSettled([...new Set(items)].slice(0, 3).map(item => commonsOriginal(new URL(item), http)));
+  return verified.flatMap(record => record.status === 'fulfilled' && record.value ? [record.value] : []);
 }
 
 async function commonsCollection(url: URL, http: PublicHttp) {
@@ -1301,7 +1342,7 @@ export function rankImageResults(results: ImageSearchHit[], subject: string, cre
   const alternateIdentities = aliases.map(visualKey).filter(value => value.length >= 6 && !genericFrameName.test(value) &&
     !/^(?:brasil|documentary|documentario|film|cinema|carnaval|football|futebol|museum|acervo)$/.test(value));
   const wantedCreator = normalized(creator);
-  const alternate: string[] = [];
+  const alternate: Array<{ landing: string; score: number }> = [];
   const terms = identity.split(' ').filter(word => word.length >= 4 && !/^(?:brasil|film|filme|foto|photos?|documentary|original|gallery|archive|rio|press|images?|series|pictures?|collection|with|from)$/.test(word));
   const ranked = results.flatMap(item => {
     const { page: landing, file, dimensions } = item;
@@ -1322,17 +1363,17 @@ export function rankImageResults(results: ImageSearchHit[], subject: string, cre
       observe('identity-filter');
       return [];
     }
-    if (openverse && commonsFile(original)) {
-      if (exact || alternateMatch) alternate.push(landing);
-      observe('commons-secondary');
-      return [];
-    }
     const author = normalized(item.creator);
     const score = (title === identity ? 12 : exact ? 8 : alternateMatch ? 5 : related ? 4 : 2)
       + (wantedCreator && contains(author, wantedCreator) ? 5 : 0)
       + (dimensions ? Math.min(dimensions.width, dimensions.height) >= 600 ? 4 : -3 : 0)
       + (file && !/openverse\.(?:org|engineering)$/.test(new URL(file).hostname) && rasterFile.test(new URL(file).pathname) ? 2 : 0)
       + (item.bytes && item.bytes > PHOTO_BYTES_MAX ? -2 : 0);
+    if (openverse && commonsFile(original)) {
+      if (exact || alternateMatch) alternate.push({ landing, score });
+      observe(exact || alternateMatch ? 'commons-secondary' : 'identity-filter');
+      return [];
+    }
     return [{ landing, origin: original.hostname.replace(/^www\./, ''), file, dimensions, score }];
   }).sort((a, b) => b.score - a.score);
   const shortlist: typeof ranked = [];
@@ -1348,7 +1389,8 @@ export function rankImageResults(results: ImageSearchHit[], subject: string, cre
     originCount.set(result.origin, (originCount.get(result.origin) || 0) + 1);
     shortlist.push(result);
   }
-  return { shortlist, secondary: [...new Set(alternate)].slice(0, 1) };
+  const secondary = alternate.sort((a, b) => b.score - a.score).slice(0, 1).map(item => item.landing);
+  return { shortlist, secondary };
 }
 
 export function originalPageKey(value: string) {
@@ -1582,8 +1624,12 @@ export class OriginalSources {
       }
       if ([...output.values()].filter(photo => imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready').length >= 3) break;
     }
-    return [...output.values()].sort((a, b) => Number(imageRights({ ...b, relevance: 'exact' }, true).status === 'ready') -
-      Number(imageRights({ ...a, relevance: 'exact' }, true).status === 'ready')).slice(0, includeResearch ? 6 : 4);
+    const ranked = [...output.values()].sort((a, b) => Number(imageRights({ ...b, relevance: 'exact' }, true).status === 'ready') -
+      Number(imageRights({ ...a, relevance: 'exact' }, true).status === 'ready'));
+    const limit = includeResearch ? 6 : 4;
+    if (trace) for (const photo of ranked.slice(limit)) trace({ stage: 'catalogue', provider: 'commons',
+      outcome: 'catalogue-record-budget', source: photo.source, file: photo.imageUrl || undefined });
+    return ranked.slice(0, limit);
   }
 
   async searchArchive(idea: Idea, preset?: Preset) {
@@ -1640,6 +1686,7 @@ export class OriginalSources {
 
   private async readOriginals(url: string, subject: string, followGallery = true, aliases: readonly string[] = []): Promise<PhotoCandidate[]> {
     const parsed = rijksLocator(publicUrl(url));
+    if (encyclopediaMediaLead(parsed.href, [subject, ...aliases])) return encyclopediaOriginals(parsed, this.http, [subject, ...aliases]);
     if (flickrHost(parsed) && parsed.pathname.includes('/sizes/') && flickrPath.test(parsed.pathname)) {
       parsed.pathname = parsed.pathname.split('/sizes/')[0] + '/';
     }

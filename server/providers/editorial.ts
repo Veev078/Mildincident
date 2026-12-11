@@ -13,7 +13,7 @@ import { editorialResolution, imageWork, inspectImage, nativeArtifact, thumbnail
 import { originalHost, PublicHttp, PHOTO_BYTES_MAX, retailImageLead } from './http.ts';
 import type { ImageSearchProvider, ImageSearchQuery } from './image-search.ts';
 import { OpenAIEditorial } from './openai.ts';
-import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, originalPageKey, originalReference, OriginalSources, photoQueries, preserveArtworkRights,
+import { concernsDigitalArtifact, confirmSparseRecord, encyclopediaMediaLead, identify, normalized, orderPhotoCandidates, originalPageKey, originalReference, OriginalSources, photoQueries, preserveArtworkRights,
   sceneContext, stripCandidateHints, subjectsFor, visualIdentity, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
 import { frameSubject, viableFrame, visualTerritories } from './visual-commission.ts';
 import type { EditorialProvider, PhotoRunOptions, PhotoTrace } from './types.ts';
@@ -620,10 +620,10 @@ export class LiveEditorial implements EditorialProvider {
         throw error;
       } finally { indexes.push({ provider: provider.name, results, pages, outcome, ms: Math.round(performance.now() - start) }); }
     };
-    const aliases = subjects.flatMap(subject => [visualIdentity(subject), ...subject.aliases]).slice(0, 10);
+    const aliases = [...new Set(subjects.flatMap((subject, index) => [subject.subject, plans[index].identity, ...plans[index].secondaryNames, ...subject.aliases]))].slice(0, 10);
     const initial = story.idea.visuals.leads.map(lead => lead.url).filter(opensOriginal);
-    const firstHand = [...new Set([...(story.idea.commission?.sketch?.hingeSources || []), ...story.idea.sources.map(source => source.url)])]
-      .filter(opensOriginal).slice(0, 4);
+    const citations = [...new Set([...(story.idea.commission?.sketch?.hingeSources || []), ...story.idea.sources.map(source => source.url)])];
+    const firstHand = citations.filter(opensOriginal).slice(0, 4);
     const checkedCover = [...new Set([example?.source, story.idea.visuals.coverSource].filter((url): url is string => Boolean(url)))];
     const verified = new Set(known?.map(originalPageKey) || []);
     const matchesKnown = (photo: PhotoCandidate) => [photo.imageUrl!, ...photo.alternateFiles || []].some(url => verified.has(originalPageKey(url)));
@@ -678,7 +678,10 @@ export class LiveEditorial implements EditorialProvider {
     const pages = new Set<string>();
     const canonicalPages = new Set<string>();
     const addPage = (url: string) => {
-      if (url !== sourceLink && !opensOriginal(url)) return;
+      if (url !== sourceLink && !opensOriginal(url)) {
+        trace?.({ stage: 'page', outcome: 'source-filter', source: url });
+        return;
+      }
       const key = originalPageKey(url);
       if (canonicalPages.has(key)) return;
       canonicalPages.add(key);
@@ -689,6 +692,9 @@ export class LiveEditorial implements EditorialProvider {
         if (queue[i]) addPage(queue[i]);
         if (pages.size >= 16) break;
       }
+    }
+    if (trace) for (const source of new Set(queues.flat())) {
+      if (opensOriginal(source) && !canonicalPages.has(originalPageKey(source))) trace({ stage: 'page', outcome: 'source-budget', source });
     }
     const stages: NonNullable<ResearchFeedback['stages']> = {
       pageFailures: 0, records: 0, downloaded: 0, imageFailures: 0, undersized: 0, visionChecks: 0, visionFailures: 0, exact: 0, ready: 0,
@@ -767,12 +773,20 @@ export class LiveEditorial implements EditorialProvider {
       if (records.length) stages.catalogueMatches = records.length;
       for (const record of records) rememberOriginal(record);
     }
+    const mediaLead = !sourceLink && subjects.length === 1 && citations.find(url => encyclopediaMediaLead(url, aliases));
+    if (mediaLead && pages.size < 16 && originalChoices() < 2) {
+      pages.add(mediaLead);
+      canonicalPages.add(originalPageKey(mediaLead));
+      await readPages([mediaLead]);
+    }
     const dedicated = this.sources.dedicated;
     if (dedicated && !sourceLink && originalChoices() < 3) {
       try {
         const language = local ? 'pt-BR' : story.preset.researchLanguages[0];
         const links = await lookup(dedicated, { query: plans[0].dedicatedQuery, language, creator: byline }, plans[0].identity, plans[0].secondaryNames);
-        const additional = links.filter(page => opensOriginal(page) && !canonicalPages.has(originalPageKey(page))).slice(0, 3);
+        const alternatives = links.filter(page => opensOriginal(page) && !canonicalPages.has(originalPageKey(page)));
+        const additional = alternatives.slice(0, 3);
+        if (trace) for (const source of alternatives.slice(3)) trace({ stage: 'page', outcome: 'supplemental-source-budget', source });
         for (const page of additional) {
           addPage(page);
           sourceNotes.set(originalPageKey(page), 'Indexed source lead for ' + visualIdentity(primary));
