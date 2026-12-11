@@ -10,6 +10,7 @@ import {
 } from '../editorial-selection.ts';
 import { discoverySources, sourcePathways } from '../discovery-sources.ts';
 import { editorialResolution, imageWork, inspectImage, nativeArtifact, thumbnail, visionImage } from '../images.ts';
+import { IMAGE_PIXELS_MAX } from '../image-budget.ts';
 import { originalHost, PublicHttp, PHOTO_BYTES_MAX, retailImageLead } from './http.ts';
 import type { ImageSearchProvider, ImageSearchQuery } from './image-search.ts';
 import { OpenAIEditorial } from './openai.ts';
@@ -25,7 +26,7 @@ export const sourceAdapterHosts = [
   'api.openverse.org', 'api.artic.edu', 'www.artic.edu', 'loc.gov', 'www.loc.gov', 'tile.loc.gov', 'cdn.loc.gov',
   'collectionapi.metmuseum.org', 'images.metmuseum.org', 'brasilianafotografica.bn.gov.br',
   'flickr.com', 'www.flickr.com', 'live.staticflickr.com',
-  'commons.wikimedia.org', 'upload.wikimedia.org',
+  'commons.wikimedia.org', 'upload.wikimedia.org', 'thumb.wikimedia.org',
   'www.rijksmuseum.nl', 'data.rijksmuseum.nl', 'iiif.micr.io',
   'archive.org', 'api.finna.fi', 'www.finna.fi', 'finna.fi',
   'publicdomainreview.org', 'pdr-assets.b-cdn.net', 'www.archdaily.com', 'www.archdaily.com.br', 'images.adsttc.com',
@@ -114,7 +115,16 @@ export class LiveEditorial implements EditorialProvider {
     const files = preferAlternates ? [...alternates, photo.imageUrl!] : [photo.imageUrl!, ...alternates];
     let image: AssetWrite | undefined;
     let failure: unknown;
+    const attempted = new Set<string>();
     for (const file of files) {
+      const key = originalPageKey(file);
+      if (attempted.has(key)) continue;
+      attempted.add(key);
+      if (file === photo.imageUrl && photo.sourceSize && photo.sourceSize.width * photo.sourceSize.height > IMAGE_PIXELS_MAX) {
+        failure ||= new AppError(413, 'image_pixels', 'The original exceeds the processing limit and needs a smaller official file.');
+        trace?.({ stage: 'download', outcome: 'image_pixels', source: photo.source, file });
+        continue;
+      }
       if (file !== photo.imageUrl && (photo.pageContextOnly || !reserveVariant())) {
         trace?.({ stage: 'download', outcome: 'variant-skipped', source: photo.source, file });
         continue;
@@ -129,6 +139,7 @@ export class LiveEditorial implements EditorialProvider {
       } catch (error) {
         trace?.({ stage: 'download', outcome: error instanceof AppError ? error.code : 'request-or-decode-failed', source: photo.source, file });
         failure ||= error;
+        if (error instanceof AppError && error.code === 'source_rate_limited') break;
       }
     }
     if (!image) throw failure;

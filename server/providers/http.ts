@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import ipaddr from 'ipaddr.js';
 import { AppError } from '../errors.ts';
 import { ImageBudget } from '../image-budget.ts';
@@ -9,7 +10,16 @@ export const PHOTO_BYTES_MAX = 10 * 1024 * 1024;
 const publicError = () => new AppError(422, 'source_unavailable', 'The public original could not be verified. Try the original source page or a different image.');
 const unsafe = () => new AppError(400, 'unsafe_source', 'Use a public HTTPS source on a supported host.');
 const tooLarge = () => new AppError(413, 'image_size', 'The original exceeds the allowed download size.');
+const sourceLimited = () => new AppError(429, 'source_rate_limited', 'The original source asked us to slow down. Try again later.');
 const pageRequests = new ImageBudget(4, 40, 30_000);
+const inlineWaitMs = 3_000;
+const wikimediaMedia = new Set(['upload.wikimedia.org', 'thumb.wikimedia.org']);
+
+function retryDelay(value: string | undefined, now: number) {
+  if (!value) return 1_000;
+  const milliseconds = /^\d+$/.test(value.trim()) ? Number(value) * 1_000 : Date.parse(value) - now;
+  return Number.isFinite(milliseconds) ? Math.max(250, milliseconds) : 1_000;
+}
 
 export function publicAddress(address: string) {
   return ipaddr.isValid(address) && ipaddr.process(address).range() === 'unicast';
@@ -76,7 +86,8 @@ async function limitedBody(response: Response, max: number) {
   }
 }
 
-type PublicReply = { status: number; redirect?: string; contentType: string; bytes: Buffer };
+type PublicReply = { status: number; redirect?: string; retryAfter?: string; contentType: string; bytes: Buffer };
+type Download = { url: string; contentType: string; bytes: Buffer };
 
 // Pin the validated DNS result to the connection. When using a managed proxy, only its
 // operator-configured public origins can be used and the proxy retains its egress enforcement.
@@ -84,6 +95,9 @@ export class PublicHttp {
   readonly allowed: Set<string>;
   readonly contact: string;
   readonly proxy: boolean;
+  private readonly pending = new Map<string, Promise<Download>>();
+  private readonly pauseUntil = new Map<string, number>();
+  private nextMediaRequest = 0;
 
   constructor(hosts: string[], contact: string) {
     this.allowed = new Set(hosts);
@@ -91,25 +105,55 @@ export class PublicHttp {
     this.proxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
   }
 
-  get(input: string, max: number, accept: string) {
-    if (max === PHOTO_BYTES_MAX) return this.download(input, max, accept);
-    return pageRequests.run('page', () => this.download(input, max, accept));
+  async get(input: string, max: number, accept: string) {
+    const url = publicUrl(input);
+    const keyUrl = new URL(url);
+    if (wikimediaMedia.has(url.hostname)) {
+      for (const field of ['utm_source', 'utm_campaign', 'utm_content']) keyUrl.searchParams.delete(field);
+    }
+    const key = [keyUrl.href, max, accept].join('|');
+    const current = this.pending.get(key);
+    if (current) return current;
+    const start = () => this.download(url, max, accept);
+    const task = (max === PHOTO_BYTES_MAX ? start() : pageRequests.run('page', start)).finally(() => this.pending.delete(key));
+    this.pending.set(key, task);
+    return task;
   }
 
-  private async download(input: string, max: number, accept: string): Promise<{ url: string; contentType: string; bytes: Buffer }> {
-    let url = publicUrl(input);
+  private async admit(origin: string, media: boolean, signal: AbortSignal) {
+    const deadline = Date.now() + inlineWaitMs;
+    for (;;) {
+      const now = Date.now();
+      const resumeAt = Math.max(this.pauseUntil.get(origin) || 0, media ? this.nextMediaRequest : 0);
+      if (resumeAt > deadline) throw sourceLimited();
+      if (resumeAt <= now) {
+        this.pauseUntil.delete(origin);
+        if (media) this.nextMediaRequest = now + 1_000;
+        return;
+      }
+      await delay(resumeAt - now, undefined, { signal });
+    }
+  }
+
+  private async download(url: URL, max: number, accept: string): Promise<Download> {
     const signal = AbortSignal.timeout(12_000);
-    for (let hop = 0; hop < 4; hop++) {
-      try {
+    let retried = false;
+    try {
+      for (let hop = 0; hop < 4;) {
+        if (this.proxy && !this.allowed.has(url.hostname)) {
+          throw new AppError(422, 'source_host_disabled', 'This original source host is unavailable in this environment.');
+        }
+        const media = wikimediaMedia.has(url.hostname);
+        // Originals and derivatives share Wikimedia's media service and its cooldown.
+        const origin = media ? 'wikimedia-media' : url.origin;
+        await this.admit(origin, media, signal);
         const headers = { Accept: accept, 'User-Agent': this.contact };
         let reply: PublicReply;
         if (this.proxy) {
-          if (!this.allowed.has(url.hostname)) {
-            throw new AppError(422, 'source_host_disabled', 'This original source host is unavailable in this environment.');
-          }
           const response = await fetch(url, { headers, redirect: 'manual', signal });
           reply = {
             status: response.status, redirect: response.headers.get('location') || undefined,
+            retryAfter: response.headers.get('retry-after') || undefined,
             contentType: response.headers.get('content-type') || '',
             bytes: response.ok ? await limitedBody(response, max) : Buffer.alloc(0),
           };
@@ -129,7 +173,7 @@ export class PublicHttp {
               const status = response.statusCode ?? 0;
               if (status < 200 || status >= 300) {
                 response.destroy();
-                resolve({ status, redirect: response.headers.location, contentType: '', bytes: Buffer.alloc(0) });
+                resolve({ status, redirect: response.headers.location, retryAfter: response.headers['retry-after'], contentType: '', bytes: Buffer.alloc(0) });
                 return;
               }
               response.on('error', reject);
@@ -151,13 +195,23 @@ export class PublicHttp {
         if (reply.status >= 200 && reply.status < 300) return { url: url.href, contentType: reply.contentType, bytes: reply.bytes };
         if (reply.status >= 300 && reply.status < 400 && reply.redirect) {
           url = publicUrl(reply.redirect, url.href);
+          hop++;
+          continue;
+        }
+        if (reply.status === 429 || (reply.status === 503 && reply.retryAfter)) {
+          const now = Date.now();
+          for (const [host, until] of this.pauseUntil) if (until <= now) this.pauseUntil.delete(host);
+          const resumeAt = Math.max(this.pauseUntil.get(origin) || 0, now + retryDelay(reply.retryAfter, now));
+          this.pauseUntil.set(origin, resumeAt);
+          if (retried || resumeAt - now > inlineWaitMs) throw sourceLimited();
+          retried = true;
           continue;
         }
         throw publicError();
-      } catch (error) {
-        if (error instanceof AppError) throw error;
-        throw publicError();
       }
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw publicError();
     }
     throw publicError();
   }

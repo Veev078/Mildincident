@@ -5,13 +5,12 @@ import type { NextFunction, Request, Response } from 'express';
 import type { Composition, Frame, PhotoEvidence } from '../shared/domain.ts';
 import type { AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
-import { nativeImageWork } from './image-budget.ts';
+import { IMAGE_PIXELS_MAX, nativeImageWork } from './image-budget.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
 
 export { imageMetrics, imageWork } from './image-budget.ts';
 export const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 export const PHOTO_UPLOAD_MAX = 6 * 1024 * 1024;
-export const IMAGE_PIXELS_MAX = 16_000_000;
 const imageOptions = { limitInputPixels: IMAGE_PIXELS_MAX, failOn: 'warning' as const, sequentialRead: true };
 const maximumWorkingJpeg = 3 * 1024 * 1024;
 

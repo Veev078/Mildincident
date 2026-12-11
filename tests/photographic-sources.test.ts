@@ -248,6 +248,7 @@ test('a secondary Commons record uses server-returned file identity, dimensions 
       assert.equal(url.searchParams.get('iiurlwidth'), '1600');
       const field = (value: string) => ({ value });
       return { query: { pages: [{ title: 'File:Named cultural object.jpg', imageinfo: [{
+        url: 'https://upload.wikimedia.org/wikipedia/commons/a/ac/Named_cultural_object.jpg', width: 2400, height: 1600,
         thumburl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ac/Named_cultural_object.jpg/1600px-Named_cultural_object.jpg',
         extmetadata: { ObjectName: field('Named cultural object'), Artist: field('Original maker'), LicenseUrl: field(deed) },
       }] }] } };
@@ -255,7 +256,30 @@ test('a secondary Commons record uses server-returned file identity, dimensions 
   } as PublicHttp);
   const [asset] = await instance.originals('https://commons.wikimedia.org/wiki/File:Named_cultural_object.jpg', 'Named cultural object');
   assert.equal(asset.creator, 'Original maker');
+  assert.equal(asset.sourceSize?.width, 2400);
   assert.equal(imageRights({ ...asset, relevance: 'exact' }, true).status, 'ready');
+});
+
+test('an oversized Commons item uses only a matching official rendition and keeps its reuse terms', async t => {
+  const http = new PublicHttp([], 'test-contact');
+  const file = 'https://upload.wikimedia.org/wikipedia/commons/a/ac/Street_clock.jpg';
+  const derivative = 'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ac/Street_clock.jpg/1920px-Street_clock.jpg';
+  const address = 'https://commons.wikimedia.org/wiki/File:Street_clock.jpg';
+  let thumburl = derivative;
+  t.mock.method(http, 'json', async () => ({ query: { pages: [{ title: 'File:Street clock.jpg', imageinfo: [{
+    url: file, width: 6000, height: 4000, size: 8_000_000, thumburl, thumbwidth: 1600, thumbheight: 1067,
+    extmetadata: { Artist: { value: 'Original maker' }, LicenseShortName: { value: 'CC BY-SA 4.0' } },
+  }] }] } }));
+  const instance = new OriginalSources(http);
+  const [photo] = await instance.originals(address, 'Street clock');
+  assert.equal(photo.imageUrl, derivative);
+  assert.deepEqual(photo.sourceSize, { width: 1600, height: 1067 });
+  assert.equal(photo.rights.url, address);
+  assert.equal(imageRights({ ...photo, relevance: 'exact' }, true).status, 'research');
+  thumburl = derivative.replace('/a/ac/Street_clock.jpg/', '/b/bd/Other_clock.jpg/');
+  const [withoutDerivative] = await instance.originals(address, 'Street clock');
+  assert.equal(withoutDerivative.imageUrl, file);
+  assert.deepEqual(withoutDerivative.alternateFiles, []);
 });
 
 test('Openverse prioritizes subject-specific original-file hints without treating index reuse claims as evidence', async t => {
@@ -542,19 +566,34 @@ test('compact local catalogue search recovers a named original when the API gate
   assert.equal(imageRights({ ...results[0], relevance: 'exact' }, true).status, 'ready');
 });
 
-test('a local game name can match a documented original under its precise English title', async t => {
+test('Commons category item labels bridge languages without admitting other categories or adding rights', async t => {
   const http = new PublicHttp([], 'test-contact');
-  const subject = { ...idea, kind: 'object' as const, subject: 'Futebol de botão', aliases: [], place: 'Brasil' };
-  const file = (name: string) => ({ title: 'File:' + name + '.jpg', imageinfo: [{
+  const subject = { ...idea, kind: 'object' as const, subject: 'Lanterne de rivage', aliases: [] };
+  const file = (name: string, category: string, licence: string) => ({ title: 'File:' + name + '.jpg', imageinfo: [{
     width: 3000, height: 2000, url: 'https://upload.wikimedia.org/wikipedia/commons/a/a0/' + name.replaceAll(' ', '_') + '.jpg',
-    extmetadata: { Artist: { value: 'Test photographer' }, LicenseShortName: { value: 'CC BY 2.0' } },
+    extmetadata: { Artist: { value: 'Test photographer' }, LicenseShortName: { value: licence }, Categories: { value: category } },
   }] });
-  const request = t.mock.method(http, 'json', async (address: URL) => ({ query: { pages: address.searchParams.get('gsrsearch') === '"Button football"'
-    ? [file('Button football match'), file('Table football foosball')] : [] } }));
-  const records = await new OriginalSources(http).reusableCatalogue(subject, true, true);
-  assert.ok(request.mock.calls.length <= 2);
-  assert.deepEqual(records.map(record => record.title), ['Button football match']);
-  assert.equal(imageRights({ ...records[0], relevance: 'exact' }, true).status, 'ready');
+  const queries: string[] = [];
+  const request = t.mock.method(http, 'json', async (address: URL) => {
+    if (address.searchParams.get('prop') === 'pageprops') {
+      assert.equal(address.searchParams.get('titles'), 'Category:Coast lanterns');
+      return { query: { pages: [{ title: 'Category:Coast lanterns', ns: 14, pageprops: { wikibase_item: 'Q123' } }] } };
+    }
+    if (address.searchParams.get('action') === 'wbgetentities') {
+      assert.equal(address.searchParams.get('ids'), 'Q123');
+      return { entities: { Q123: { labels: { en: { value: 'Coast lantern' }, fr: { value: 'Lanterne de rivage' } } } } };
+    }
+    const phrase = address.searchParams.get('gsrsearch') || '';
+    queries.push(phrase);
+    return { query: { pages: [file('Coast lantern at the port', 'Coast lanterns', 'CC BY-SA 4.0'),
+      file('Coast lantern game cover', 'Board games', 'CC BY 2.0')] } };
+  });
+  const records = await new OriginalSources(http).reusableCatalogue(subject, false, true);
+  assert.equal(request.mock.calls.length, 4);
+  assert.deepEqual(queries, ['"Lanterne de rivage"', '"Coast lantern"']);
+  assert.deepEqual(records.map(record => record.title), ['Coast lantern at the port']);
+  assert.equal(identify(subject, records[0]).relevance, 'exact');
+  assert.equal(imageRights({ ...records[0], relevance: 'exact' }, true).status, 'research');
 });
 
 test('the secondary original index slot uses known resolution instead of result order', () => {

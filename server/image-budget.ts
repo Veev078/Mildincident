@@ -4,6 +4,7 @@ import { AppError } from './errors.ts';
 const MiB = 1024 * 1024;
 const rssCeiling = 320 * MiB;
 const imageHeadroom = 180 * MiB;
+export const IMAGE_PIXELS_MAX = 16_000_000;
 
 export function cgroupMemory(name: 'max' | 'current' | 'peak') {
   try {

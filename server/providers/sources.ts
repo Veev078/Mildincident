@@ -1,6 +1,7 @@
 import { load } from 'cheerio';
 import type { Idea, PhotoEvidence, Preset, RightsEvidence, VisualMedia, VisualRelation } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
+import { IMAGE_PIXELS_MAX } from '../image-budget.ts';
 import { hasUsableCredit, imageRights, instagramPlatformGrant, shareAlikeVersion } from '../rights.ts';
 import { originalHost, PHOTO_BYTES_MAX, publicUrl, PublicHttp, retailImageLead } from './http.ts';
 import { openverseImageSearch, type ImageSearchHit, type ImageSearchProvider, type ImageSearchQuery } from './image-search.ts';
@@ -10,6 +11,8 @@ type Json = Record<string, unknown>;
 export type PhotoCandidate = PhotoEvidence & {
   sourceSize?: { width: number; height: number };
   alternateFiles?: string[];
+  catalogueCategories?: string[];
+  catalogueAliases?: string[];
 };
 type SourceAdapter = {
   matches(url: URL): boolean;
@@ -95,15 +98,8 @@ export function modelIdentity(idea: Idea) {
   return '';
 }
 
-function catalogueTranslations(idea: Idea) {
-  // Use precise translations for named objects or games. "Table football" also describes foosball.
-  const game = ['Futebol de botão', 'Button football'];
-  const names = [idea.subject, ...idea.aliases].map(normalized);
-  return idea.kind === 'object' && game.some(name => names.includes(normalized(name))) ? game : [];
-}
-
 function subjectNames(idea: Idea) {
-  return [...new Set([idea.subject, ...idea.aliases, modelIdentity(idea), ...catalogueTranslations(idea)].filter(Boolean))];
+  return [...new Set([idea.subject, ...idea.aliases, modelIdentity(idea)].filter(Boolean))];
 }
 
 export function visualIdentity(idea: Idea) {
@@ -119,7 +115,7 @@ export function catalogueNames(idea: Idea) {
   const candidates = subjectNames(idea).map(value => value.replace(/["“”]/g, '').trim())
     .filter(value => value.length >= 5 && value.length <= 100 && !generic.test(value));
   const compact = candidates.filter(value => value.split(/\s+/).filter(word => !noise.test(word)).length <= 3);
-  const ordered = [modelIdentity(idea), ...catalogueTranslations(idea), ...compact.sort((a, b) => a.length - b.length), ...candidates];
+  const ordered = [modelIdentity(idea), ...compact.sort((a, b) => a.length - b.length), ...candidates];
   const names = new Map<string, string>();
   for (const name of ordered) {
     if (name && !names.has(normalized(name))) names.set(normalized(name), name);
@@ -159,7 +155,7 @@ export function visualSearchPlan(idea: Idea, local: boolean) {
   return {
     query: (idea.kind === 'object' || idea.kind === 'artwork') ? catalogueNames(idea)[0] || query : query,
     identity,
-    secondaryNames: [...new Set([...catalogueTranslations(idea), ...idea.aliases, practice])].filter(name => name && visualKey(name) !== visualKey(identity)).slice(0, 3),
+    secondaryNames: [...new Set([...idea.aliases, practice])].filter(name => name && visualKey(name) !== visualKey(identity)).slice(0, 3),
     dedicatedQuery: ['"' + identity.replace(/"/g, '') + '"',
       clip ? [visualKey(specific).replace(visualKey(identity), '').trim(), local ? 'videoclipe' : 'music video'].join(' ')
         : work ? local ? 'filme foto de cena' : 'film still'
@@ -310,7 +306,7 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
 }
 
 export function stripCandidateHints(photo: PhotoCandidate): PhotoEvidence {
-  const { sourceSize: _size, alternateFiles: _variants, ...evidence } = photo;
+  const { sourceSize: _size, alternateFiles: _variants, catalogueCategories: _categories, catalogueAliases: _aliases, ...evidence } = photo;
   return evidence;
 }
 
@@ -320,9 +316,16 @@ export function subjectsFor(idea: Idea): Idea[] {
   })) : [idea];
 }
 
-export function identify(idea: Idea, photo: PhotoEvidence) {
+export function identify(idea: Idea, photo: PhotoCandidate) {
   const priority = { exact: 3, contextual: 2, uncertain: 1, rejected: 0 };
-  const matched = subjectsFor(idea).map(subject => ({ subject, ...classify(subject, photo) }))
+  const subjects = subjectsFor(idea);
+  const matched = subjects.map(subject => {
+    // A translated label needs both a verified item category and image-specific wording.
+    const mayTranslate = subjects.length === 1 && photo.catalogueAliases?.length && ['object', 'artwork'].includes(subject.kind) &&
+      !movingImage.test(normalized(subject.subject)) && !['film-still', 'press-image'].includes(photo.visualType || '');
+    const scoped = mayTranslate ? { ...subject, aliases: [...subject.aliases, ...photo.catalogueAliases!] } : subject;
+    return { subject: scoped, ...classify(scoped, photo) };
+  })
     .sort((a, b) => priority[b.relevance] - priority[a.relevance]);
   const best = matched[0];
   if (matched[1]?.relevance === 'exact' && best.relevance === 'exact') {
@@ -436,6 +439,8 @@ function itemRights(url: string, license: string, statement: string, flags: stri
 
 const commonsFile = (url: URL) => url.hostname === 'commons.wikimedia.org' && /^\/wiki\/File:[^/]+\.(?:jpe?g|png|webp)$/i.test(url.pathname);
 const commonsCategory = (url: URL) => url.hostname === 'commons.wikimedia.org' && /^\/wiki\/Category:[^/:]+$/i.test(url.pathname);
+const commonsPhotoFields = { prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600',
+  iiextmetadatamultilang: '1', format: 'json', formatversion: '2' };
 
 function commonsItemUrl(title: string, base: string) {
   const href = clean('/wiki/' + encodeURIComponent(title.replace(/ /g, '_')).replace(/^File%3A/i, 'File:'), base);
@@ -475,7 +480,7 @@ async function commonsCollection(url: URL, http: PublicHttp) {
   const category = decodeURIComponent(url.pathname.slice('/wiki/'.length)).replaceAll('_', ' ');
   const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
   endpoint.search = new URLSearchParams({ action: 'query', generator: 'categorymembers', gcmtitle: category, gcmtype: 'file',
-    gcmlimit: '10', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
+    gcmlimit: '10', ...commonsPhotoFields }).toString();
   const data = object(await http.json(endpoint).catch(() => null));
   const records = array(object(data.query).pages).flatMap(value => {
     const item = object(value);
@@ -496,8 +501,7 @@ async function commonsCollection(url: URL, http: PublicHttp) {
 async function commonsOriginal(url: URL, http: PublicHttp): Promise<PhotoEvidence | null> {
   const title = decodeURIComponent(url.pathname.slice('/wiki/'.length)).replace(/_/g, ' ');
   const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
-  endpoint.search = new URLSearchParams({ action: 'query', titles: title, prop: 'imageinfo', iiprop: 'url|size|extmetadata',
-    iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
+  endpoint.search = new URLSearchParams({ action: 'query', titles: title, ...commonsPhotoFields }).toString();
   const response = object(await http.json(endpoint).catch(() => null));
   const record = object(array(object(response.query).pages)[0]);
   const metadata = normalized(string(record.title)) === normalized(title) ? commonsRecord(url, record) : null;
@@ -511,15 +515,29 @@ async function commonsOriginal(url: URL, http: PublicHttp): Promise<PhotoEvidenc
     rights: { ...page.rights, flags: [...new Set([...metadata.rights.flags, ...page.rights.flags])] } };
 }
 
+function commonsRendition(original: string, thumb: string) {
+  if (!original || !thumb) return '';
+  const item = new URL(original);
+  const rendition = new URL(thumb);
+  if (item.hostname !== 'upload.wikimedia.org' || !item.pathname.startsWith('/wikipedia/commons/')) return '';
+  if (!['upload.wikimedia.org', 'thumb.wikimedia.org'].includes(rendition.hostname)) return '';
+  const prefix = item.pathname.replace('/wikipedia/commons/', '/wikipedia/commons/thumb/') + '/';
+  const name = item.pathname.split('/').at(-1);
+  const sized = rendition.pathname.slice(prefix.length).match(/^\d+px-(.+)$/);
+  return rendition.pathname.startsWith(prefix) && sized?.[1] === name ? thumb : '';
+}
+
 function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
   const title = string(record.title);
   const file = object(array(record.imageinfo)[0]);
-  const thumb = clean(file.thumburl, url.href);
   const original = clean(file.url, url.href);
-  const maxOriginalBytes = Number(file.size) || 0;
-  const safeOriginal = original && new URL(original).hostname === 'upload.wikimedia.org' && maxOriginalBytes <= PHOTO_BYTES_MAX;
-  const imageUrl = safeOriginal ? original : thumb || original;
-  if (!imageUrl || new URL(imageUrl).hostname !== 'upload.wikimedia.org') return null;
+  if (!original || new URL(original).hostname !== 'upload.wikimedia.org') return null;
+  const thumb = commonsRendition(original, clean(file.thumburl, url.href));
+  const originalSize = sourceSize(file.width, file.height);
+  const thumbSize = sourceSize(file.thumbwidth, file.thumbheight);
+  const originalFits = Number(file.size || 0) <= PHOTO_BYTES_MAX &&
+    (!originalSize || originalSize.width * originalSize.height <= IMAGE_PIXELS_MAX);
+  const imageUrl = originalFits ? original : thumb || original;
   const metadata = object(file.extmetadata);
   const field = (name: string, length = 1000) => limited(object(metadata[name]).value, length);
   const shortLicense = field('LicenseShortName');
@@ -531,13 +549,56 @@ function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
   const attribution = field('Attribution', 180);
   const flags = restrictions(field('Permission'));
   if (restriction && !/^(?:none|no restrictions|no known restrictions|n\/?a)[.]?$/i.test(restriction)) flags.push('The file has additional restrictions: ' + restriction.slice(0, 150));
+  const description = object(metadata.ImageDescription).value;
+  const descriptions = typeof description === 'string' ? [limited(description, 1200)] :
+    ['en', 'pt', 'es', 'fr'].map(language => limited(object(description)[language], 400));
   const candidate = evidence(url.href, { imageUrl, creator: attribution || field('Artist', 180),
     title: field('ObjectName', 230) || title.slice(5, -4), date: field('DateTimeOriginal', 100),
-    description: [field('ImageDescription'), field('Credit')].filter(Boolean).join(' · ').slice(0, 1500) },
+    description: [...new Set([...descriptions, field('Credit')].filter(Boolean))].join(' · ').slice(0, 1500) },
   itemRights(url.href, license, license ? 'License recorded for this file by the source repository.' : '', flags));
-  const sourceSizeHint = imageUrl === thumb ? sourceSize(file.thumbwidth, file.thumbheight) : sourceSize(file.width, file.height);
-  const alternateFiles = [safeOriginal ? original : '', thumb].filter(value => value && value !== imageUrl);
-  return { ...candidate, sourceSize: sourceSizeHint, alternateFiles };
+  const sourceSizeHint = imageUrl === thumb ? thumbSize : originalSize;
+  const alternateFiles = thumb && imageUrl !== thumb ? [thumb] : [];
+  const catalogueCategories = field('Categories', 1800).split('|').filter(Boolean).slice(0, 20);
+  return { ...candidate, sourceSize: sourceSizeHint, alternateFiles, catalogueCategories };
+}
+
+async function commonsTerminology(idea: Idea, frames: PhotoCandidate[], http: PublicHttp) {
+  // A topical category can locate an item. Its labels can only be used after one matches the brief exactly.
+  const categories = [...new Set(frames.flatMap(frame => {
+    const title = visualKey(frame.title).replace(/s$/, '');
+    return (frame.catalogueCategories || []).filter(category => {
+      if (!/^[\p{L}\p{N}][\p{L}\p{N} '&().-]{4,99}$/u.test(category)) return false;
+      const label = visualKey(category).replace(/s$/, '');
+      return label === title || contains(title, label);
+    });
+  }))].slice(0, 8);
+  if (!categories.length) return;
+
+  const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
+  endpoint.search = new URLSearchParams({ action: 'query', titles: categories.map(category => 'Category:' + category).join('|'),
+    prop: 'pageprops', ppprop: 'wikibase_item', format: 'json', formatversion: '2' }).toString();
+  const pages = array(object(object(await http.json(endpoint)).query).pages).flatMap(entry => {
+    const page = object(entry);
+    const category = string(page.title).replace(/^Category:/i, '');
+    const entity = string(object(page.pageprops).wikibase_item);
+    return page.ns === 14 && categories.includes(category) && /^Q[1-9]\d{0,12}$/.test(entity) ? [{ category, entity }] : [];
+  });
+  if (!pages.length) return;
+
+  endpoint.search = new URLSearchParams({ action: 'wbgetentities', ids: [...new Set(pages.map(page => page.entity))].join('|'),
+    props: 'labels', languages: 'en|pt|es|fr', format: 'json', formatversion: '2' }).toString();
+  const brief = new Set(subjectNames(idea).map(visualKey));
+  const entities = object(object(await http.json(endpoint)).entities);
+  const matches = Object.entries(entities).flatMap(([id, value]) => {
+    if (!pages.some(page => page.entity === id)) return [];
+    const labels = object(object(value).labels);
+    const names = ['en', 'pt', 'es', 'fr'].map(language => string(object(labels[language]).value))
+      .filter(name => /^[\p{L}\p{N}][\p{L}\p{N} '&().-]{4,99}$/u.test(name));
+    if (!names.some(name => brief.has(visualKey(name)))) return [];
+    return [{ id, aliases: names.filter(name => !brief.has(visualKey(name))) }];
+  });
+  if (matches.length !== 1 || !matches[0].aliases.length) return;
+  return { aliases: matches[0].aliases, categories: new Set(pages.filter(page => page.entity === matches[0].id).map(page => page.category)) };
 }
 
 function commonsFilePage(html: string, address: string, requested: string): PhotoCandidate | null {
@@ -1550,11 +1611,12 @@ export class OriginalSources {
   async catalogueFrames(words: string, trace?: PhotoTrace) {
     const search = new URL('https://commons.wikimedia.org/w/api.php');
     search.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words,
-      gsrnamespace: '6', gsrlimit: '12', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
+      gsrnamespace: '6', gsrlimit: '12', ...commonsPhotoFields }).toString();
     return measured('commons', 'usable_image_item_search', async () => {
       const observe = (outcome: string, detail?: string) => trace?.({ stage: 'catalogue', provider: 'commons', query: words, outcome, detail });
       const reply = await this.http.json(search).catch(error => {
         observe('api-failure', error instanceof AppError ? error.code : undefined);
+        if (error instanceof AppError && error.code === 'source_rate_limited') throw error;
         return null;
       });
       const records = array(object(object(reply).query).pages).flatMap(entry => {
@@ -1589,7 +1651,7 @@ export class OriginalSources {
     if (!prefix || normalized(prefix).split(' ').filter(word => word.length >= 3).length < 2) return [];
     const api = new URL('https://commons.wikimedia.org/w/api.php');
     api.search = new URLSearchParams({ action: 'query', generator: 'allimages', gaiprefix: prefix,
-      gailimit: '8', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
+      gailimit: '8', ...commonsPhotoFields }).toString();
     return measured('commons', 'neighbouring_originals', async () => {
       const result = await this.http.json(api);
       return array(object(object(result).query).pages).flatMap(entry => {
@@ -1610,11 +1672,23 @@ export class OriginalSources {
     if (!names.length || idea.commission?.items.length) return [];
     const terms = activity && location ? [[local ? activity.pt : activity.en, location].join(' ')] : names.slice(0, 2);
     const output = new Map<string, PhotoCandidate>();
-    for (const term of terms) {
+    let terminology: Awaited<ReturnType<typeof commonsTerminology>>;
+    for (const [index, term] of terms.entries()) {
       const query = activity ? term : '"' + term + '"';
       const frames = await this.catalogueFrames(query, trace);
       trace?.({ stage: 'catalogue', provider: 'commons', query, outcome: 'returned', detail: String(frames.length) });
-      for (const photo of frames) {
+      if (index === 0 && !activity && ['object', 'artwork'].includes(idea.kind) &&
+        frames.filter(photo => imageRights({ ...photo, ...identify(idea, photo) }, true).status === 'ready').length < 2) {
+        terminology = await commonsTerminology(idea, frames, this.http).catch(() => undefined);
+        if (terminology) {
+          const alternate = terminology.aliases.find(alias => !terms.some(term => visualKey(term) === visualKey(alias)));
+          if (alternate && terms.length === 1) terms.push(alternate);
+          trace?.({ stage: 'catalogue', provider: 'commons', query, outcome: 'verified-catalogue-labels', detail: terminology.aliases.join(' · ') });
+        }
+      }
+      for (const frame of frames) {
+        const photo = terminology && frame.catalogueCategories?.some(category => terminology!.categories.has(category))
+          ? { ...frame, catalogueAliases: terminology.aliases } : frame;
         const rights = !includeResearch && imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready';
         const small = photo.sourceSize && Math.min(photo.sourceSize.width, photo.sourceSize.height) < 600 && !photo.alternateFiles?.length;
         const outcome = rights ? 'rights-filter' : small ? 'resolution-filter'

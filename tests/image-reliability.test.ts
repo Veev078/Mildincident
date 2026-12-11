@@ -5,7 +5,7 @@ import { hasImageHeadroom, ImageBudget } from '../server/image-budget.ts';
 import { inspectImage, thumbnail } from '../server/images.ts';
 import { presets } from '../server/config.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
-import { PublicHttp } from '../server/providers/http.ts';
+import { PHOTO_BYTES_MAX, PublicHttp } from '../server/providers/http.ts';
 
 const idea = fixtureIdeas(presets[0], '', [])[0];
 
@@ -73,4 +73,40 @@ test('source-body byte limits reject both oversized declarations and streaming o
     start(controller) { controller.enqueue(bytes); controller.enqueue(bytes); controller.close(); },
   })));
   await assert.rejects(http.get(url, 5, 'image/jpeg'), { code: 'image_size' });
+});
+
+test('identical Wikimedia downloads share one retry even when tracking parameters differ', async t => {
+  const http = new PublicHttp(['upload.wikimedia.org'], 'MILDINCIDENT test');
+  Object.defineProperty(http, 'proxy', { value: true });
+  const attempts: number[] = [];
+  t.mock.method(globalThis, 'fetch', async () => {
+    attempts.push(Date.now());
+    return attempts.length === 1 ? new Response(null, { status: 429, headers: { 'Retry-After': '1' } }) : new Response('image');
+  });
+  const url = 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Example.jpg';
+  const results = await Promise.all(['original', 'thumbnail_unscaled'].map(kind =>
+    http.get(url + '?utm_content=' + kind, PHOTO_BYTES_MAX, 'image/jpeg')));
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[1] - attempts[0] >= 1_000);
+  assert.deepEqual(results.map(result => result.bytes.toString()), ['image', 'image']);
+});
+
+test('a long Retry-After defers Wikimedia originals and derivatives without another request', async t => {
+  const http = new PublicHttp(['upload.wikimedia.org', 'thumb.wikimedia.org'], 'MILDINCIDENT test');
+  Object.defineProperty(http, 'proxy', { value: true });
+  const after = new Date(Date.now() + 60_000).toUTCString();
+  const requests = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503, headers: { 'Retry-After': after } }));
+  for (const host of ['upload.wikimedia.org', 'thumb.wikimedia.org']) {
+    await assert.rejects(http.get('https://' + host + '/wikipedia/commons/example.jpg', PHOTO_BYTES_MAX, 'image/jpeg'),
+      { code: 'source_rate_limited' });
+  }
+  assert.equal(requests.mock.callCount(), 1);
+});
+
+test('repeated throttling stops after one retry', async t => {
+  const http = new PublicHttp(['assets.mildincident.dev'], 'MILDINCIDENT test');
+  Object.defineProperty(http, 'proxy', { value: true });
+  const requests = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 429, headers: { 'Retry-After': '0' } }));
+  await assert.rejects(http.get('https://assets.mildincident.dev/image', 100, 'image/jpeg'), { code: 'source_rate_limited' });
+  assert.equal(requests.mock.callCount(), 2);
 });
