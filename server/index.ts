@@ -25,13 +25,18 @@ const server = app.listen(config.port, config.host, () => {
   console.log('MILDINCIDENT ' + (config.fixture ? 'fixture workspace' : 'Studio') + ' listening on port ' + config.port);
   if (!release || config.fixture) return;
   const log = (event: Record<string, unknown>) => console.info(JSON.stringify({ operation: 'editorial_runtime', commit: release.commit, ...event }));
-  if (!config.openaiKey && !['originals', 'credited', 'v32-sources', 'v33-research', 'v33-workflow', 'v33-source-audit', 'v34-paired'].includes(release.visual || '')) {
+  if (!config.openaiKey && !['originals', 'credited', 'v32-sources', 'v33-research', 'v33-workflow', 'v33-source-audit', 'v34-paired', 'visual-origin-audit'].includes(release.visual || '')) {
     log({ stage: 'release', status: 'skipped', code: 'openai_runtime_missing' });
     return;
   }
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
+      if (release.visual === 'visual-origin-audit') {
+        const { probeVisualRegression } = await import('./check-visual-regression.ts');
+        await probeVisualRegression(config, store, usage, log, runtimeShutdown.signal);
+        return;
+      }
       if (release.visual === 'v34-workflow') {
         const { probeProviderPolicy } = await import('./check-v33.ts');
         await probeProviderPolicy(config, log, true, true);
