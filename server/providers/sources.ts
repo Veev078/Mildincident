@@ -4,6 +4,7 @@ import { AppError, measured } from '../errors.ts';
 import { hasUsableCredit, imageRights, instagramPlatformGrant, shareAlikeVersion } from '../rights.ts';
 import { originalHost, PHOTO_BYTES_MAX, publicUrl, PublicHttp, retailImageLead } from './http.ts';
 import { openverseImageSearch, type ImageSearchHit, type ImageSearchProvider, type ImageSearchQuery } from './image-search.ts';
+import type { PhotoTrace } from './types.ts';
 
 type Json = Record<string, unknown>;
 export type PhotoCandidate = PhotoEvidence & {
@@ -1294,7 +1295,8 @@ async function archiveImages(id: string, http: PublicHttp): Promise<PhotoCandida
 }
 
 const archiveAdapters = [artInstitute, libraryOfCongress, metMuseum];
-export function rankImageResults(results: ImageSearchHit[], subject: string, creator = '', openverse = false, aliases: readonly string[] = []) {
+export function rankImageResults(results: ImageSearchHit[], subject: string, creator = '', openverse = false, aliases: readonly string[] = [],
+  trace?: PhotoTrace) {
   const identity = visualKey(subject);
   const alternateIdentities = aliases.map(visualKey).filter(value => value.length >= 6 && !genericFrameName.test(value) &&
     !/^(?:brasil|documentary|documentario|film|cinema|carnaval|football|futebol|museum|acervo)$/.test(value));
@@ -1303,7 +1305,11 @@ export function rankImageResults(results: ImageSearchHit[], subject: string, cre
   const terms = identity.split(' ').filter(word => word.length >= 4 && !/^(?:brasil|film|filme|foto|photos?|documentary|original|gallery|archive|rio|press|images?|series|pictures?|collection|with|from)$/.test(word));
   const ranked = results.flatMap(item => {
     const { page: landing, file, dimensions } = item;
-    if (!originalHost(landing, subject) || retailImageLead(landing, item.title)) return [];
+    const observe = (outcome: string) => trace?.({ stage: 'index', outcome, source: landing, file, detail: item.title });
+    if (!originalHost(landing, subject) || retailImageLead(landing, item.title)) {
+      observe('source-filter');
+      return [];
+    }
     const original = new URL(landing);
     let path = '';
     try { path = visualKey(decodeURIComponent(original.pathname)); } catch { return []; }
@@ -1312,9 +1318,13 @@ export function rankImageResults(results: ImageSearchHit[], subject: string, cre
     const exact = [title, path].some(value => contains(value, identity));
     const related = terms.length >= 2 && terms.filter(word => contains(title + ' ' + path + ' ' + tags, word)).length >= Math.max(2, Math.ceil(terms.length * .7));
     const alternateMatch = alternateIdentities.some(value => contains(title, value) || contains(path, value));
-    if (!exact && !related && !alternateMatch && !contains(tags, identity)) return [];
+    if (!exact && !related && !alternateMatch && !contains(tags, identity)) {
+      observe('identity-filter');
+      return [];
+    }
     if (openverse && commonsFile(original)) {
       if (exact || alternateMatch) alternate.push(landing);
+      observe('commons-secondary');
       return [];
     }
     const author = normalized(item.creator);
@@ -1330,11 +1340,13 @@ export function rankImageResults(results: ImageSearchHit[], subject: string, cre
   const originCount = new Map<string, number>();
   for (const result of ranked) {
     const canonical = originalPageKey(result.landing);
-    if (used.has(canonical) || (originCount.get(result.origin) || 0) >= 3) continue;
+    if (used.has(canonical) || (originCount.get(result.origin) || 0) >= 3 || shortlist.length >= 7) {
+      trace?.({ stage: 'index', outcome: 'duplicate-or-page-limit', source: result.landing, file: result.file });
+      continue;
+    }
     used.add(canonical);
     originCount.set(result.origin, (originCount.get(result.origin) || 0) + 1);
     shortlist.push(result);
-    if (shortlist.length >= 7) break;
   }
   return { shortlist, secondary: [...new Set(alternate)].slice(0, 1) };
 }
@@ -1471,25 +1483,38 @@ export class OriginalSources {
     return items;
   }
 
-  async searchIndex(query: string, subject: string, creator?: string, onHints?: (hints: IndexHint[]) => void, aliases?: readonly string[]) {
-    return this.searchImages(this.openverse, { query, creator }, subject, onHints, undefined, aliases);
+  async searchIndex(query: string, subject: string, creator?: string, onHints?: (hints: IndexHint[]) => void, aliases?: readonly string[], trace?: PhotoTrace) {
+    return this.searchImages(this.openverse, { query, creator }, subject, onHints, undefined, aliases, trace);
   }
 
   async searchImages(provider: ImageSearchProvider, query: ImageSearchQuery, subject: string, onHints?: (hints: IndexHint[]) => void,
-    onResults?: (count: number) => void, aliases?: readonly string[]) {
-    const results = await provider.search(query);
+    onResults?: (count: number) => void, aliases?: readonly string[], trace?: PhotoTrace) {
+    const emit: PhotoTrace | undefined = trace && (event => trace({ ...event, provider: provider.name, query: query.query }));
+    let results: ImageSearchHit[];
+    try { results = await provider.search(query, emit); }
+    catch (error) {
+      emit?.({ stage: 'index', outcome: error instanceof AppError ? error.code : 'request-failed' });
+      throw error;
+    }
     onResults?.(results.length);
-    const { shortlist, secondary } = rankImageResults(results, subject, query.creator, provider.name === 'openverse', aliases);
+    emit?.({ stage: 'index', outcome: 'returned', detail: String(results.length) });
+    const { shortlist, secondary } = rankImageResults(results, subject, query.creator, provider.name === 'openverse', aliases, emit);
     onHints?.(shortlist.map(({ landing, file, dimensions }) => ({ landing, file, dimensions })));
-    return [...shortlist.map(result => result.landing), ...secondary];
+    const pages = [...shortlist.map(result => result.landing), ...secondary];
+    if (emit) for (const source of pages) emit({ stage: 'index', outcome: 'selected', source });
+    return pages;
   }
 
-  async catalogueFrames(words: string) {
+  async catalogueFrames(words: string, trace?: PhotoTrace) {
     const search = new URL('https://commons.wikimedia.org/w/api.php');
     search.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words,
       gsrnamespace: '6', gsrlimit: '12', prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600', format: 'json', formatversion: '2' }).toString();
     return measured('commons', 'usable_image_item_search', async () => {
-      const reply = await this.http.json(search).catch(() => null);
+      const observe = (outcome: string, detail?: string) => trace?.({ stage: 'catalogue', provider: 'commons', query: words, outcome, detail });
+      const reply = await this.http.json(search).catch(error => {
+        observe('api-failure', error instanceof AppError ? error.code : undefined);
+        return null;
+      });
       const records = array(object(object(reply).query).pages).flatMap(entry => {
         const record = object(entry);
         const source = clean('/wiki/' + encodeURI(string(record.title).replace(/ /g, '_')), search.href);
@@ -1500,7 +1525,10 @@ export class OriginalSources {
       if (reply) return records;
       const publicSearch = new URL('https://commons.wikimedia.org/w/index.php');
       publicSearch.search = new URLSearchParams({ title: 'Special:Search', search: words, ns6: '1', limit: '10' }).toString();
-      const html = await this.http.get(publicSearch.href, 1_350_000, 'text/html').catch(() => null);
+      const html = await this.http.get(publicSearch.href, 1_350_000, 'text/html').catch(error => {
+        observe('html-failure', error instanceof AppError ? error.code : undefined);
+        return null;
+      });
       if (!html?.contentType.includes('html')) return [];
       const $ = load(html.bytes.toString('utf8'));
       const links = $('.mw-search-result-heading a[href], .searchResultImage a[href]').slice(0, 24).toArray()
@@ -1533,7 +1561,7 @@ export class OriginalSources {
     });
   }
 
-  async reusableCatalogue(idea: Idea, local: boolean, includeResearch = false) {
+  async reusableCatalogue(idea: Idea, local: boolean, includeResearch = false, trace?: PhotoTrace) {
     const location = idea.place.split(/[,/]/)[0]?.trim();
     const activity = scene(idea);
     const names = catalogueNames(idea);
@@ -1541,11 +1569,16 @@ export class OriginalSources {
     const terms = activity && location ? [[local ? activity.pt : activity.en, location].join(' ')] : names.slice(0, 2);
     const output = new Map<string, PhotoCandidate>();
     for (const term of terms) {
-      const frames = await this.catalogueFrames(activity ? term : '"' + term + '"');
+      const query = activity ? term : '"' + term + '"';
+      const frames = await this.catalogueFrames(query, trace);
+      trace?.({ stage: 'catalogue', provider: 'commons', query, outcome: 'returned', detail: String(frames.length) });
       for (const photo of frames) {
-        if (!includeResearch && imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready') continue;
-        if (photo.sourceSize && Math.min(photo.sourceSize.width, photo.sourceSize.height) < 600 && !photo.alternateFiles?.length) continue;
-        if (identify(idea, photo).relevance === 'exact' || sceneContext(idea, photo)) output.set(originalPageKey(photo.source), photo);
+        const rights = !includeResearch && imageRights({ ...photo, relevance: 'exact' }, true).status !== 'ready';
+        const small = photo.sourceSize && Math.min(photo.sourceSize.width, photo.sourceSize.height) < 600 && !photo.alternateFiles?.length;
+        const outcome = rights ? 'rights-filter' : small ? 'resolution-filter'
+          : identify(idea, photo).relevance === 'exact' || sceneContext(idea, photo) ? 'matched' : 'identity-filter';
+        trace?.({ stage: 'catalogue', provider: 'commons', query, outcome, source: photo.source, file: photo.imageUrl || undefined });
+        if (outcome === 'matched') output.set(originalPageKey(photo.source), photo);
       }
       if ([...output.values()].filter(photo => imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready').length >= 3) break;
     }

@@ -16,7 +16,7 @@ import { OpenAIEditorial } from './openai.ts';
 import { concernsDigitalArtifact, confirmSparseRecord, identify, normalized, orderPhotoCandidates, originalPageKey, originalReference, OriginalSources, photoQueries, preserveArtworkRights,
   sceneContext, stripCandidateHints, subjectsFor, visualIdentity, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
 import { frameSubject, viableFrame, visualTerritories } from './visual-commission.ts';
-import type { EditorialProvider, PhotoRunOptions } from './types.ts';
+import type { EditorialProvider, PhotoRunOptions, PhotoTrace } from './types.ts';
 import { MusicBrainz } from './music.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../rights.ts';
 import type { TasteContext } from '../../shared/taste.ts';
@@ -109,18 +109,27 @@ export class LiveEditorial implements EditorialProvider {
     return { subject, photo, indexedSize };
   }
 
-  private async downloadBest(photo: PhotoCandidate, alternates: string[], reserveVariant: () => boolean) {
+  private async downloadBest(photo: PhotoCandidate, alternates: string[], reserveVariant: () => boolean, trace?: PhotoTrace) {
     const preferAlternates = photo.sourceSize && !editorialResolution(photo.sourceSize.width, photo.sourceSize.height);
     const files = preferAlternates ? [...alternates, photo.imageUrl!] : [photo.imageUrl!, ...alternates];
     let image: AssetWrite | undefined;
     let failure: unknown;
     for (const file of files) {
-      if (file !== photo.imageUrl && (photo.pageContextOnly || !reserveVariant())) continue;
+      if (file !== photo.imageUrl && (photo.pageContextOnly || !reserveVariant())) {
+        trace?.({ stage: 'download', outcome: 'variant-skipped', source: photo.source, file });
+        continue;
+      }
       try {
         const result = await this.download(photo, file);
+        const size = result.evidence.originalSize || { width: result.width, height: result.height };
+        trace?.({ stage: 'download', outcome: editorialResolution(size.width, size.height) ? 'decoded' : 'undersized',
+          source: photo.source, file, detail: size.width + ' × ' + size.height });
         if (!image || Math.min(result.width, result.height) > Math.min(image.width, image.height)) image = result;
         if (editorialResolution(image.width, image.height)) break;
-      } catch (error) { failure ||= error; }
+      } catch (error) {
+        trace?.({ stage: 'download', outcome: error instanceof AppError ? error.code : 'request-or-decode-failed', source: photo.source, file });
+        failure ||= error;
+      }
     }
     if (!image) throw failure;
     return image;
@@ -573,7 +582,7 @@ export class LiveEditorial implements EditorialProvider {
 
   async photos(story: Story, direction: string, example: PhotoEvidence | undefined, options: PhotoRunOptions | number = {}) {
     const started = performance.now();
-    const { imageLimit = 14, known, onAsset, onProgress, taste, mode } = typeof options === 'number' ? { imageLimit: options } : options;
+    const { imageLimit = 14, known, onAsset, onProgress, taste, mode, trace } = typeof options === 'number' ? { imageLimit: options } : options;
     const subjects = subjectsFor(story.idea);
     const sourceLink = /^https?:\/\/\S+$/i.test(direction.trim()) ? direction.trim() : '';
     const opensOriginal = (url: string) => originalHost(url, story.idea.subject) && !retailImageLead(url);
@@ -603,7 +612,7 @@ export class LiveEditorial implements EditorialProvider {
       let pages = 0;
       let outcome = 'ok';
       try {
-        const links = await this.sources.searchImages(provider, query, subject, noteHints, count => { results = count; }, aliases);
+        const links = await this.sources.searchImages(provider, query, subject, noteHints, count => { results = count; }, aliases, trace);
         pages = links.length;
         return links;
       } catch (error) {
@@ -640,7 +649,7 @@ export class LiveEditorial implements EditorialProvider {
       return new Set(clearable.map(photo => originalPageKey(photo.imageUrl!))).size >= 3;
     };
     const catalogueFirst = subjects.length === 1 && !direction && !example && ['object', 'artwork'].includes(primary.kind);
-    const catalogued = catalogueFirst ? this.sources.reusableCatalogue(primary, local, true).catch(() => []) : Promise.resolve([]);
+    const catalogued = catalogueFirst ? this.sources.reusableCatalogue(primary, local, true, trace).catch(() => []) : Promise.resolve([]);
     const seed = !sourceLink && (example?.source || story.idea.visuals.coverSource);
     const neighbours = seed ? this.sources.neighbouringFrames(seed).catch(() => []) : Promise.resolve([]);
     const tasks = sourceLink ? [] : [
@@ -649,13 +658,20 @@ export class LiveEditorial implements EditorialProvider {
           ? [] : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url))) },
       ...subjects.map(subject => ({ name: 'Original archive catalogue', run: this.sources.searchArchive(subject, story.preset) })),
       ...subjects.slice(0, 3).map((subject, index) => ({ name: 'Openverse source index', run: this.sources.searchIndex(
-        plans[index].query, visualIdentity(subject), undefined, noteHints, plans[index].secondaryNames,
+        plans[index].query, visualIdentity(subject), undefined, noteHints, plans[index].secondaryNames, trace,
       ) })),
       ...(byline || (primary.aliases[0] && plans[0].query !== visualIdentity(primary)) ? [{ name: 'Creator and alias index', run: this.sources.searchIndex(
-        plans[0].identity, plans[0].identity, byline, noteHints, plans[0].secondaryNames,
+        plans[0].identity, plans[0].identity, byline, noteHints, plans[0].secondaryNames, trace,
       ) }] : []),
     ];
     const found = await Promise.allSettled(tasks.map(task => task.run));
+    if (trace) for (const [index, result] of found.entries()) {
+      const provider = tasks[index].name;
+      if (result.status === 'rejected') trace({ stage: 'search', provider,
+        outcome: result.reason instanceof AppError ? result.reason.code : 'request-failed' });
+      else if (!result.value.length) trace({ stage: 'search', provider, outcome: 'empty' });
+      else for (const source of result.value) trace({ stage: 'search', provider, outcome: 'returned', source });
+    }
     const unavailable = found.flatMap((result, i) => result.status === 'rejected' ? [tasks[i].name] : []);
     const grounded = found.map(result => result.status === 'fulfilled' ? result.value : []);
     const queues = sourceLink ? [[sourceLink]] : [checkedCover, initial, firstHand, grounded[0], ...grounded.slice(1), story.idea.commission?.items.flatMap(item => item.evidenceUrls) || []];
@@ -688,6 +704,12 @@ export class LiveEditorial implements EditorialProvider {
       if (asset.preview) stages.previews = (stages.previews || 0) + 1;
       if (imageRights(asset.evidence, Boolean(asset.bytes)).status === 'ready') stages.ready++;
       else if (asset.evidence.visualRelation?.role !== 'reference' && (asset.evidence.fileState === 'verified' || asset.evidence.fileState === 'native')) stages.reuseBlocked = (stages.reuseBlocked || 0) + 1;
+      if (trace) {
+        const { evidence } = asset;
+        const rights = imageRights(evidence, Boolean(asset.bytes));
+        trace({ stage: 'result', outcome: rights.status, source: evidence.source, file: evidence.imageUrl || undefined,
+          detail: [evidence.fileState, evidence.relevance, rights.reason].filter(Boolean).join(' · ') });
+      }
       if (onAsset) onAsset(asset);
       else results.push(asset);
     };
@@ -699,6 +721,7 @@ export class LiveEditorial implements EditorialProvider {
     const rememberOriginal = (original: PhotoCandidate, hints: IndexHint[] = []) => {
       if (!original.imageUrl) return;
       const { subject, photo, indexedSize } = this.classifyOriginal(story.idea, original, hints);
+      trace?.({ stage: 'record', outcome: photo.relevance, source: photo.source, file: original.imageUrl, detail: photo.matchNote });
       if (indexedSize) stages.visualIndexMatches = (stages.visualIndexMatches || 0) + 1;
       const { relevance } = photo;
       const key = originalPageKey(original.imageUrl);
@@ -716,9 +739,11 @@ export class LiveEditorial implements EditorialProvider {
           const sourceNote = sourceNotes.get(originalPageKey(page));
           if (result.status === 'rejected') {
             stages.pageFailures++;
+            trace?.({ stage: 'page', source: page, outcome: result.reason instanceof AppError ? result.reason.code : 'request-failed' });
             if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'This original source could not be opened. Use the original link to check access.', true)));
             continue;
           }
+          trace?.({ stage: 'page', source: page, outcome: result.value.length ? 'read' : 'no-original', detail: String(result.value.length) });
           if (!result.value.length) {
             stages.noOriginal = (stages.noOriginal || 0) + 1;
             if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'The source was reachable without an identifiable public image file.')));
@@ -738,7 +763,7 @@ export class LiveEditorial implements EditorialProvider {
     for (const record of await neighbours) rememberOriginal(record);
     const originalChoices = () => [...originals.values()].filter(({ photo }) => promisingToClear(photo)).length;
     if (!sourceLink && !catalogueFirst && subjects.length === 1 && originalChoices() < 2) {
-      const records = await this.sources.reusableCatalogue(primary, local, true).catch(() => { unavailable.push('Reusable visual catalogue'); return []; });
+      const records = await this.sources.reusableCatalogue(primary, local, true, trace).catch(() => { unavailable.push('Reusable visual catalogue'); return []; });
       if (records.length) stages.catalogueMatches = records.length;
       for (const record of records) rememberOriginal(record);
     }
@@ -784,6 +809,14 @@ export class LiveEditorial implements EditorialProvider {
       perPage.set(key, count + 1);
       return true;
     }).slice(0, imageLimit);
+    if (trace) for (const entry of originals.values()) {
+      const { photo } = entry;
+      const outcome = matchesKnown(photo) ? 'already-saved' : candidates.includes(entry) ? 'selected'
+        : photo.pageContextOnly ? 'page-context-only' : photo.relevance === 'rejected' ? 'rejected'
+          : tooSmall(entry) ? 'resolution-filter' : photo.relevance === 'uncertain' && !sparse.includes(entry)
+            ? 'insufficient-identity-or-sparse-limit' : 'page-or-download-limit';
+      trace({ stage: 'queue', outcome, source: photo.source, file: photo.imageUrl || undefined });
+    }
     stages.candidateRecords = candidates.length;
     onProgress?.(0, candidates.length);
     let completed = 0;
@@ -797,7 +830,7 @@ export class LiveEditorial implements EditorialProvider {
           if ((stages.variantFetches || 0) >= variantLimit) return false;
           stages.variantFetches = (stages.variantFetches || 0) + 1;
           return true;
-        });
+        }, trace);
         stages.downloaded++;
         const small = !editorialResolution(image.width, image.height);
         if (small) stages.undersized++;
@@ -805,6 +838,8 @@ export class LiveEditorial implements EditorialProvider {
           try {
             const jpeg = await visionImage(image.bytes);
             const result = await this.model.inspect(subject, image.evidence, jpeg);
+            trace?.({ stage: 'vision', outcome: result.verdict, source: photo.source, file: image.evidence.imageUrl || undefined,
+              detail: String(result.quality) + ' · ' + result.detail });
             stages.visionChecks++;
             image.evidence.vision = true;
             image.evidence.matchNote += ' ' + result.detail;
@@ -826,10 +861,13 @@ export class LiveEditorial implements EditorialProvider {
               image.evidence.relevance = 'exact';
               image.evidence.matchNote = 'The original record and a visible inscription confirm this subject. ' + result.detail;
             }
-          } catch {
+          } catch (error) {
             stages.visionFailures++;
+            trace?.({ stage: 'vision', outcome: error instanceof AppError ? error.code : 'inspection-failed',
+              source: photo.source, file: image.evidence.imageUrl || undefined });
           }
-        }
+        } else trace?.({ stage: 'vision', outcome: this.vision ? 'resolution-or-no-file' : 'unconfigured',
+          source: photo.source, file: image.evidence.imageUrl || undefined });
         if (!image.evidence.vision && (image.evidence.verifiedContext || image.evidence.rights.kind !== 'item-record')) {
           delete image.evidence.verifiedContext;
           image.evidence.relevance = 'uncertain';

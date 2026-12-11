@@ -1,6 +1,7 @@
 import { AppError, measured } from '../errors.ts';
 import type { Store } from '../db.ts';
 import { credentialedJson, originalHost, PublicHttp, publicUrl, retailImageLead } from './http.ts';
+import type { PhotoTrace } from './types.ts';
 
 export type DedicatedImageSearch = 'brave' | 'serpapi';
 export type ImageSearchName = 'openverse' | DedicatedImageSearch;
@@ -11,7 +12,7 @@ export type ImageSearchHit = {
 };
 export interface ImageSearchProvider {
   readonly name: ImageSearchName;
-  search(query: ImageSearchQuery): Promise<ImageSearchHit[]>;
+  search(query: ImageSearchQuery, trace?: PhotoTrace): Promise<ImageSearchHit[]>;
 }
 
 type Json = Record<string, unknown>;
@@ -36,7 +37,7 @@ function hit(page: unknown, file: unknown, title: unknown, creator?: unknown, wi
     dimensions: x && y && x < 100_000 && y < 100_000 ? { width: x, height: y } : undefined, bytes: positive(bytes) };
 }
 
-export function parseImageResults(provider: ImageSearchName, body: unknown) {
+export function parseImageResults(provider: ImageSearchName, body: unknown, trace?: PhotoTrace) {
   const payload = record(body);
   const results = provider === 'serpapi' ? payload.images_results : payload.results;
   if (!Array.isArray(results)) {
@@ -51,16 +52,22 @@ export function parseImageResults(provider: ImageSearchName, body: unknown) {
       : provider === 'serpapi' ? hit(row.link, row.original, row.title, undefined, row.original_width, row.original_height)
       : hit(row.foreign_landing_url, row.url, row.title, row.creator, row.width, row.height,
         Array.isArray(row.tags) ? row.tags.slice(0, 12).map(tag => string(record(tag).name, 75)).join(' ') : '', row.filesize);
+    if (!parsed && trace) {
+      const source = safeUrl(provider === 'brave' ? row.url : provider === 'serpapi' ? row.link : row.foreign_landing_url);
+      const file = safeUrl(provider === 'brave' ? properties.url : provider === 'serpapi' ? row.original : row.url);
+      trace({ stage: 'index', outcome: source && retailImageLead(source, string(row.title)) ? 'retail-filter' : 'provider-source-filter',
+        source: source || undefined, file: file || undefined, detail: string(row.title) });
+    }
     return parsed ? [parsed] : [];
   });
 }
 
 export function openverseImageSearch(http: PublicHttp): ImageSearchProvider {
-  return { name: 'openverse', search: input => measured('openverse', 'original_leads', async () => {
+  return { name: 'openverse', search: (input, trace) => measured('openverse', 'original_leads', async () => {
     const terms: Record<string, string> = input.creator ? { title: input.query.slice(0, 200), creator: input.creator.slice(0, 200) } : { q: input.query.slice(0, 200) };
     const url = new URL('https://api.openverse.org/v1/images/');
     url.search = new URLSearchParams({ ...terms, license: 'cc0,pdm,by', page_size: '16', filter_dead: 'true' }).toString();
-    return parseImageResults('openverse', await http.json(url));
+    return parseImageResults('openverse', await http.json(url), trace);
   }) };
 }
 
@@ -92,7 +99,7 @@ export function dedicatedImageSearch(config: ImageSearchConfig, reserve: () => v
   const { provider, key } = config;
   let pauseUntil = 0;
   let inFlight = false;
-  return { name: provider, search: input => measured(provider, 'image_search', async () => {
+  return { name: provider, search: (input, trace) => measured(provider, 'image_search', async () => {
     if (inFlight) throw new AppError(429, 'image_search_busy', 'Dedicated image search is already running. Other source routes are still available.');
     if (pauseUntil > Date.now()) throw new AppError(429, 'image_search_paused', 'Dedicated image search is paused after a provider limit.');
     const local = input.language === 'pt-BR';
@@ -115,7 +122,7 @@ export function dedicatedImageSearch(config: ImageSearchConfig, reserve: () => v
         throw new AppError(502, [401, 403].includes(result.status) ? 'image_search_access' : result.status === 429 ? 'image_search_rate' : 'image_search_response',
           'The dedicated image search is unavailable. Other source routes are still available.');
       }
-      return parseImageResults(provider, result.body);
+      return parseImageResults(provider, result.body, trace);
     } catch (error) {
       // The SerpApi key is a query parameter. Never surface a provider URL or its raw error.
       if (error instanceof AppError) throw error;

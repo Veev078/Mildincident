@@ -13,6 +13,7 @@
     "migrate": "node --env-file-if-exists=.env server/migrate.ts",
     "test": "node --test tests/*.test.ts",
     "test:browser": "playwright test",
+    "check:photos": "node --use-env-proxy --env-file-if-exists=.env server/check-photo-yield.ts",
     "check:visual": "MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2} node --use-env-proxy --env-file-if-exists=.env server/check-visual-benchmark.ts",
     "check:buffer": "node --use-env-proxy --env-file-if-exists=.env server/check-buffer.ts",
     "check:editorial": "node --use-env-proxy --env-file-if-exists=.env server/check-editorial.ts"

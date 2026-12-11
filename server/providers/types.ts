@@ -2,6 +2,16 @@ import type { Asset, CaptionOptions, DiscoveryRequest, Idea, MusicTrack, PhotoEv
 import type { AssetWrite } from '../db.ts';
 import type { TasteContext } from '../../shared/taste.ts';
 
+export type PhotoTrace = (event: {
+  stage: 'search' | 'index' | 'catalogue' | 'page' | 'record' | 'queue' | 'download' | 'vision' | 'result';
+  outcome: string;
+  provider?: string;
+  query?: string;
+  source?: string;
+  file?: string;
+  detail?: string;
+}) => void;
+
 export type PhotoRunOptions = {
   imageLimit?: number;
   mode?: 'prepare' | 'research';
@@ -9,6 +19,7 @@ export type PhotoRunOptions = {
   onAsset?: (asset: AssetWrite) => void;
   onProgress?: (completed: number, total: number) => void;
   taste?: TasteContext;
+  trace?: PhotoTrace;
 };
 
 export interface EditorialProvider {
