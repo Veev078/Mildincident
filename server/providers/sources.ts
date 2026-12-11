@@ -481,7 +481,10 @@ async function commonsCollection(url: URL, http: PublicHttp) {
   const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
   endpoint.search = new URLSearchParams({ action: 'query', generator: 'categorymembers', gcmtitle: category, gcmtype: 'file',
     gcmlimit: '10', ...commonsPhotoFields }).toString();
-  const data = object(await http.json(endpoint).catch(() => null));
+  const data = object(await http.json(endpoint).catch(error => {
+    if (error instanceof AppError && error.code === 'source_rate_limited') throw error;
+    return null;
+  }));
   const records = array(object(data.query).pages).flatMap(value => {
     const item = object(value);
     const address = commonsItemUrl(string(item.title), url.href);
@@ -502,7 +505,10 @@ async function commonsOriginal(url: URL, http: PublicHttp): Promise<PhotoEvidenc
   const title = decodeURIComponent(url.pathname.slice('/wiki/'.length)).replace(/_/g, ' ');
   const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
   endpoint.search = new URLSearchParams({ action: 'query', titles: title, ...commonsPhotoFields }).toString();
-  const response = object(await http.json(endpoint).catch(() => null));
+  const response = object(await http.json(endpoint).catch(error => {
+    if (error instanceof AppError && error.code === 'source_rate_limited') throw error;
+    return null;
+  }));
   const record = object(array(object(response.query).pages)[0]);
   const metadata = normalized(string(record.title)) === normalized(title) ? commonsRecord(url, record) : null;
   if (metadata?.rights.license) return metadata;
@@ -1679,7 +1685,8 @@ export class OriginalSources {
       trace?.({ stage: 'catalogue', provider: 'commons', query, outcome: 'returned', detail: String(frames.length) });
       if (index === 0 && !activity && ['object', 'artwork'].includes(idea.kind) &&
         frames.filter(photo => imageRights({ ...photo, ...identify(idea, photo) }, true).status === 'ready').length < 2) {
-        terminology = await commonsTerminology(idea, frames, this.http).catch(() => undefined);
+        const unmatched = frames.filter(photo => identify(idea, photo).relevance === 'uncertain');
+        terminology = await commonsTerminology(idea, unmatched, this.http).catch(() => undefined);
         if (terminology) {
           const alternate = terminology.aliases.find(alias => !terms.some(term => visualKey(term) === visualKey(alias)));
           if (alternate && terms.length === 1) terms.push(alternate);

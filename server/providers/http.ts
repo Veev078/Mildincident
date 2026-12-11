@@ -17,7 +17,7 @@ const wikimediaMedia = new Set(['upload.wikimedia.org', 'thumb.wikimedia.org']);
 
 function retryDelay(value: string | undefined, now: number) {
   if (!value) return 1_000;
-  const milliseconds = /^\d+$/.test(value.trim()) ? Number(value) * 1_000 : Date.parse(value) - now;
+  const milliseconds = /^\d+$/.test(value.trim()) ? Math.min(Number.MAX_SAFE_INTEGER - now, Number(value) * 1_000) : Date.parse(value) - now;
   return Number.isFinite(milliseconds) ? Math.max(250, milliseconds) : 1_000;
 }
 
