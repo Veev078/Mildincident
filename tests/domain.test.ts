@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import sharp from 'sharp';
 import { presets } from '../server/config.ts';
 import { editorialResolution, inspectImage, nearDuplicate, renderSlide } from '../server/images.ts';
+import { recordCreatorGrant } from '../server/creator-rights.ts';
 import { imageRights, prepareCaption } from '../server/rights.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { publicAddress, publicUrl } from '../server/providers/http.ts';
@@ -27,6 +28,23 @@ test('automatic reuse recognizes item CC0 and CC BY with specific credits; index
     assert.equal(imageRights({ ...by, rights: { ...by.rights, license: 'https://creativecommons.org/licenses/' + license + '/4.0/' } }, true).status, 'research');
   }
   assert.equal(imageRights({ ...by, relevance: 'rejected' }, true).status, 'research');
+});
+
+test('ShareAlike documents a source while a separate Instagram grant must explicitly cover platform rights', () => {
+  const original = { ...sample(), creator: 'Ana Ferreira', vision: true, fileState: 'verified' as const };
+  const photo = { ...original, rights: { ...original.rights, license: 'https://creativecommons.org/licenses/by-sa/4.0/' } };
+  assert.match(imageRights(photo, true).reason, /Adaptations require a compatible license/);
+  const checksum = 'a'.repeat(64);
+  const input = { kind: 'private' as const, channel: 'email' as const, holder: photo.creator, attribution: 'Photo by Ana Ferreira',
+    use: 'organic' as const, receivedOn: '2026-01-01', expiresOn: null, verifiedSender: true as const,
+    grant: 'I authorize MILDINCIDENT to crop and publish ' + photo.imageUrl + ' in an organic Instagram post.' };
+  assert.throws(() => recordCreatorGrant(photo, checksum, input, 'MILDINCIDENT'), /transferable and sublicensable/);
+  assert.throws(() => recordCreatorGrant(photo, checksum, { ...input, grant: input.grant +
+    ' This license for Instagram is transferable but not sublicensable.' }, 'MILDINCIDENT'), /transferable and sublicensable/);
+  const cleared = recordCreatorGrant(photo, checksum, { ...input, grant: input.grant +
+    ' I also authorize MILDINCIDENT to grant Instagram a transferable and sublicensable platform license for this use.' }, 'MILDINCIDENT');
+  assert.equal(imageRights(cleared, true).status, 'ready');
+  assert.equal(imageRights(cleared, true, 'paid').status, 'attention');
 });
 
 test('the same installation in a different year is rejected; a closely named event needs the date and place', () => {

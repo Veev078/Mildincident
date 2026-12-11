@@ -34,7 +34,14 @@ const server = app.listen(config.port, config.host, () => {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
       if (release.visual === 'visual-regression' || release.visual === 'visual-fresh') {
         const { checkV32Workflow } = await import('./check-v32-workflow.ts');
-        await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, release.visual === 'visual-regression' ? 'v35-regression' : 'v35-fresh');
+        if (release.visual === 'visual-fresh') {
+          await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, 'v35-publisher');
+          await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, 'v35-fresh');
+          const { probeVisualLicensePolicies } = await import('./check-visual-regression.ts');
+          await probeVisualLicensePolicies(config, log, runtimeShutdown.signal, true);
+        } else {
+          await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, 'v35-regression');
+        }
         return;
       }
       if (release.visual === 'visual-origin-audit') {

@@ -25,9 +25,10 @@ import type { UsageLedger } from './usage-ledger.ts';
 type Log = (entry: Record<string, unknown>) => void;
 
 export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log,
-  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-fresh' = 'v32') {
+  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' = 'v32') {
   const version = mode.startsWith('v35-') ? 'v35' : mode;
-  const targeted = mode === 'v35-regression';
+  const publisher = mode === 'v35-publisher';
+  const targeted = mode === 'v35-regression' || publisher;
   const fresh = mode === 'v35-fresh';
   const monitor = monitorMemory();
   const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
@@ -94,7 +95,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
               } while (workspace.photoResearch?.state === 'running' || preparationActive(workspace.story.creative.preparation));
             };
             if (targeted || name === 'fidalga' || name === 'documentary') {
-              await call<Workspace>(route + '/photos', 'POST', { direction: '', background: true });
+              await call<Workspace>(route + '/photos', 'POST', { direction: publisher ? supplied[0] : '', background: true });
               await settle();
               if (targeted && workspace.assets.some(asset => asset.hasImage && asset.eligibility.status === 'ready') && deadline - performance.now() > 25_000) {
                 await call<Workspace>(route + '/prepare', 'POST', { revision: workspace.story.revision });
@@ -122,7 +123,8 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
             complete += Number(packaged);
             log({ stage: version + '_package', case: name, title: story.idea.title, before,
               researches: photoResearch?.state, funnel: photoResearch?.feedback?.stages, indexes: photoResearch?.feedback?.indexes, unique: assets.length,
-              relevant: assets.filter(asset => asset.relevance === 'exact' || asset.verifiedContext).length,
+              relevant: assets.filter(asset => (asset.vision || asset.hasImage) &&
+                (asset.relevance === 'exact' || asset.verifiedContext || asset.relevance === 'contextual' && asset.visualRelation?.role === 'reference')).length,
               eligible: assets.filter(asset => asset.eligibility.status === 'ready').length,
               sources: [...new Set(assets.filter(asset => asset.relevance === 'exact').map(asset => asset.sourceName))],
               examples: assets.filter(asset => asset.relevance === 'exact' || targeted && asset.vision && asset.relevance === 'contextual').slice(0, 10)
@@ -141,7 +143,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           cleanup = isIdle();
           if (cleanup) store.db.close();
         }
-      }, { maxRequests: targeted ? 10 : saved ? 12 : fresh ? 23 : 28, maxUsd: saved ? .14 : fresh ? .34 : .44,
+      }, { maxRequests: publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28, maxUsd: publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
         providerLimits: { deadline, searchRequests: saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
         onComplete: cost => log({ ...cost, stage: version + '_cost', case: name, searchesReserved, memory: monitor.end() }) });
     } catch (error) { log({ stage: version + '_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
@@ -149,7 +151,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
   }
   try {
     if (targeted) {
-      for (const item of visualRegressionCases) {
+      for (const item of (publisher ? visualRegressionCases.slice(0, 1) : visualRegressionCases)) {
         if (shutdown?.aborted) break;
         const saved = visualRegressionStory(original, item.identity);
         if (saved) await verify(item.name, saved.brandId, saved.preset, saved, item.pages);

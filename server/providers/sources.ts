@@ -971,23 +971,30 @@ const schemaType = (item: Json, ...types: string[]) =>
 function publisherVideo($: ReturnType<typeof load>, page: string, heading: string, records: Json[], og: string): PhotoCandidate[] {
   if (!heading) return [];
   const key = visualKey(heading);
-  const video = records.find(item => schemaType(item, 'VideoObject') &&
-    (visualKey(string(item.name)) === key || contains(visualKey(string(item.name)), key)));
-  if (!video) return [];
-  const thumb = (Array.isArray(video.thumbnailUrl) ? video.thumbnailUrl : [video.thumbnailUrl]).slice(0, 2)
+  const filmPage = /^\/films?\/[^/]+\/?$/.test(new URL(page).pathname)
+    ? $('article.film-page,main.film-page,main .film-page').filter((_index, node) => visualKey($(node).find('h1').first().text()) === key).first() : $();
+  const binding = (item: Json) => {
+    const titles = visualKey(string(item.name));
+    const thumbnails = Array.isArray(item.thumbnailUrl) ? item.thumbnailUrl : [item.thumbnailUrl];
+    return titles === key || contains(titles, key) || Boolean(og && thumbnails.some(value => clean(value, page) === og));
+  };
+  const video = records.find(item => schemaType(item, 'VideoObject') && binding(item));
+  if (!video && !filmPage.length) return [];
+  const data = video || {};
+  const thumb = (Array.isArray(data.thumbnailUrl) ? data.thumbnailUrl : [data.thumbnailUrl]).slice(0, 2)
     .map(value => typeof value === 'string' ? value : object(value).url || object(value).contentUrl);
-  const scope = $('main article,main,[role=main],article').first();
-  const playerImages = (scope.length ? scope : $('body')).find('video[poster], video-js[poster], [class*="player" i] img, [class*="video" i] img')
+  const scope = filmPage.length ? filmPage : $('main article,main,[role=main],article').first();
+  const player = 'video[poster], video-js[poster], [class*="player" i] img, [class*="video" i] img';
+  const playerImages = (scope.length ? scope : $('body')).find(player + (filmPage.length ? ', img[src*=".boltdns.net/"], img[data-src*=".boltdns.net/"]' : ''))
     .slice(0, 24).toArray().flatMap(node => {
       const image = $(node);
       if (image.closest(excludedImages).length || linksElsewhere(clean(image.closest('a[href]').attr('href'), page), page)) return [];
       const file = clean(image.attr('poster') || image.attr('data-src') || image.attr('src'), page);
-      // Blank-alt player graphics are legitimate only when scoped to the page's primary video controller.
       return file ? [file] : [];
     });
-  const name = limited(video.name, 180) || heading;
-  const byline = [video.director, ...array(video.director)].map(item => limited(object(item).name || item, 95)).filter(Boolean).join(', ');
-  const files = [...new Set([...thumb, ...playerImages.slice(0, 2), og].map(value => clean(value, page)).filter(Boolean))].slice(0, 4);
+  const name = heading;
+  const byline = [data.director, ...array(data.director)].map(item => limited(object(item).name || item, 95)).filter(Boolean).join(', ');
+  const files = [...new Set([...playerImages.slice(0, 2), ...thumb, og].map(value => clean(value, page)).filter(Boolean))].slice(0, 4);
   return files.map(imageUrl => {
     const dimensions = imageUrl === og ? sourceSize($('meta[property="og:image:width"]').attr('content'), $('meta[property="og:image:height"]').attr('content')) : undefined;
     return { ...evidence(page, { imageUrl, title: name + ' — official film preview', creator: '',

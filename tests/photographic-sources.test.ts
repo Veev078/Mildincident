@@ -619,7 +619,7 @@ test('the original player supplies production imagery and excludes adjacent film
         image: { '@type': 'ImageObject', caption: 'Other film', contentUrl: 'https://media.example.org/other.jpg' } },
     ]) + '</script>';
   const frames = parseOriginalPage(html, page);
-  assert.deepEqual(frames.map(frame => frame.imageUrl), [hero, poster]);
+  assert.deepEqual(frames.map(frame => frame.imageUrl), [poster, hero]);
   assert.ok(frames.every(frame => frame.productionTitle === 'Scenes: Night Dancers' && frame.creator === '' &&
     frame.description.includes('directed by Ana Ferreira') && frame.rights.kind === 'lead'));
   const event = { ...idea, subject: 'Night Dancers no metrô', kind: 'event' as const, aliases: [], date: '2021', place: 'Rio de Janeiro' };
@@ -628,6 +628,19 @@ test('the original player supplies production imagery and excludes adjacent film
   assert.equal(imageRights({ ...frames[0], ...identify(event, frames[0]), vision: true }, true).status, 'research');
   assert.equal(identify({ ...event, kind: 'artwork', subject: 'Scenes: Night Dancers' }, frames[0]).relevance, 'exact');
   assert.equal(identify({ ...event, subject: 'Different Dancers no metrô' }, frames[0]).relevance, 'uncertain');
+});
+
+test('a film page with a differently titled player schema keeps its own visible preview', () => {
+  const page = 'https://cinema.example.org/films/night-dancers';
+  const poster = 'https://cdn.prod.boltdns.net/player/1280x720/image.jpg';
+  const markup = '<article class="film-page"><h1>Scenes: Night Dancers</h1><img alt="" src="' + poster +
+    '"><a href="/films/unrelated"><img src="/unrelated.jpg" alt="Neighboring film"></a></article>' +
+    '<script type="application/ld+json">{"@type":"VideoObject","name":"Project synopsis"}</script>';
+  const [frame, other] = parseOriginalPage(markup, page);
+  assert.equal(other, undefined);
+  assert.equal(frame.imageUrl, poster);
+  assert.equal(frame.productionTitle, 'Scenes: Night Dancers');
+  assert.equal(frame.rights.kind, 'lead');
 });
 
 test('publisher data recovers a gallery original only when attached to the active article', () => {

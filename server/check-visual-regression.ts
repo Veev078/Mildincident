@@ -73,18 +73,28 @@ export async function probeVisualRegression(config: Configuration, store: Store,
         } catch (error) { log({ stage: 'visual_regression_source', case: item.name, url, code: failure(error) }); }
       }
     }
-    for (const [policy, url, patterns] of [
-      ['sharealike', 'https://creativecommons.org/licenses/by-sa/4.0/legalcode.en', /technical modifications|ShareAlike|Effective Technological Measures|sublicensable|adapted material/i],
-      ['instagram', 'https://help.instagram.com/581066165581870', /sub.licensable|sublicensable|grant us|content you share|licenses you grant|intellectual property/i],
-    ] as const) {
-      if (shutdown?.aborted) return;
-      try {
-        const response = await sources.http.get(url, 3_500_000, 'text/html');
-        const $ = load(response.bytes.toString('utf8'));
-        const passages = $('main p, li, article p, div').toArray().map(node => $(node).text().replace(/\s+/g, ' ').trim())
-          .filter(line => line.length >= 65 && line.length <= 950 && patterns.test(line));
-        log({ stage: 'visual_regression_policy', policy, url: publicPath(response.url), title: $('title').text(), passages: [...new Set(passages)].slice(0, 16) });
-      } catch (error) { log({ stage: 'visual_regression_policy', policy, url, code: failure(error) }); }
-    }
+    await probeVisualLicensePolicies(config, log, shutdown);
   }, { maxRequests: 0, onComplete: cost => log({ ...cost, stage: 'visual_regression_probe_cost' }) });
+}
+
+
+export async function probeVisualLicensePolicies(config: Configuration, log: Log, shutdown?: AbortSignal, platformOnly = false) {
+  const { sources } = new LiveEditorial(config);
+  const official = [
+    ['sharealike', 'https://creativecommons.org/licenses/by-sa/4.0/legalcode.en', /technical modifications|ShareAlike|Effective Technological Measures|sublicensable|adapted material/i],
+    ['instagram', 'https://www.instagram.com/legal/terms/', /sub.licensable|sublicensable|grant us|content you share|licenses you grant|intellectual property/i],
+    ['instagram', 'https://help.instagram.com/581066165581870', /sub.licensable|sublicensable|grant us|content you share|licenses you grant|intellectual property/i],
+  ] as const;
+  for (const [policy, url, patterns] of official) {
+    if (shutdown?.aborted) return;
+    if (platformOnly && policy !== 'instagram') continue;
+    try {
+      const response = await sources.http.get(url, 3_500_000, 'text/html');
+      const $ = load(response.bytes.toString('utf8'));
+      const passages = $('main p, li, article p, div').slice(0, 5000).toArray().map(node => $(node).text().replace(/\s+/g, ' ').trim())
+        .filter(line => line.length >= 65 && line.length <= 950 && patterns.test(line));
+      log({ stage: 'visual_regression_policy', policy, url: publicPath(response.url), title: $('title').text(), passages: [...new Set(passages)].slice(0, 16) });
+      if (policy === 'instagram' && passages.some(line => /sublicensable/i.test(line))) return;
+    } catch (error) { log({ stage: 'visual_regression_policy', policy, url, code: failure(error) }); }
+  }
 }

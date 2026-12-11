@@ -9,9 +9,10 @@ const shareAlikeLicense = /^https?:\/\/creativecommons\.org\/licenses\/by-sa\/(1
 export const shareAlikeVersion = (value: string) => value.match(shareAlikeLicense)?.[1];
 export function instagramPlatformGrant(value: string) {
   const terms = value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  return /\b(?:instagram|meta)\b/.test(terms) && /\b(?:transferable|transferivel)\b/.test(terms) &&
-    /\b(?:sub[- ]?licens(?:able|e|ing)|sublicenciavel|sublicenciamento)\b/.test(terms) &&
-    !/\b(?:non[- ]?|not |no |sem |nao )(?:transfer|sub[- ]?licen)/.test(terms);
+  return terms.split(/[.;\n]/).some(clause => /\binstagram\b/.test(clause) &&
+    /\b(?:licen[cs]e|licenca)\b/.test(clause) && /\b(?:transferable|transferivel)\b/.test(clause) &&
+    /\b(?:sub[- ]?licens(?:able|e|ing)|sublicenciavel|sublicenciamento)\b/.test(clause) &&
+    !/\b(?:non[- ]?|(?:not|no|sem|nao) (?:\w+ ){0,3})(?:transfer|sub[- ]?licen)/.test(clause));
 }
 const ownedUploadLicense = 'Creator-owned file';
 const ownedUploadStatement = 'The editor confirmed ownership and the rights to edit and use this upload on commercial social channels.';
