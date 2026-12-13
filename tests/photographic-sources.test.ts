@@ -55,6 +55,19 @@ test('an article-body caption and a dated article path establish context without
   assert.equal(canPreview({ ...frame, relevance: 'contextual', vision: true }), false);
 });
 
+test('a credit embedded in a frame label provides context only for the independently cited report', () => {
+  const url = 'https://cidade.example.org/2026/06/18/a-escada-do-jogo/';
+  const title = 'Bandeiras enfeitam a passagem do bairro | Crédito: Inês Vale';
+  const [frame] = parseOriginalPage('<h1>Uma escada enfeitada em Vila do Arco</h1>' + script({ '@type': 'ImageObject',
+    contentUrl: '/frame.jpg', name: title, creditText: 'Inês Vale' }), url);
+  const story = { ...idea, kind: 'event' as const, subject: 'Community watch parties', aliases: [], place: 'Vila do Arco’s neighborhoods', date: '2026',
+    sources: [{ title: 'Original report', url, evidence: 'Residents decorated the steps.' }] };
+  assert.equal(frame.articleFrame?.citedOnly, true);
+  assert.equal(publisherFrameContext(story, frame), 'Vila do Arco');
+  assert.equal(publisherFrameContext({ ...story, sources: [] }, frame), undefined);
+  assert.equal(canPreview({ ...frame, relevance: 'contextual', vision: true }), false);
+});
+
 test('item-scoped CC BY-ND 4.0 permits a full-frame preview while Instagram export requires separate terms', () => {
   const [original] = parseOriginalPage(script({ '@type': 'ImageObject', contentUrl: '/exact.jpg', name: 'Photo of a staircase', creator,
     license: 'https://creativecommons.org/licenses/by-nd/4.0/deed.pt-br' }), source);

@@ -229,12 +229,13 @@ const illustrativePhoto = /\b(?:imagem ilustrativa|foto ilustrativa|fotografia i
 
 export function publisherFrameContext(idea: Idea, photo: PhotoEvidence) {
   const frame = photo.articleFrame;
-  if (!frame || !photo.imageUrl || !photo.sourceTitle || photo.pageContextOnly || photo.creditRole === 'courtesy' || namedVisualSubject(idea) ||
-      !['event', 'place', 'collection'].includes(idea.kind)) return;
+  if (!frame || !photo.imageUrl || !photo.sourceTitle || photo.pageContextOnly || photo.creditRole === 'courtesy' || namedVisualSubject(idea)) return;
   const caption = normalized(frame.caption);
   if (illustrativePhoto.test(caption) || /\b(?:file photo|foto de arquivo|imagem de arquivo|foto de stock|stock photo)\b/.test(caption)) return;
   const reporting = visualKey([photo.sourceTitle, frame.context, caption].join(' '));
-  const place = idea.place.split(/[,/;()–—]/).map(part => part.trim()).find(part => visualKey(part).length >= 5 &&
+  const place = idea.place.split(/[,/;()–—]/).map(part => part.trim()
+    .replace(/^(?:periferias? d[eoas]+|neighbou?rhoods? of)\s+/i, '')
+    .replace(/(?:['’]s)?\s+(?:neighbou?rhoods?|peripher(?:y|ies)|metro area)$/i, '')).find(part => visualKey(part).length >= 5 &&
     !/^(?:brasil|united states|estados unidos|england|united kingdom|reino unido|argentina|france|franca|portugal|spain|espanha)$/.test(visualKey(part)) &&
     contains(reporting, visualKey(part)));
   if (!place) return;
@@ -242,7 +243,10 @@ export function publisherFrameContext(idea: Idea, photo: PhotoEvidence) {
   const picturedYear = photo.date.match(/\b(?:19|20)\d{2}\b/)?.[0];
   if (idea.kind === 'event' && year && (picturedYear || frame.publishedOn.slice(0, 4)) !== year) return;
   const sourceKey = originalPageKey(photo.source);
-  const cited = [...idea.sources, ...idea.visuals.leads].some(source => originalPageKey(source.url) === sourceKey);
+  const requiresCitation = frame.citedOnly || !['event', 'place', 'collection'].includes(idea.kind);
+  const sources = requiresCitation ? idea.sources : [...idea.sources, ...idea.visuals.leads];
+  const cited = sources.some(source => originalPageKey(source.url) === sourceKey);
+  if (requiresCitation && !cited) return;
   const placeWords = new Set(visualKey(idea.place).split(' '));
   const topicWords = [...new Set(visualKey([idea.subject, ...idea.aliases].join(' ')).split(' '))].filter(word =>
     word.length >= 5 && !placeWords.has(word) &&
@@ -1428,6 +1432,16 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
         const caption = limited(publisherFrame?.caption || publisherFrame?.name || record.caption || figure?.figureText || figure?.alt, 380);
         if (caption && (hasUsableCredit(credit) || caption.split(/\s+/).length >= 4)) {
           photo.articleFrame = { caption, context: articleContext, publishedOn: articlePublishedOn };
+        }
+      }
+      // Some publishers attach the item credit only inside its title or caption. A dated
+      // page with a credited frame can supply context if that exact report is cited.
+      if (!photo.articleFrame && articlePathDate && (itemTitle || completeTitle) && hasUsableCredit(credit)) {
+        const caption = [record.caption, figure?.figureText, record.name, figure?.alt].map(value => limited(value, 380)).find(value =>
+          /\b(?:cr[eé]ditos?|foto(?:grafia)?|photograph(?:y)?|photo)\s*[:–—]/i.test(value) && contains(visualKey(value), visualKey(credit)));
+        if (caption) {
+          photo.sourceTitle ||= completeTitle;
+          photo.articleFrame = { caption, context: articleContext, publishedOn: articlePathDate, citedOnly: true };
         }
       }
       if (courtesy && (!credited || courtesyLine.test(credited))) photo.creditRole = 'courtesy';

@@ -229,7 +229,7 @@ export type PhotoEvidence = {
   pageContextOnly?: boolean;
   verifiedContext?: string;
   sourceTitle?: string;
-  articleFrame?: { caption: string; context: string; publishedOn: string };
+  articleFrame?: { caption: string; context: string; publishedOn: string; citedOnly?: true };
   productionTitle?: string;
   visualType?: VisualMedia;
   visualRelation?: VisualRelation;

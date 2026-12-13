@@ -133,6 +133,8 @@ async function checkBoardSelection(call: ReturnType<typeof privateClient>, route
     sourcePlaceholders: visualOptions.filter(asset => !asset.hasPreview).length, ready: ready.length,
     workingSlides: working.slides.length, workingSaved: persisted, orderChecked, exportBlocked, captionPreserved, musicPreserved, complete, rendered,
     caption: !copy && complete ? finalCaption.slice(0, 1000) : undefined,
+    scope: name === 'porto-alegre' ? { subject: story.idea.subject, kind: story.idea.kind, date: story.idea.date, place: story.idea.place,
+      originalReports: story.idea.sources.map(source => source.url) } : undefined,
     unconfirmed: name === 'porto-alegre' ? assets.filter(asset => !verifiedVisual(asset)).slice(0, 6).map(asset => ({ title: asset.title,
       credit: asset.creator, caption: asset.articleFrame?.caption, match: asset.relevance, reason: asset.matchNote.slice(0, 300) })) : undefined,
     examples: visualOptions.slice(0, 12).map(asset => ({ title: asset.title, source: asset.source,
