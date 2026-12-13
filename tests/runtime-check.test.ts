@@ -60,7 +60,7 @@ test('runtime check uses ordinary authenticated routes and leaves the configured
   assert.equal(result.fixture, true);
   assert.equal(result.batches, 6);
   assert.equal(result.openedCount, 12);
-  assert.equal(result.photoRuns, 6);
+  assert.equal(result.photoRuns, 6, JSON.stringify(events.filter(event => String(event.stage).startsWith('photos_') && event.status !== 'running')));
   assert.equal(result.draftReady, true);
   assert.equal(result.completePackages, 3);
   assert.equal(result.learningObserved, true);

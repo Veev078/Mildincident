@@ -41,7 +41,20 @@ export function fixtureIdeas(preset: Preset, direction: string, previous: string
   });
 }
 
-async function fixtureImage(view: number) {
+const fixtureJpegs = new Map<number, Promise<Buffer>>();
+
+function fixtureImage(view: number) {
+  const saved = fixtureJpegs.get(view);
+  if (saved) return saved;
+  const jpeg = renderFixtureImage(view).catch(error => {
+    fixtureJpegs.delete(view);
+    throw error;
+  });
+  fixtureJpegs.set(view, jpeg);
+  return jpeg;
+}
+
+function renderFixtureImage(view: number) {
   const palettes = [
     { sky: '#b9a67e', floor: '#544e37', cloth: '#9f412d', light: '#eed4a3', shade: '#421f1d' },
     { sky: '#9a9582', floor: '#373a30', cloth: '#324b4f', light: '#d5cda9', shade: '#172c34' },
