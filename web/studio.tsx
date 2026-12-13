@@ -5,7 +5,7 @@ import {
   LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Undo2, Upload, X,
 } from 'lucide-react';
 import { textSlide, contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type Composition, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
-import { musicCarouselKey, plannableVisual, sequenceNotes, suggestedCovers, suggestedSequence, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
+import { distinctVisuals, musicCarouselKey, plannableVisual, sequenceNotes, suggestedCovers, suggestedSequence, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
 import { prepareCaption, slideCredit } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
@@ -139,11 +139,11 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const relevanceOrder = { exact: 0, contextual: 1, uncertain: 2, rejected: 3 };
   for (const group of Object.values(groups)) group.sort((a, b) => relevanceOrder[a.relevance] - relevanceOrder[b.relevance] ||
     Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore);
-  const ready = groups.ready;
+  const ready = distinctVisuals(groups.ready);
   const chosen = media.slides.flatMap(slide => assets.find(asset => asset.id === slide.id) || []);
-  const board = assets.filter(asset => asset.relevance !== 'rejected' && (hasPreview(asset) || plannableVisual(asset)))
-    .sort((a, b) => Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore);
-  const libraries = { all: board, selected: chosen, ready, permission: groups.permission };
+  const board = distinctVisuals(assets.filter(asset => asset.relevance !== 'rejected' && (hasPreview(asset) || plannableVisual(asset)))
+    .sort((a, b) => Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore));
+  const libraries = { all: board, selected: chosen, ready, permission: distinctVisuals(groups.permission) };
   const libraryAssets = libraries[tab];
   const otherLeads = assets.filter(asset => !board.includes(asset) && asset.relevance !== 'rejected');
   const inspected = assets.find(asset => asset.id === inspection);

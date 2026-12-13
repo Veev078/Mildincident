@@ -109,11 +109,12 @@ export class LiveEditorial implements EditorialProvider {
       sourceSize: original.sourceSize || indexedSize, relevance: context ? 'contextual' : relevance,
       verifiedContext: context, visualRelation: reportPlace ? {
         role: 'supporting', subject: reportPlace, contribution: 'context',
-        basis: 'The publisher links this credited photograph to its reporting from ' + reportPlace + '.',
-      } : original.catalogueContext && context ? {
-        role: 'supporting', subject: context, basis: 'The original item documents the wider practice. Its own date and setting apply.',
+        basis: 'The publisher caption links this frame to its reporting from ' + reportPlace + '.',
+      } : context ? {
+        role: 'supporting', subject: context, contribution: 'culture',
+        basis: 'The original item documents the wider practice or setting. Its own date and location apply.',
       } : visualRelation,
-      matchNote: reportPlace ? 'Credited frame from the original report on ' + reportPlace + '. The photo contributes context to the story.'
+      matchNote: reportPlace ? 'Captioned frame from the original report on ' + reportPlace + '. The photo contributes context to the story.'
         : original.catalogueContext && context ? 'The original item and its catalogue identify ' + context + ' as wider visual context.'
         : context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
       itemSubject: idea.commission?.items.length && relevance === 'exact' ? subject.subject : undefined };

@@ -14,7 +14,7 @@ import { createApp } from './app.ts';
 import { monitorMemory, privateClient } from './check-runtime.ts';
 import { founderCases, founderStory } from './check-v32.ts';
 import { LiveEditorial } from './providers/editorial.ts';
-import { normalized } from './providers/sources.ts';
+import { normalized, parseOriginalPage } from './providers/sources.ts';
 import { dedicatedImageSearch, reserveImageSearch } from './providers/image-search.ts';
 import { AppError } from './errors.ts';
 import { visualRegressionCases, visualRegressionStory } from './check-visual-regression.ts';
@@ -34,10 +34,11 @@ const studioCases = [
 ] as const;
 
 async function inspectPublisherPolicy(provider: LiveEditorial, article: string, log: Log) {
-  const policyText = /reprodu[cç][aã]o|republica[cç][aã]o|direitos autorais|creative commons|licen[cç]a/i;
+  const policyText = /reprodu[cç][aã]o|reproduzir|republica[cç][aã]o|republicar|direitos autorais|creative commons|licen[cç]a/i;
   try {
     const response = await provider.sources.http.get(article, 3_200_000, 'text/html');
-    const $ = load(response.bytes.toString('utf8'));
+    const html = response.bytes.toString('utf8');
+    const $ = load(html);
     const hostname = new URL(response.url).hostname;
     const links = $('a[href]').toArray().flatMap(node => {
       try {
@@ -51,7 +52,9 @@ async function inspectPublisherPolicy(provider: LiveEditorial, article: string, 
       return [...new Set(page('footer p,li,article p,main p').toArray().map(node => page(node).text().replace(/\s+/g, ' ').trim())
         .filter(line => line.length >= 40 && line.length <= 900 && policyText.test(line)))].slice(0, 6);
     };
-    log({ stage: 'studio_board_publisher_terms', url: response.url, links: [...new Set(links)].slice(0, 4), passages: passages($.html()) });
+    log({ stage: 'studio_board_publisher_terms', url: response.url, links: [...new Set(links)].slice(0, 4), passages: passages(html),
+      frames: parseOriginalPage(html, response.url).slice(0, 6).map(photo => ({ title: photo.title, credit: photo.creator,
+        location: photo.articleFrame?.caption, publishedOn: photo.articleFrame?.publishedOn, type: photo.visualType })) });
     const policy = links.find(url => new URL(url).hostname === hostname && url !== response.url);
     if (policy) {
       const terms = await provider.sources.http.get(policy, 1_500_000, 'text/html');
@@ -130,6 +133,8 @@ async function checkBoardSelection(call: ReturnType<typeof privateClient>, route
     sourcePlaceholders: visualOptions.filter(asset => !asset.hasPreview).length, ready: ready.length,
     workingSlides: working.slides.length, workingSaved: persisted, orderChecked, exportBlocked, captionPreserved, musicPreserved, complete, rendered,
     caption: !copy && complete ? finalCaption.slice(0, 1000) : undefined,
+    unconfirmed: name === 'porto-alegre' ? assets.filter(asset => !verifiedVisual(asset)).slice(0, 6).map(asset => ({ title: asset.title,
+      credit: asset.creator, caption: asset.articleFrame?.caption, match: asset.relevance, reason: asset.matchNote.slice(0, 300) })) : undefined,
     examples: visualOptions.slice(0, 12).map(asset => ({ title: asset.title, source: asset.source,
       creator: asset.creator, width: asset.originalSize?.width || asset.width, height: asset.originalSize?.height || asset.height,
       match: asset.relevance, quality: asset.visualScore, role: asset.viewpoint, preview: asset.hasPreview, rights: asset.eligibility.status,
@@ -139,13 +144,14 @@ async function checkBoardSelection(call: ReturnType<typeof privateClient>, route
 }
 
 export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log,
-  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' | 'documentary' | 'studio-board' = 'v32') {
+  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' | 'documentary' | 'studio-board' | 'studio-publisher' = 'v32') {
   const version = mode.startsWith('v35-') ? 'v35' : mode;
   const publisher = mode === 'v35-publisher';
   const targeted = mode === 'v35-regression' || publisher;
   const fresh = mode === 'v35-fresh';
   const documentary = mode === 'documentary';
-  const board = mode === 'studio-board';
+  const publisherOnly = mode === 'studio-publisher';
+  const board = mode === 'studio-board' || publisherOnly;
   const monitor = monitorMemory();
   const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -298,7 +304,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
   try {
     if (board) {
       const founder = [brazilPublication, globalPublication].flatMap(publication => original.list(publication)).filter(story => story.status === 'approved');
-      for (const item of studioCases) {
+      for (const item of publisherOnly ? studioCases.slice(0, 1) : studioCases) {
         if (shutdown?.aborted) break;
         const candidates = founder.filter(story => item.match.test(normalized([story.idea.title, story.idea.subject, ...story.idea.aliases].join(' '))));
         const saved = candidates.find(story => original.photoResearch(story.id)?.feedback?.stages?.records === item.records) ?? candidates[0];
@@ -310,6 +316,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           if (article) await inspectPublisherPolicy(new LiveEditorial(config), article, log);
         }
       }
+      if (publisherOnly) return;
     }
     if (documentary) {
       const saved = documentaryStory(original);

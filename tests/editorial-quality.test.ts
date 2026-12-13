@@ -136,6 +136,15 @@ test('a working sequence can lead with stronger cultural imagery before its prev
   assert.equal(suggestedSequence(options, 'portrait').slides.length, 0);
 });
 
+test('a crop and the credited original occupy one carousel slot', () => {
+  const options = [0, 1, 2].map(index => {
+    const photo = { ...fixturePhoto(base, index), originalRecord: index < 2 ? 'flickr:1234567890' : 'flickr:2345678901',
+      vision: true, rights: fixturePhoto(base, 0).rights };
+    return { ...photo, id: String(index), width: 1200, height: 1000, hasImage: true, eligibility: imageRights(photo, true) };
+  });
+  assert.deepEqual(suggestedSequence(options, 'portrait').slides.map(slide => slide.id), ['0', '2']);
+});
+
 test('HTML, Brasiliana item and IIIF painting metadata keep reuse tied to the same image', () => {
   const cc = 'https://creativecommons.org/licenses/by/4.0/';
   const html = '<main><div class="wp-caption"><img alt="Pavilhão do México" src="/tiny.jpg" srcset="/tiny.jpg 200w, /large.jpg 1280w"><p class="wp-caption-text">Acervo do fotógrafo</p></div></main>';

@@ -20,7 +20,7 @@ test('a bylined article establishes the context of a frame without inventing its
     headline: 'Bandeiras da Copa em Vila do Arco', datePublished: '2026-06-18T10:00:00Z', author: { name: 'Article writer' } }) +
     '<article><p>Em Vila do Arco, moradores decoraram escadarias para o jogo.</p>' +
     '<figure><img src="stairway.jpg" alt="Escadaria pintada"><figcaption>Escadaria pintada para o jogo — Foto: Inês Vale</figcaption></figure>' +
-    '<figure><img src="flags.jpg" alt="Bandeiras no bairro"><figcaption>Bandeiras preparadas pelos vizinhos</figcaption></figure>' +
+    '<figure><img src="flags.jpg" alt="Bandeiras no bairro"><figcaption>Bandeiras no bairro</figcaption></figure>' +
     '<figure><img src="archive.jpg" alt="Bandeiras de arquivo"><figcaption>Foto de arquivo — Foto: Inês Vale</figcaption></figure>' +
     '<aside><figure><img src="elsewhere.jpg" alt="From an adjacent article"><figcaption>Foto: Inês Vale</figcaption></figure></aside></article>', url);
   assert.equal(frames.length, 3);
@@ -38,6 +38,21 @@ test('a bylined article establishes the context of a frame without inventing its
   const verified = { ...credited, relevance: 'contextual' as const, vision: true, verifiedContext: 'Vila do Arco', fileState: 'verified' as const };
   assert.equal(canPreview(verified), false);
   assert.equal(imageRights(verified, true).status, 'research');
+});
+
+test('an article-body caption and a dated article path establish context without inferring a photographer or licence', () => {
+  const url = 'https://cidade.example.org/2026/06/18/a-escada-do-jogo/';
+  const html = '<meta property="og:type" content="article"><title>A escada enfeitada em Vila do Arco</title>' +
+    '<main><div class="entry-content"><p>Moradores de Vila do Arco enfeitaram ruas para o jogo.</p>' +
+    '<figure><img src="escada.jpg" alt="Escada colorida"><figcaption>Bandeiras enfeitam a escada do bairro</figcaption></figure></div></main>';
+  const [frame] = parseOriginalPage(html, url);
+  const event = { ...idea, kind: 'event' as const, subject: 'Bandeiras da Copa em Vila do Arco', aliases: [], place: 'Vila do Arco (Brasil)',
+    date: '2026', sources: [{ title: 'Reportagem original', url, evidence: 'Moradores enfeitaram ruas para o jogo.' }] };
+  assert.equal(frame.creator, '');
+  assert.equal(frame.date, '');
+  assert.equal(frame.articleFrame?.publishedOn, '2026-06-18');
+  assert.equal(publisherFrameContext(event, frame), 'Vila do Arco');
+  assert.equal(canPreview({ ...frame, relevance: 'contextual', vision: true }), false);
 });
 
 test('item-scoped CC BY-ND 4.0 permits a full-frame preview while Instagram export requires separate terms', () => {

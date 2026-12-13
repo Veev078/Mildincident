@@ -82,9 +82,10 @@ export function PhotoInspection({ asset, endpoint, brand, selected, disabled, lo
   const ready = asset.eligibility.status === 'ready';
   const section = visualLibrarySection(asset);
   const size = asset.originalSize || asset;
-  const match = asset.visualRelation?.contribution === 'illustration' ? 'Illustrative reference' :
-    asset.visualRelation?.contribution === 'comparison' ? 'Documented comparison' : asset.relevance === 'contextual' && asset.verifiedContext && asset.vision ? 'Verified contextual photography' :
-      asset.relevance === 'exact' && (asset.hasImage || asset.vision) ? 'Confirmed subject' : 'Source reference';
+  const contribution = asset.visualRelation?.contribution;
+  const match = contribution === 'illustration' ? 'Illustrative reference' : contribution === 'comparison' ? 'Documented comparison' :
+    asset.relevance === 'contextual' && asset.verifiedContext && asset.vision ? (contribution === 'culture' ? 'Verified cultural context' : 'Verified contextual photography') :
+      asset.relevance === 'exact' && (asset.hasImage || asset.vision) ? (contribution === 'documentary' ? 'Documentary match' : 'Confirmed subject') : 'Source reference';
   const original = '/api' + endpoint + '/assets/' + asset.id + '/original';
   return <dialog ref={dialog} className="photo-inspection" aria-labelledby="photo-inspection-title" onCancel={close} onClick={event => {
     if (event.target === event.currentTarget) close();

@@ -32,9 +32,9 @@ const server = app.listen(config.port, config.host, () => {
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
-      if (release.visual === 'studio-board') {
+      if (release.visual === 'studio-board' || release.visual === 'studio-publisher') {
         const { checkV32Workflow } = await import('./check-v32-workflow.ts');
-        await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, 'studio-board');
+        await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, release.visual);
         return;
       }
       if (release.visual === 'documentary') {

@@ -234,7 +234,7 @@ export function publisherFrameContext(idea: Idea, photo: PhotoEvidence) {
   const caption = normalized(frame.caption);
   if (illustrativePhoto.test(caption) || /\b(?:file photo|foto de arquivo|imagem de arquivo|foto de stock|stock photo)\b/.test(caption)) return;
   const reporting = visualKey([photo.sourceTitle, frame.context, caption].join(' '));
-  const place = idea.place.split(/[,/]/).map(part => part.trim()).find(part => visualKey(part).length >= 5 &&
+  const place = idea.place.split(/[,/;()–—]/).map(part => part.trim()).find(part => visualKey(part).length >= 5 &&
     !/^(?:brasil|united states|estados unidos|england|united kingdom|reino unido|argentina|france|franca|portugal|spain|espanha)$/.test(visualKey(part)) &&
     contains(reporting, visualKey(part)));
   if (!place) return;
@@ -310,7 +310,8 @@ function documentedWork(idea: Idea, photo: PhotoEvidence): SubjectMatch | undefi
     poster ? 'The original source identifies this as a poster for the named production.' :
     director ? 'The original source names the person in the portrait and their connection to the production.' :
     'The original source links this publicity or production image to the named work.';
-  return { relevance: 'exact', matchNote: basis, visualRelation: { role: support ? 'supporting' : 'primary', subject: photo.title, basis } };
+  return { relevance: 'exact', matchNote: basis, visualRelation: { role: support ? 'supporting' : 'primary', subject: photo.title, basis,
+    ...(reelFrame ? { contribution: 'documentary' as const } : {}) } };
 }
 
 export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
@@ -386,9 +387,9 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
     idea.kind === 'object' && ['campaign', 'print', 'illustration'].includes(photo.visualType || '');
   const basis = 'The original image record identifies the specific subject' + (idea.kind === 'event' ? ', date and location.' : '.');
   const comparison = idea.kind === 'object' && years.length > 0 && recordYears.length > 0 && !years.some(year => recordYears.includes(year));
-  return { relevance: 'exact', matchNote: basis, visualRelation: reference || use || comparison ? {
-    role: reference ? 'reference' : 'supporting', subject: photo.title, basis,
-    ...(comparison ? { contribution: 'comparison' as const } : {}),
+  return { relevance: 'exact', matchNote: basis, visualRelation: reference || use || comparison || idea.kind === 'event' ? {
+    role: reference ? 'reference' : use || comparison ? 'supporting' : 'primary', subject: photo.title, basis,
+    ...(comparison ? { contribution: 'comparison' as const } : idea.kind === 'event' && !reference && !use ? { contribution: 'documentary' as const } : {}),
   } : undefined };
 }
 
@@ -527,6 +528,10 @@ function itemRights(url: string, license: string, statement: string, flags: stri
 }
 
 const commonsFile = (url: URL) => url.hostname === 'commons.wikimedia.org' && /^\/wiki\/File:[^/]+\.(?:jpe?g|png|webp)$/i.test(url.pathname);
+const flickrRecord = (credit: unknown) => {
+  const ids = [...new Set([...string(credit).matchAll(/https?:\/\/(?:www\.)?flickr\.com\/photos\/[^/\s"'<>]+\/(\d{4,20})(?=\b)/gi)].map(match => match[1]))];
+  return ids.length === 1 ? 'flickr:' + ids[0] : undefined;
+};
 const commonsCategory = (url: URL) => url.hostname === 'commons.wikimedia.org' && /^\/wiki\/Category:[^/:]+$/i.test(url.pathname);
 const commonsPhotoFields = { prop: 'imageinfo', iiprop: 'url|size|extmetadata', iiurlwidth: '1600',
   iiextmetadatamultilang: '1', format: 'json', formatversion: '2' };
@@ -654,7 +659,7 @@ function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
   const sourceSizeHint = imageUrl === thumb ? thumbSize : originalSize;
   const alternateFiles = thumb && imageUrl !== thumb ? [thumb] : [];
   const catalogueCategories = field('Categories', 1800).split('|').filter(Boolean).slice(0, 20);
-  return { ...candidate, sourceSize: sourceSizeHint, alternateFiles, catalogueCategories };
+  return { ...candidate, originalRecord: flickrRecord(object(metadata.Credit).value), sourceSize: sourceSizeHint, alternateFiles, catalogueCategories };
 }
 
 function namedCommonsCategories(frame: PhotoCandidate) {
@@ -717,7 +722,7 @@ function commonsFilePage(html: string, address: string, requested: string): Phot
   const catalogueCategories = $('#mw-normal-catlinks a[href^="/wiki/Category:"]').slice(0, 20).toArray().map(node => $(node).text().trim()).filter(Boolean);
   const photo = evidence(url.href, { imageUrl, title: requested.slice(5, -4), date, description, creator },
     license || flags.length ? itemRights(url.href, license, 'The file’s own license block documents these terms.', flags) : undefined);
-  return { ...photo, catalogueCategories };
+  return { ...photo, originalRecord: flickrRecord($('#fileinfotpl_src').closest('tr').children().last().html()), catalogueCategories };
 }
 
 const stripLayout = (html: string) => html.replace(
@@ -792,7 +797,8 @@ export function flickrOriginal(html: string, source: string, $ = load(stripLayou
   const photo = evidence(source, { imageUrl: image, title, creator, description,
     date: limited($('time[datetime]').first().attr('datetime') || meta('datePublished'), 100) },
   license || flags.length ? itemRights(source, license, 'License shown on the originating Flickr photograph page.', flags, 'image-object') : undefined);
-  return { ...photo, creatorContact: ownerLinks.find(link => link.name === creator)?.href, alternateFiles: variants.slice(1, 3).map(([file]) => file) };
+  return { ...photo, originalRecord: 'flickr:' + id, creatorContact: ownerLinks.find(link => link.name === creator)?.href,
+    alternateFiles: variants.slice(1, 3).map(([file]) => file) };
 }
 
 async function flickrCredit(photo: PhotoCandidate, http: PublicHttp) {
@@ -1310,11 +1316,16 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
   const declared = articles.flatMap(item => (Array.isArray(item.image) ? item.image : [item.image]).slice(0, 2)
     .map(value => clean(typeof value === 'string' ? value : object(value).url || object(value).contentUrl, url))).filter(Boolean);
   const scopedArticle = $('main article, article').filter((_index, node) => !$(node).closest(excludedImages).length).first();
+  const reportBody = scopedArticle.length ? scopedArticle : $('[itemprop=articleBody], .entry-content, .article-content, .post-content')
+    .filter((_index, node) => !$(node).closest(excludedImages).length).first();
   const scopedImages = scopedArticle.length ? scopedArticle.find('img').filter((_index, node) => $(node).closest('article')[0] === scopedArticle[0])
     : $('main').length ? $('main img') : $('body img');
-  const articlePublishedOn = (string(report?.datePublished) || meta('article:published_time') || '')
-    .match(/^\d{4}-\d{2}-\d{2}/)?.[0];
-  const articleContext = [pageSummary, limited(report?.description, 300), ...scopedArticle.find('p').slice(0, 5).toArray()
+  const articlePathDate = new URL(url).pathname.match(/^\/(20\d{2})\/(0[1-9]|1[0-2])\/(0[1-9]|[12]\d|3[01])\//)?.slice(1).join('-');
+  const originalReport = Boolean(report || reportBody.length || meta('og:type') === 'article');
+  const articlePublishedOn = [string(report?.datePublished), meta('article:published_time'),
+    $('[itemprop=datePublished]').first().attr('content'), $('[itemprop=datePublished]').first().attr('datetime'),
+    originalReport ? articlePathDate : undefined].map(value => value?.match(/^\d{4}-\d{2}-\d{2}/)?.[0]).find(Boolean);
+  const articleContext = [pageSummary, limited(report?.description, 300), ...reportBody.find('p').slice(0, 5).toArray()
     .filter(node => !$(node).closest(excludedImages).length && !$(node).closest('figure').length)
     .map(node => limited($(node).text(), 260))].filter(Boolean).join(' ').slice(0, 820);
   const leadNodes = $('img[alt]').slice(0, 90).toArray().filter(node => {
@@ -1336,10 +1347,11 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     if (src && /(?:\/static\/[^/?]*(?:logo|postcards-star)|\/sources\/[^/?]+\.jpg)/i.test(new URL(src).pathname)) return [];
     if (!src || (!figureText && !alt) || (!figureText && /^(logo|icon|banner|avatar|placeholder|thumbnail|foto|imagem|image|photo)\s*\d*$/i.test(alt))) return [];
     const creditNode = scoped ? figure.find('[itemprop=creator],[itemprop=creditText],.photo-credit,.image-credit,.credit').first() : $();
+    const articleLead = [og, ...declared].some(file => file && originalWordPressFile(file, url) === originalWordPressFile(src, url));
     return [{
       src, alternates, figureText, alt,
-      insideReport: Boolean(scoped && (caption.length || image.attr('data-caption')) &&
-        (scopedArticle.length ? image.closest('article')[0] === scopedArticle[0] : report && image.closest('main').length)),
+      insideReport: Boolean(originalReport && scoped && (caption.length || image.attr('data-caption') || creditNode.length && alt) &&
+        (articleLead || (reportBody.length ? $.contains(reportBody[0], node) : image.closest('main').length))),
       declaredSize: src === clean(image.attr('src'), url) ? sourceSize(width, height) : undefined,
       credit: limited(creditNode.attr('content') || creditNode.text() || image.attr('data-credit') ||
         figureText.match(/(?:^|[·|–—(]|\s-\s)\s*(?:foto|fotografia|photograph|photo|imagem|cr[eé]ditos?)(?:\s*[:–—]\s*|\s+(?:de|por)\s+)\s*([^·|;)]+)/i)?.[1], 160),
@@ -1409,9 +1421,12 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
       }, rights);
       const completeTitle = limited(meta('og:title') || $('title').first().text(), 230);
       if (itemTitle) photo.sourceTitle = completeTitle && contains(visualKey(completeTitle), visualKey(itemTitle)) ? completeTitle : itemTitle;
-      if (articlePublishedOn && itemTitle && (figure?.insideReport || record.caption && (record.creator || record.creditText)) && hasUsableCredit(credit)) {
+      else if (originalReport && completeTitle) photo.sourceTitle = completeTitle;
+      if (articlePublishedOn && photo.sourceTitle && (figure?.insideReport || record.caption && (record.creator || record.creditText))) {
         const caption = limited(record.caption || figure?.figureText || figure?.alt, 380);
-        if (caption) photo.articleFrame = { caption, context: articleContext, publishedOn: articlePublishedOn };
+        if (caption && (hasUsableCredit(credit) || caption.split(/\s+/).length >= 4)) {
+          photo.articleFrame = { caption, context: articleContext, publishedOn: articlePublishedOn };
+        }
       }
       if (courtesy && (!credited || courtesyLine.test(credited))) photo.creditRole = 'courtesy';
       const contact = figure?.contact || clean(object(author).url, url);

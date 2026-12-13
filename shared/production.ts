@@ -48,10 +48,20 @@ function editorialScore(asset: Asset) {
 }
 
 function repeatsFrame(existing: Asset, candidate: Asset) {
-  if (existing.id === candidate.id) return true;
+  if (existing.id === candidate.id || candidate.originalRecord && candidate.originalRecord === existing.originalRecord) return true;
   const detail = (candidate.visualDetail || '').trim().toLowerCase();
   return detail.length >= 24 && detail === (existing.visualDetail || '').trim().toLowerCase() && existing.viewpoint === candidate.viewpoint &&
     !candidate.catalogueItem;
+}
+
+export function distinctVisuals(assets: Asset[]) {
+  const distinct: Asset[] = [];
+  for (const asset of assets) {
+    const duplicate = distinct.findIndex(existing => repeatsFrame(existing, asset));
+    if (duplicate < 0) distinct.push(asset);
+    else if (asset.eligibility.status === 'ready' && distinct[duplicate].eligibility.status !== 'ready') distinct[duplicate] = asset;
+  }
+  return distinct;
 }
 
 function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) {
@@ -62,9 +72,7 @@ function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) 
   shortlisted.sort((a, b) => kind === 'ready'
     ? Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore
     : editorialScore(b) - editorialScore(a) || Number(b.hasPreview ?? b.hasImage) - Number(a.hasPreview ?? a.hasImage));
-  const distinct: Asset[] = [];
-  for (const asset of shortlisted) if (!distinct.some(existing => repeatsFrame(existing, asset))) distinct.push(asset);
-  return distinct;
+  return distinctVisuals(shortlisted);
 }
 
 export function suggestedCovers(assets: Asset[], frame: Media['frame'], idea?: Idea, kind: SequenceKind = 'ready'): Media['slides'] {
@@ -144,7 +152,8 @@ export function sequenceNotes(media: Media, assets: Asset[]) {
     const treatment = asset.medium === 'digital-artifact' || slide.fit === 'contain' ? 'Keep the full original frame visible.' :
       isLead && asset.visualScore >= 7 ? 'Try the image alone. Add a short headline if the subject needs naming.' :
       asset.viewpoint === 'document' ? 'A short label can identify the record and its date.' : '';
-    return [{ id: asset.id, title: asset.title, role, reason, treatment, observation: asset.vision ? asset.visualDetail : undefined, edit: asset.visualEdit }];
+    return [{ id: asset.id, title: asset.title, role, reason, treatment, observation: asset.vision ? asset.visualDetail : undefined,
+      edit: asset.eligibility.edits ? asset.visualEdit : undefined }];
   });
 }
 

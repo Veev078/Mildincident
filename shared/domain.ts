@@ -225,6 +225,7 @@ export type PhotoEvidence = {
   itemSubject?: string;
   catalogueItem?: string;
   documentedCollection?: string;
+  originalRecord?: string;
   pageContextOnly?: boolean;
   verifiedContext?: string;
   sourceTitle?: string;
