@@ -100,12 +100,15 @@ export class LiveEditorial implements EditorialProvider {
 
   private classifyOriginal(idea: Idea, original: PhotoCandidate, hints: IndexHint[] = []) {
     const { subject, relevance, matchNote, visualRelation } = identify(idea, original);
-    const context = relevance === 'uncertain' ? sceneContext(subject, original) : undefined;
+    const context = relevance === 'uncertain' ? original.catalogueContext || sceneContext(subject, original) : undefined;
     const indexedSize = hints.find(hint => originalPageKey(hint.file) === originalPageKey(original.imageUrl!))?.dimensions;
     const photo: PhotoCandidate = { ...original, ...preserveArtworkRights(subject, original),
       sourceSize: original.sourceSize || indexedSize, relevance: context ? 'contextual' : relevance,
-      verifiedContext: context, visualRelation,
-      matchNote: context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
+      verifiedContext: context, visualRelation: original.catalogueContext && context ? {
+        role: 'supporting', subject: context, basis: 'The original item documents the wider practice. Its own date and setting apply.',
+      } : visualRelation,
+      matchNote: original.catalogueContext && context ? 'The original item and its catalogue identify ' + context + ' as wider visual context.'
+        : context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
       itemSubject: idea.commission?.items.length && relevance === 'exact' ? subject.subject : undefined };
     return { subject, photo, indexedSize };
   }
@@ -769,7 +772,9 @@ export class LiveEditorial implements EditorialProvider {
             stages.noOriginal = (stages.noOriginal || 0) + 1;
             if (sourceNote) save(declinedPhoto(originalReference(page, sourceNote, 'The source was reachable without an identifiable public image file.')));
           }
-          for (const original of result.value) {
+          for (const record of result.value) {
+            const original = sourceLink && result.value.length === 1 && originalPageKey(record.source) === originalPageKey(sourceLink)
+              ? await this.sources.matchSubmittedCatalogueItem(story.idea, record) : record;
             const hints = [...(indexHints.get(originalPageKey(urls[offset + index])) || []),
               ...(indexHints.get(originalPageKey(original.source)) || [])];
             rememberOriginal(original, hints);

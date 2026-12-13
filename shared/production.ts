@@ -39,6 +39,13 @@ function suggestedCrop(asset: Asset, frame: Media['frame']) {
 
 type SequenceKind = 'ready' | 'working';
 
+function editorialScore(asset: Asset) {
+  const caption = (asset.title + ' ' + (asset.visualDetail || '')).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const procedural = asset.relevance === 'contextual' &&
+    /\b(press conference|media briefing|coletiva de imprensa|conferencia de (?:prensa|imprensa)|conference de presse)\b/.test(caption);
+  return asset.visualScore - (procedural ? 2 : 0);
+}
+
 function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) {
   const shortlisted = assets.filter(asset => asset.visualRelation?.role !== 'reference' &&
     (kind === 'ready' ? asset.eligibility.status === 'ready' && asset.hasImage :
@@ -46,20 +53,19 @@ function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) 
     (asset.relevance === 'exact' || (kind === 'working' || Boolean(asset.verifiedContext)) && !idea?.commission?.items.length));
   shortlisted.sort((a, b) => kind === 'ready'
     ? Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore
-    : Number(b.hasPreview ?? b.hasImage) - Number(a.hasPreview ?? a.hasImage) || b.visualScore - a.visualScore);
+    : editorialScore(b) - editorialScore(a) || Number(b.hasPreview ?? b.hasImage) - Number(a.hasPreview ?? a.hasImage));
   return shortlisted;
 }
 
 export function suggestedCovers(assets: Asset[], frame: Media['frame'], idea?: Idea, kind: SequenceKind = 'ready'): Media['slides'] {
   const ranked = photoPool(assets, idea, kind);
   if (!ranked.length) return [];
-  const visible = kind === 'working' ? ranked.filter(photo => photo.hasPreview || photo.hasImage) : ranked;
-  const leadPool = visible.length ? visible : ranked;
-  const primary = leadPool.filter(photo => photo.relevance === 'exact' && photo.visualRelation?.role !== 'supporting');
-  const options = primary.length ? primary : leadPool;
+  const primary = ranked.filter(photo => photo.relevance === 'exact' && photo.visualRelation?.role !== 'supporting');
+  const options = primary.length ? primary : ranked;
+  const score = kind === 'working' ? editorialScore : (asset: Asset) => asset.visualScore;
   const viewpoints = idea?.commission?.format === 'visual-mystery' || idea?.commission?.format === 'hidden-detail'
     ? ['detail', 'document'] : idea?.kind === 'place' ? ['establishing view'] : ['portrait', 'establishing view'];
-  const cover = options.find(photo => viewpoints.includes(photo.viewpoint) && photo.visualScore >= options[0].visualScore - 1) ?? options[0];
+  const cover = options.find(photo => viewpoints.includes(photo.viewpoint) && score(photo) >= score(options[0]) - 1) ?? options[0];
   const alternatives = ranked.filter(photo => photo.id !== cover.id && photo.visualScore >= Math.max(6, cover.visualScore - 2));
   alternatives.sort((a, b) => Number(b.viewpoint !== cover.viewpoint) - Number(a.viewpoint !== cover.viewpoint) || b.visualScore - a.visualScore);
   return [cover, ...alternatives.slice(0, 2)].map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) }));

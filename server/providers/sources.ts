@@ -13,6 +13,7 @@ export type PhotoCandidate = PhotoEvidence & {
   alternateFiles?: string[];
   catalogueCategories?: string[];
   catalogueAliases?: string[];
+  catalogueContext?: string;
 };
 type SourceAdapter = {
   matches(url: URL): boolean;
@@ -306,7 +307,8 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
 }
 
 export function stripCandidateHints(photo: PhotoCandidate): PhotoEvidence {
-  const { sourceSize: _size, alternateFiles: _variants, catalogueCategories: _categories, catalogueAliases: _aliases, ...evidence } = photo;
+  const { sourceSize: _size, alternateFiles: _variants, catalogueCategories: _categories, catalogueAliases: _aliases,
+    catalogueContext: _context, ...evidence } = photo;
   return evidence;
 }
 
@@ -569,16 +571,18 @@ function commonsRecord(url: URL, record: Json): PhotoCandidate | null {
   return { ...candidate, sourceSize: sourceSizeHint, alternateFiles, catalogueCategories };
 }
 
+function namedCommonsCategories(frame: PhotoCandidate) {
+  const title = visualKey(frame.title).replace(/s$/, '');
+  return (frame.catalogueCategories || []).filter(category => {
+    if (!/^[\p{L}\p{N}][\p{L}\p{N} '&().-]{4,99}$/u.test(category)) return false;
+    const label = visualKey(category).replace(/s$/, '');
+    return label === title || contains(title, label);
+  });
+}
+
 async function commonsTerminology(idea: Idea, frames: PhotoCandidate[], http: PublicHttp) {
   // A topical category can locate an item. Its labels can only be used after one matches the brief exactly.
-  const categories = [...new Set(frames.flatMap(frame => {
-    const title = visualKey(frame.title).replace(/s$/, '');
-    return (frame.catalogueCategories || []).filter(category => {
-      if (!/^[\p{L}\p{N}][\p{L}\p{N} '&().-]{4,99}$/u.test(category)) return false;
-      const label = visualKey(category).replace(/s$/, '');
-      return label === title || contains(title, label);
-    });
-  }))].slice(0, 8);
+  const categories = [...new Set(frames.flatMap(namedCommonsCategories))].slice(0, 8);
   if (!categories.length) return;
 
   const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
@@ -624,8 +628,10 @@ function commonsFilePage(html: string, address: string, requested: string): Phot
   const date = limited($('#fileinfotpl_date').closest('tr').find('time[datetime]').attr('datetime') || '', 100);
   const flags = restrictions(limited($('#fileinfotpl_perm').closest('tr').children().last().text()));
   if (licenses.length > 1) flags.push('The file page has conflicting license declarations.');
-  return evidence(url.href, { imageUrl, title: requested.slice(5, -4), date, description, creator },
+  const catalogueCategories = $('#mw-normal-catlinks a[href^="/wiki/Category:"]').slice(0, 20).toArray().map(node => $(node).text().trim()).filter(Boolean);
+  const photo = evidence(url.href, { imageUrl, title: requested.slice(5, -4), date, description, creator },
     license || flags.length ? itemRights(url.href, license, 'The file’s own license block documents these terms.', flags) : undefined);
+  return { ...photo, catalogueCategories };
 }
 
 const stripLayout = (html: string) => html.replace(
@@ -1772,6 +1778,27 @@ export class OriginalSources {
       this.itemCache.set(key, { records: structuredClone(records), until: Date.now() + 5 * 60_000 });
     }
     return records;
+  }
+
+  async matchSubmittedCatalogueItem(idea: Idea, photo: PhotoCandidate): Promise<PhotoCandidate> {
+    if (!commonsFile(new URL(photo.source)) || photo.pageContextOnly || idea.commission?.items.length ||
+        !['object', 'artwork', 'event', 'collection'].includes(idea.kind) || identify(idea, photo).relevance !== 'uncertain') return photo;
+    const category = namedCommonsCategories(photo)[0];
+    if (!category) return photo;
+    const address = 'https://commons.wikimedia.org/wiki/Category:' + encodeURIComponent(category.replace(/ /g, '_'));
+    const page = await this.http.get(address, 1_500_000, 'text/html').catch(() => null);
+    if (!page || originalPageKey(page.url) !== address || !/html/i.test(page.contentType)) return photo;
+    const $ = load(stripLayout(page.bytes.toString('utf8')));
+    const labels = [...new Set([category, ...$('.interlanguage-link a[data-title]').slice(0, 25).toArray()
+      .map(node => $(node).attr('data-title')?.trim() || '').filter(value => /^[\p{L}\p{N}][\p{L}\p{N} '&().-]{4,99}$/u.test(value))])];
+    const names = subjectNames(idea).map(visualKey);
+    const exact = labels.find(label => names.includes(visualKey(label)));
+    if (exact && ['object', 'artwork'].includes(idea.kind)) return { ...photo, catalogueAliases: labels };
+    if (idea.kind === 'artwork') return photo;
+    const context = exact || labels.find(label => visualKey(label).split(' ').length > 1 &&
+      [...names, visualKey(idea.title)].some(name => contains(name, visualKey(label))));
+    // A named practice can support a historical event story without establishing the photographed date or event.
+    return context ? { ...photo, catalogueContext: context } : photo;
   }
 
   private async readOriginals(url: string, subject: string, followGallery = true, aliases: readonly string[] = []): Promise<PhotoCandidate[]> {

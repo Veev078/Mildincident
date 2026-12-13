@@ -126,6 +126,16 @@ test('sequence leads with the exact work, keeps poster edges and offers a comple
   assert.equal(visualLibrarySection({ ...research, eligibility: imageRights(research, false) }), 'permission');
 });
 
+test('a working sequence can lead with stronger cultural imagery before its preview is cleared', () => {
+  const options = ['Coletiva de Imprensa', 'Street portrait'].map((title, index) => {
+    const photo = { ...fixturePhoto(base, index), title, relevance: 'contextual' as const, vision: true, visualScore: 7,
+      viewpoint: index ? 'portrait' : 'document', fileState: 'verified' as const };
+    return { ...photo, id: String(index), width: 1280, height: 900, hasImage: false, hasPreview: index === 0, eligibility: imageRights(photo, false) };
+  });
+  assert.deepEqual(suggestedSequence(options, 'portrait', undefined, 'working').slides.map(slide => slide.id), ['1', '0']);
+  assert.equal(suggestedSequence(options, 'portrait').slides.length, 0);
+});
+
 test('HTML, Brasiliana item and IIIF painting metadata keep reuse tied to the same image', () => {
   const cc = 'https://creativecommons.org/licenses/by/4.0/';
   const html = '<main><div class="wp-caption"><img alt="Pavilhão do México" src="/tiny.jpg" srcset="/tiny.jpg 200w, /large.jpg 1280w"><p class="wp-caption-text">Acervo do fotógrafo</p></div></main>';
@@ -322,6 +332,40 @@ test('an original source link in photo direction opens the gallery without unrel
   assert.equal(scout.mock.callCount() + index.mock.callCount() + catalogue.mock.callCount(), 0);
   assert.deepEqual(output.feedback.queries, [link]);
   assert.equal(output.feedback.examined, 1);
+});
+
+test('a submitted multilingual original can depict a practice without claiming to show its historical event', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const link = 'https://commons.wikimedia.org/wiki/File:Schoolyard_top_spinning.jpg';
+  const category = 'https://commons.wikimedia.org/wiki/Category:Schoolyard_top_spinning';
+  const file = 'https://upload.wikimedia.org/wikipedia/commons/e/ea/Schoolyard_top_spinning.jpg';
+  const idea: Idea = { ...base, title: 'O campeonato de pião na escola', subject: 'Campeonato escolar de pião em Recife', aliases: [],
+    date: '1984', kind: 'event', place: 'Recife', commission: undefined };
+  const bytes = await sharp({ create: { width: 1000, height: 750, channels: 3, background: '#7d6050' } }).jpeg().toBuffer();
+  const original = { ...fixturePhoto(base, 1), source: link, imageUrl: file, title: 'Schoolyard top spinning', description: 'A playground game.',
+    date: '2018-09-17', catalogueCategories: ['Schoolyard top spinning', 'School games'] };
+  t.mock.method(live.sources, 'originals', async () => [original]);
+  const gets: string[] = [];
+  t.mock.method(live.sources.http, 'get', async (url: string) => {
+    gets.push(url);
+    if (url === file) return { url, bytes, contentType: 'image/jpeg' };
+    assert.equal(url, category);
+    return { url, contentType: 'text/html', bytes: Buffer.from(
+      '<li class="interlanguage-link"><a data-title="Pião de madeira" lang="pt">Português</a></li>') };
+  });
+  const inspect = t.mock.method(live.model, 'inspect', async () => ({ verdict: 'consistent', visibleIdentity: null,
+    detail: 'Children spin wooden tops in a playground.', quality: 7, viewpoint: 'detail' }));
+  const story = { ...idea, subject: 'Pião de madeira', aliases: ['Campeonato escolar de pião'] };
+  const result = await live.photos(storyFor(story), link, undefined);
+  const [asset] = result.assets;
+  assert.deepEqual(gets, [category, file]);
+  assert.equal(inspect.mock.callCount(), 1);
+  assert.equal(asset.evidence.relevance, 'contextual');
+  assert.equal(asset.evidence.verifiedContext, 'Pião de madeira');
+  assert.equal(asset.evidence.date, '2018-09-17');
+  assert.equal(asset.evidence.visualRelation?.role, 'supporting');
+  assert.equal(result.feedback.stages?.ready, 1);
+  assert.equal(asset.evidence.rights.license, original.rights.license);
 });
 
 test('Discover decodes an article image but keeps it a research lead when the specific frame is undocumented', async t => {
