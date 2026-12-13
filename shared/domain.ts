@@ -171,9 +171,11 @@ export type CaptionOptions = {
   current?: string; photos?: Asset[];
   taste?: TasteContext;
 };
+export const musicDirections = ['overall', 'cultural', 'contemporary', 'nostalgic', 'contrast'] as const;
+export type MusicDirection = typeof musicDirections[number];
 export type MusicTrack = {
   id: string; artist: string; title: string; year: string; mood: string; rationale: string;
-  url: string | null; source: 'musicbrainz' | 'apple' | 'editor' | 'fixture';
+  url: string | null; source: 'musicbrainz' | 'apple' | 'editor' | 'fixture'; direction?: MusicDirection;
 };
 export type MusicChoice = { kind: 'open' | 'none' } | { kind: 'track'; track: MusicTrack; note: string };
 export type StepName = 'photos' | 'caption' | 'music';
@@ -187,6 +189,7 @@ export const preparationBlocksHandoff = (preparation?: Preparation | null) => Bo
 );
 export type Creative = {
   tracks: MusicTrack[]; music: MusicChoice; preparation: Preparation | null; captionBasis?: CaptionBasis;
+  musicForCarousel?: string;
   savedForLater: boolean; skipReason: string;
 };
 export const emptyCreative = (): Creative => ({

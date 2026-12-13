@@ -1,6 +1,7 @@
 import type { Configuration } from '../config.ts';
 import type { AssetWrite } from '../db.ts';
 import type { Asset, CaptionOptions, DiscoveryHistory, DiscoveryRequest, PhotoEvidence, Idea, PitchedIdea, Preset, ResearchFeedback, Story } from '../../shared/domain.ts';
+import { brazilPublication } from '../../shared/publications.ts';
 import { unsupportedClaims } from '../fact-scope.ts';
 import { AppError } from '../errors.ts';
 import {
@@ -15,7 +16,7 @@ import { originalHost, PublicHttp, PHOTO_BYTES_MAX, retailImageLead } from './ht
 import type { ImageSearchProvider, ImageSearchQuery } from './image-search.ts';
 import { OpenAIEditorial } from './openai.ts';
 import { concernsDigitalArtifact, confirmSparseRecord, encyclopediaMediaLead, identify, normalized, orderPhotoCandidates, originalPageKey, originalReference, OriginalSources, photoQueries, preserveArtworkRights,
-  sceneContext, stripCandidateHints, subjectsFor, visualIdentity, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
+  namedVisualSubject, sceneContext, stripCandidateHints, subjectsFor, visualIdentity, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
 import { frameSubject, viableFrame, visualTerritories } from './visual-commission.ts';
 import type { EditorialProvider, PhotoRunOptions, PhotoTrace } from './types.ts';
 import { MusicBrainz } from './music.ts';
@@ -150,27 +151,27 @@ export class LiveEditorial implements EditorialProvider {
   }
 
   private async assessCover(idea: PitchedIdea, preset: Preset, report: DiscoveryReport, fileBudget: number, save?: (asset: AssetWrite) => void): Promise<PitchedIdea> {
+    const plan = visualSearchPlan(idea, preset.researchLanguages.includes('pt-BR'));
     const itemPages = idea.commission.items.flatMap(item => item.evidenceUrls);
     const pages = [...new Set([...idea.visuals.leads.map(lead => lead.url), ...itemPages, ...idea.commission.sketch.hingeSources])]
       .filter(url => originalHost(url, idea.subject) && !retailImageLead(url)).slice(0, 2);
-    const checked = await Promise.allSettled(pages.map(page => this.sources.originals(page, idea.subject, true, [visualIdentity(idea), ...idea.aliases])));
+    const checked = await Promise.allSettled(pages.map(page => this.sources.originals(page, plan.identity, true, plan.secondaryNames)));
     const records = checked.flatMap(result => result.status === 'fulfilled' ? result.value : []);
     let unavailable = checked.some(result => result.status === 'rejected');
     if (report.coverAttempts < fileBudget && (report.visualIndexLookups || 0) < 3 && !records.some(record => identify(idea, record).relevance === 'exact' &&
       imageRights({ ...record, relevance: 'exact' }, true).status === 'ready')) {
       report.visualIndexLookups = (report.visualIndexLookups || 0) + 1;
       try {
-        const plan = visualSearchPlan(idea, preset.researchLanguages.includes('pt-BR'));
         const alternate = await this.sources.searchIndex(plan.query, plan.identity, undefined, undefined, plan.secondaryNames);
         const index = alternate.find(url => !pages.includes(url));
-        if (index) records.push(...await this.sources.originals(index, idea.subject));
+        if (index) records.push(...await this.sources.originals(index, plan.identity, true, plan.secondaryNames));
       } catch { unavailable = true; }
     }
     if (!records.length) {
       try {
         const links = await this.sources.searchArchive(subjectsFor(idea)[0], preset);
         const archive = links.find(url => !pages.includes(url));
-        if (archive) records.push(...await this.sources.originals(archive, idea.subject));
+        if (archive) records.push(...await this.sources.originals(archive, plan.identity, true, plan.secondaryNames));
       } catch { unavailable = true; }
     }
     if (report.coverAttempts < fileBudget && (report.catalogueLookups || 0) < 2 && idea.commission.items.length === 0 &&
@@ -189,11 +190,10 @@ export class LiveEditorial implements EditorialProvider {
       report.dedicatedCoverLookups = 1;
       try {
         const local = preset.researchLanguages.includes('pt-BR');
-        const plan = visualSearchPlan(idea, local);
         const links = await this.sources.searchImages(dedicated, { query: plan.dedicatedQuery,
           language: local ? 'pt-BR' : preset.researchLanguages[0] }, plan.identity, items => hints.push(...items), undefined, plan.secondaryNames);
         const checked = await Promise.allSettled(links.filter(url => !pages.some(page => originalPageKey(page) === originalPageKey(url)))
-          .slice(0, 2).map(url => this.sources.originals(url, idea.subject, true, [visualIdentity(idea), ...idea.aliases])));
+          .slice(0, 2).map(url => this.sources.originals(url, plan.identity, true, plan.secondaryNames)));
         records.push(...checked.flatMap(row => row.status === 'fulfilled' ? row.value : []));
         report.dedicatedCoverOutcome = checked.length ? 'sources_opened' : 'no_additional_sources';
       } catch (error) {
@@ -609,6 +609,7 @@ export class LiveEditorial implements EditorialProvider {
     const queries = sourceLink ? [sourceLink] : [...new Set([...plans.map(plan => plan.query), ...subjects.flatMap(subject => photoQueries(subject, direction || story.direction, example, story.preset)
       .slice(0, subjects.length > 1 ? 2 : 7))])];
     const primary = subjects[0];
+    const named = namedVisualSubject(primary);
     const byline = example?.creator || story.idea.commission?.sketch?.imageMaker || undefined;
     const indexes: NonNullable<ResearchFeedback['indexes']> = [];
     const indexHints = new Map<string, IndexHint[]>();
@@ -634,7 +635,8 @@ export class LiveEditorial implements EditorialProvider {
         throw error;
       } finally { indexes.push({ provider: provider.name, results, pages, outcome, ms: Math.round(performance.now() - start) }); }
     };
-    const aliases = [...new Set(subjects.flatMap((subject, index) => [subject.subject, plans[index].identity, ...plans[index].secondaryNames, ...subject.aliases]))].slice(0, 10);
+    const aliases = [...new Set(subjects.flatMap((subject, index) => [plans[index].identity, ...plans[index].secondaryNames,
+      ...(!namedVisualSubject(subject) ? [subject.subject, ...subject.aliases] : [])]))].slice(0, 10);
     const initial = story.idea.visuals.leads.map(lead => lead.url).filter(opensOriginal);
     const citations = [...new Set([...(story.idea.commission?.sketch?.hingeSources || []), ...story.idea.sources.map(source => source.url)])];
     const firstHand = citations.filter(opensOriginal).slice(0, 4);
@@ -650,7 +652,7 @@ export class LiveEditorial implements EditorialProvider {
       const key = originalPageKey(page);
       let records = reading.get(key);
       if (!records) {
-        records = this.sources.originals(page, story.idea.subject, true, aliases);
+        records = this.sources.originals(page, plans[0].identity, true, aliases);
         reading.set(key, records);
       }
       return records;
@@ -659,7 +661,12 @@ export class LiveEditorial implements EditorialProvider {
       if (direction || (example && mode !== 'prepare')) return false;
       const existing = await Promise.allSettled([...new Set([...checkedCover, ...initial, ...firstHand])].slice(0, 2).map(open));
       const clearable = [...catalogued, ...existing.flatMap(row => row.status === 'fulfilled' ? row.value : [])]
-        .filter(photo => photo.imageUrl && promisingToClear(this.classifyOriginal(story.idea, photo).photo));
+        .filter(photo => {
+          if (!photo.imageUrl) return false;
+          const candidate = this.classifyOriginal(story.idea, photo).photo;
+          return promisingToClear(candidate) || named?.kind === 'film' && candidate.relevance === 'exact' &&
+            candidate.visualType === 'film-still' && !matchesKnown(candidate);
+        });
       return new Set(clearable.map(photo => originalPageKey(photo.imageUrl!))).size >= 3;
     };
     const catalogueFirst = subjects.length === 1 && !direction && !example && ['object', 'artwork'].includes(primary.kind);
@@ -671,8 +678,8 @@ export class LiveEditorial implements EditorialProvider {
         ? Promise.resolve([] as string[]) : catalogued.then(hasLocalChoice).then(enough => enough
           ? [] : this.model.leads(story, queries, direction, example, taste, shots).then(leads => leads.map(lead => lead.url))) },
       ...subjects.map(subject => ({ name: 'Original archive catalogue', run: this.sources.searchArchive(subject, story.preset) })),
-      ...subjects.slice(0, 3).map((subject, index) => ({ name: 'Openverse source index', run: this.sources.searchIndex(
-        plans[index].query, visualIdentity(subject), undefined, noteHints, plans[index].secondaryNames, trace,
+      ...plans.slice(0, 3).map((plan) => ({ name: 'Openverse source index', run: this.sources.searchIndex(
+        plan.query, plan.identity, undefined, noteHints, plan.secondaryNames, trace,
       ) })),
       ...(byline || (primary.aliases[0] && plans[0].query !== visualIdentity(primary)) ? [{ name: 'Creator and alias index', run: this.sources.searchIndex(
         plans[0].identity, plans[0].identity, byline, noteHints, plans[0].secondaryNames, trace,
@@ -965,7 +972,8 @@ export class LiveEditorial implements EditorialProvider {
 
   async soundtrack(story: Story, photos: Asset[], direction: string, taste?: TasteContext) {
     if (!this.music) throw new AppError(503, 'music_config', 'Music suggestions need an AI connection and a recording catalogue. You can add a track manually.');
-    return this.catalogue.shortlist(await this.model.musicLeads(story, photos, direction, taste), story.preset.researchLanguages.includes('pt-BR') ? 'BR' : 'US');
+    const market = story.brandId === brazilPublication || story.preset.researchLanguages.includes('pt-BR') ? 'BR' : 'US';
+    return this.catalogue.shortlist(await this.model.musicLeads(story, photos, direction, taste), market);
   }
 
   async manual(idea: Idea, input: { source?: string; imageUrl?: string; title: string; creator: string; note: string; date: string; exact: boolean; owned?: boolean }, file?: Buffer) {

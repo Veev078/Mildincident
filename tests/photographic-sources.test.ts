@@ -686,12 +686,30 @@ test('the exact architecture project pairs gallery derivatives and credits witho
 
 test('local moving-image queries keep the performer and use the appropriate visual vocabulary', () => {
   const clip = { ...idea, kind: 'artwork' as const, subject: 'Gretchen in the Swish Swish lyric video',
-    aliases: ['Swish Swish', 'Katy Perry Gretchen Swish Swish'] };
+    aliases: ['Gretchen', 'Swish Swish', 'Katy Perry Gretchen Swish Swish'] };
   const search = visualSearchPlan(clip, true).dedicatedQuery;
   assert.match(search, /"Swish Swish"/);
   assert.match(search, /gretchen/i);
   assert.match(search, /videoclipe/);
   assert.doesNotMatch(search, /document/);
+});
+
+test('named films, digital works and projects keep their identity ahead of broad geographic aliases', () => {
+  const cases = [
+    { subject: 'Come to Brasil documentary on superfans', title: 'Come to Brasil', kind: 'event' as const, aliases: ['Rio de Janeiro', 'Brasil', 'Come to Brasil'] },
+    { subject: 'The Dancing Baby meme', title: 'The Dancing Baby', kind: 'object' as const, aliases: ['Internet', 'The Dancing Baby'] },
+    { subject: 'The Weather Project by Olafur Eliasson', title: 'The Weather Project', kind: 'artwork' as const, aliases: ['London', 'The Weather Project'] },
+    { subject: 'Stand by Me short film', title: 'Stand by Me', kind: 'artwork' as const, aliases: [] },
+  ];
+  for (const entry of cases) {
+    const brief = { ...idea, ...entry, place: 'Rio de Janeiro, Brasil' };
+    const plan = visualSearchPlan(brief, true);
+    assert.equal(plan.identity, entry.title);
+    assert.equal(plan.query, '"' + entry.title + '"');
+    assert.ok(photoQueries(brief, '').every(query => query.includes('"' + entry.title + '"')));
+    const wildlife = { ...fixturePhoto(brief, 0), title: 'Brazilian marmoset in Rio de Janeiro', description: 'A photograph of Brazilian wildlife near Rio.' };
+    assert.equal(identify(brief, wildlife).relevance, 'rejected');
+  }
 });
 
 test('the original player supplies production imagery and excludes adjacent film recommendations', () => {

@@ -1,6 +1,6 @@
 import React, { useState, type FormEvent } from 'react';
 import { AudioLines, Check, Copy, ExternalLink, Music2, Plus, RefreshCw } from 'lucide-react';
-import type { MusicChoice, MusicTrack } from '../shared/domain.ts';
+import type { MusicChoice, MusicDirection, MusicTrack } from '../shared/domain.ts';
 import { trackSearch } from '../shared/production.ts';
 
 export type MusicEdit = { kind: 'open' | 'none' } | { kind: 'suggestion'; id: string; note: string }
@@ -10,8 +10,14 @@ function catalogueYear(track: MusicTrack) {
   return track.year && (track.source === 'apple' ? 'Catalogue edition ' + track.year : track.year);
 }
 
-export function MusicPanel({ choice, tracks, enabled, fixture, locked, busy, suggest, save, verify }: {
+const directionLabels: Record<MusicDirection, string> = {
+  overall: 'Best fit', cultural: 'Cultural connection', contemporary: 'Contemporary / underground',
+  nostalgic: 'Nostalgic', contrast: 'Creative contrast',
+};
+
+export function MusicPanel({ choice, tracks, enabled, fixture, locked, busy, carouselChanged, suggest, save, verify }: {
   choice: MusicChoice; tracks: MusicTrack[]; enabled: boolean; fixture: boolean; locked: boolean; busy: boolean;
+  carouselChanged?: boolean;
   suggest: (direction: string) => Promise<void>; save: (edit: MusicEdit) => Promise<void>; verify: () => Promise<void>;
 }) {
   const [direction, setDirection] = useState('');
@@ -35,7 +41,7 @@ export function MusicPanel({ choice, tracks, enabled, fixture, locked, busy, sug
       {choice.kind === 'track' && <div className="track-selected">
         <span className="track-mark"><AudioLines size={20} /></span>
         <div><strong>{choice.track.title}</strong><p>{[choice.track.artist, catalogueYear(choice.track)].filter(Boolean).join(' · ')}</p>
-          <span className="note">{choice.track.source === 'musicbrainz' ? 'MusicBrainz verified' : choice.track.source === 'apple' ? 'Apple Music catalogue verified' : choice.track.source === 'fixture' ? 'Fixture recording' : 'Editor entry'}</span>
+          <span className="note">{choice.track.source === 'editor' ? 'Editor entry' : choice.track.source === 'fixture' ? 'Fixture recording' : 'Recording verified'}</span>
           {choice.note && !notes && <p>{choice.note}</p>}
         </div>
         {choice.track.url && <a className="button icon quiet" href={choice.track.url} target="_blank" rel="noreferrer" aria-label="Open selected track"><ExternalLink size={15} /></a>}
@@ -44,14 +50,18 @@ export function MusicPanel({ choice, tracks, enabled, fixture, locked, busy, sug
       {choice.kind === 'open' && !tracks.length && <p className="note">{enabled
         ? 'Choose a track for the mood, place, and pace of this story.'
         : 'Automatic suggestions need provider access. Add a track or continue without music.'}</p>}
+      {carouselChanged && tracks.length > 0 && <p className="note">Carousel updated. Refresh tracks to hear a different fit.</p>}
       {!!tracks.length && <ul className="tracks">{tracks.map(track => <li key={track.id}>
-        <div><strong>{track.title}</strong><p>{[track.artist, catalogueYear(track), track.mood].filter(Boolean).join(' · ')}</p>
+        <div>
+          {track.direction && <span className="track-direction">{directionLabels[track.direction]}</span>}
+          <strong>{track.title}</strong><p className="track-credit">{[track.artist, catalogueYear(track)].filter(Boolean).join(' · ')}
+            {track.url && <a href={track.url} target="_blank" rel="noreferrer" aria-label={'Open recording for ' + track.title}><ExternalLink size={12} /></a>}</p>
           <p>{track.rationale}</p>
-          {track.url && <a href={track.url} target="_blank" rel="noreferrer">{track.source === 'fixture' ? 'Fixture record' : 'Recording record'} <ExternalLink size={12} /></a>}
         </div>
         <button className="button" disabled={locked || busy || track.id === selected?.id}
           onClick={() => save({ kind: 'suggestion', id: track.id, note: '' })}>{track.id === selected?.id ? <><Check size={13} /> Selected</> : 'Choose'}</button>
       </li>)}</ul>}
+      {tracks.length > 0 && !fixture && <p className="note">Check availability in Instagram for your account and region.</p>}
       {!locked && <>
         <div className="button-row music-actions">
           <button className="button quiet" disabled={busy} onClick={() => setManual(!manual)}><Plus size={14} /> {manualTrack ? 'Edit track entry' : 'Add a track'}</button>

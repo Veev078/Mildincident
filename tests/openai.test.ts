@@ -113,10 +113,14 @@ test('caption and music requests use the saved Brazilian voice, live selection o
     } else {
       assert.equal(request.caption, 'Uma noite no Recife.');
       assert.equal(request.direction, 'Percussão baixa');
+      assert.deepEqual(request.carousel.map((slide: { role: string; id: string }) => [slide.role, slide.id]),
+        [['cover', 'photo-1'], ['closing', 'photo-0']]);
+      assert.deepEqual(request.carousel[0].crop, { x: 50, y: 50, fit: 'fill' });
+      assert.match(body.instructions, /funk, rap, club and electronic music/);
     }
     observed.push(action);
     const result = action === 'caption' ? { caption: 'A rua ainda espera a sessão.' } : {
-      tracks: [{ title: 'A cidade', artist: 'Chico Science & Nação Zumbi', mood: 'Percussivo', rationale: 'Uma relação com a cena local.' }],
+      tracks: [{ title: 'A cidade', artist: 'Chico Science & Nação Zumbi', mood: 'Percussivo', rationale: 'Uma relação com a cena local.', direction: 'cultural' }],
     };
     return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
   });

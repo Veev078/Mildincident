@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
 import { textSlide, preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type PhotoResearchProgress, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
-import { plannableVisual, suggestedSequence, verifiedVisual } from '../shared/production.ts';
+import { musicCarouselKey, plannableVisual, suggestedSequence, verifiedVisual } from '../shared/production.ts';
 import { now, publicAsset, Store, type AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
 import { nearDuplicate } from './images.ts';
@@ -11,7 +11,7 @@ import { canPreview, imageRights } from './rights.ts';
 
 export const rightsOrder = { ready: 0, attention: 1, research: 2 };
 const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
-const visualResearchVersion = 5;
+const visualResearchVersion = 6;
 
 export class StudioProduction {
   readonly store: Store;
@@ -155,10 +155,11 @@ export class StudioProduction {
   async soundtrack(story: Story, direction: string, onComplete?: (cost: OperationCost) => void) {
     this.store.assertWritable(story);
     return this.once(story.id + '/music', () => this.track(story, 'music', async () => {
-      const tracks = await this.editorial.soundtrack(story, this.selected(story), direction, this.store.tasteContext(story.brandId, story.presetId, 'music', story.idea.subject + ' ' + direction));
+      const tracks = await this.editorial.soundtrack(story, this.selected(story).filter(verifiedVisual), direction,
+        this.store.tasteContext(story.brandId, story.presetId, 'music', story.idea.subject + ' ' + direction));
       const current = this.current(story);
       if (!sameSelection(story, current) || current.caption !== story.caption) throw new AppError(409, 'music_input_changed', 'The carousel or caption changed. Refresh music for the latest version.');
-      return this.store.updateCreative(story.brandId, story.id, creative => ({ ...creative, tracks }));
+      return this.store.updateCreative(story.brandId, story.id, creative => ({ ...creative, tracks, musicForCarousel: musicCarouselKey(story.media) }));
     }, onComplete));
   }
 
@@ -267,7 +268,9 @@ export class StudioProduction {
     });
     await step('music', async current => {
       if (current.creative.music.kind !== 'open') return { status: 'kept', message: 'Kept your music choice.' };
-      const refreshed = current.creative.tracks.length ? current : await this.soundtrack(current, '');
+      const matchingTracks = current.creative.tracks.length && (!current.media.slides.length && !current.creative.musicForCarousel ||
+        current.creative.musicForCarousel === musicCarouselKey(current.media));
+      const refreshed = matchingTracks ? current : await this.soundtrack(current, '');
       const track = refreshed.creative.tracks[0];
       const latest = this.current(story);
       if (latest.creative.preparation?.steps.music.status !== 'running') return { status: 'kept', message: 'Kept your existing music choice.' };

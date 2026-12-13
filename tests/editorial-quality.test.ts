@@ -334,6 +334,49 @@ test('an original source link in photo direction opens the gallery without unrel
   assert.equal(output.feedback.examined, 1);
 });
 
+test('a named documentary queues its credited still and discards wildlife before any image work', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const filmPage = 'https://publication.example.org/features/come-to-brasil';
+  const wildlifePage = 'https://archive.example.org/brazilian-wildlife';
+  const idea: Idea = { ...base, subject: 'Come to Brasil documentary on superfans', title: 'The meme that became a documentary in Rio',
+    aliases: ['Rio de Janeiro', 'Brasil', 'Come to Brasil'], kind: 'event', place: 'Rio de Janeiro, Brasil',
+    date: '2026', commission: undefined, visuals: { ...base.visuals, leads: [{ url: filmPage, note: 'Named documentary' }] } };
+  const film = { ...fixturePhoto(idea, 2), source: filmPage, imageUrl: filmPage + '/original.jpg',
+    sourceTitle: 'Come to Brasil is now a documentary', title: 'Come to Brasil film still', creator: 'Lina Abascal',
+    creditRole: 'courtesy' as const, visualType: 'film-still' as const, description: 'A still from the Come to Brasil documentary.' };
+  const wildlife = { ...fixturePhoto(idea, 0), source: wildlifePage, imageUrl: wildlifePage + '/original.jpg',
+    title: 'Marmoset in Rio de Janeiro', description: 'Brazilian wildlife photographed near Rio.' };
+  t.mock.method(live.model, 'leads', async (_story: Story, queries: string[]) => {
+    assert.ok(queries.every(query => query.includes('"Come to Brasil"')));
+    return [];
+  });
+  t.mock.method(live.sources, 'searchIndex', async (query: string, subject: string) => {
+    assert.equal(query, '"Come to Brasil"');
+    assert.equal(subject, 'Come to Brasil');
+    return [wildlifePage];
+  });
+  t.mock.method(live.sources, 'originals', async (url: string, subject: string) => {
+    assert.equal(subject, 'Come to Brasil');
+    return url === filmPage ? [film] : url === wildlifePage ? [wildlife] : [];
+  });
+  const bytes = await sharp({ create: { width: 1200, height: 850, channels: 3, background: '#714f38' } }).jpeg().toBuffer();
+  const download = t.mock.method(live.sources.http, 'get', async (url: string) => {
+    assert.equal(url, film.imageUrl);
+    return { url, bytes, contentType: 'image/jpeg' };
+  });
+  t.mock.method(live.model, 'inspect', async (_subject: Idea, photo: import('../shared/domain.ts').PhotoEvidence) => {
+    assert.equal(photo.visualRelation?.role, 'primary');
+    return { verdict: 'consistent', detail: 'A street portrait framed from the waist up.', quality: 8, viewpoint: 'portrait' };
+  });
+  const result = await live.photos(storyFor(idea), '', undefined);
+  assert.equal(download.mock.callCount(), 1);
+  assert.equal(result.feedback.stages?.exact, 1);
+  assert.equal(result.feedback.stages?.rejected, 1);
+  assert.equal(result.assets.find(asset => asset.evidence.source === filmPage)?.bytes, null);
+  assert.equal(result.assets.find(asset => asset.evidence.source === filmPage)?.preview, undefined);
+  assert.equal(result.assets.find(asset => asset.evidence.source === wildlifePage)?.evidence.relevance, 'rejected');
+});
+
 test('a submitted multilingual original can depict a practice without claiming to show its historical event', async t => {
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
   const link = 'https://commons.wikimedia.org/wiki/File:Schoolyard_top_spinning.jpg';

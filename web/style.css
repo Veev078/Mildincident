@@ -384,7 +384,10 @@ button:disabled:not(.quiet) { opacity: .55; }
 .tracks { list-style: none; padding: 0; margin: 0; display: grid; }
 .tracks li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .tracks .button, .music-actions .button, .music-finish .button { min-height: 32px; padding: 5px 8px; }
+.track-direction { display: block; margin-bottom: 2px; color: var(--red); font-size: .7rem; }
+.track-credit { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .tracks a { display: inline-flex; align-items: center; gap: 4px; color: var(--red); font-size: .7rem; margin-top: 4px; }
+.track-credit a { margin: 0; padding: 2px; }
 .music-form, .music-finish { border-radius: 4px; background: #efede5; padding: 9px; }
 .music-body .sources input { margin-top: 6px; }
 .music-finish { display: grid; gap: 4px; overflow-wrap: anywhere; }

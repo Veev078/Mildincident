@@ -1,11 +1,11 @@
 import { setTimeout } from 'node:timers/promises';
 import { z } from 'zod';
-import type { MusicTrack } from '../../shared/domain.ts';
+import { musicDirections, type MusicDirection, type MusicTrack } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
 import { normalized } from './sources.ts';
 import type { PublicHttp } from './http.ts';
 
-export type TrackLead = { artist: string; title: string; mood: string; rationale: string };
+export type TrackLead = { artist: string; title: string; mood: string; rationale: string; direction?: MusicDirection };
 const catalogueId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const recording = z.object({
   id: z.string().regex(catalogueId), title: z.string().min(1).max(240),
@@ -51,7 +51,7 @@ export class MusicBrainz {
         && identity(canonical, candidate.title) !== identity(lead.artist, lead.title)) continue;
       return {
         id: candidate.id, artist, title: candidate.title, year: candidate['first-release-date']?.match(/^\d{4}/)?.[0] || '',
-        mood: lead.mood, rationale: lead.rationale, url: 'https://musicbrainz.org/recording/' + candidate.id, source: 'musicbrainz',
+        mood: lead.mood, rationale: lead.rationale, direction: lead.direction, url: 'https://musicbrainz.org/recording/' + candidate.id, source: 'musicbrainz',
       };
     }
     return null;
@@ -79,22 +79,30 @@ export class MusicBrainz {
       const link = new URL(track.trackViewUrl);
       if (link.protocol !== 'https:' || !['music.apple.com', 'itunes.apple.com'].includes(link.hostname) || link.username || link.password || link.port) continue;
       return { id: 'apple-' + track.trackId, artist: track.artistName, title: track.trackName,
-        year: track.releaseDate?.match(/^\d{4}/)?.[0] || '', mood: lead.mood, rationale: lead.rationale, url: link.href, source: 'apple' };
+        year: track.releaseDate?.match(/^\d{4}/)?.[0] || '', mood: lead.mood, rationale: lead.rationale, direction: lead.direction, url: link.href, source: 'apple' };
     }
     return null;
   }
 
   async shortlist(leads: TrackLead[], market?: string) {
+    const candidates = leads.slice(0, 8);
+    const artists = new Set<string>();
+    const firstChoices = musicDirections.flatMap(direction => {
+      const lead = candidates.find(candidate => candidate.direction === direction && !artists.has(normalized(candidate.artist)));
+      if (!lead) return [];
+      artists.add(normalized(lead.artist));
+      return [lead];
+    });
     const tracks: MusicTrack[] = [];
     const seen = new Set<string>();
     let failures = 0;
-    for (const lead of leads.slice(0, 7)) {
+    for (const lead of [...firstChoices, ...candidates.filter(candidate => !firstChoices.includes(candidate))]) {
       const key = identity(lead.artist, lead.title);
       if (seen.has(key)) continue;
       seen.add(key);
       try {
         const track = await this.find(lead, market);
-        if (track) tracks.push(track);
+        if (track && !tracks.some(existing => existing.id === track.id || identity(existing.artist, existing.title) === identity(track.artist, track.title))) tracks.push(track);
       } catch {
         failures++;
         if (failures >= 2) break;
@@ -103,6 +111,7 @@ export class MusicBrainz {
     }
     if (!tracks.length && failures) throw new AppError(502, 'music_catalogue', 'The recording catalogues could not verify these tracks. Try again or add a track manually.');
     if (!tracks.length) throw new AppError(422, 'music_no_matches', 'No exact catalogue matches. Try a more specific scene, era or artist, or enter a track.');
-    return tracks;
+    const preference = (track: MusicTrack) => track.direction ? musicDirections.indexOf(track.direction) : musicDirections.length;
+    return tracks.sort((a, b) => preference(a) - preference(b));
   }
 }

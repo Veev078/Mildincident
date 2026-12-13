@@ -5,7 +5,7 @@ import {
   LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Upload, X,
 } from 'lucide-react';
 import { textSlide, contentLanguages, preparationActive, preparationBlocksHandoff, visualMedia, type Asset, type Bootstrap, type Brand, type Composition, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
-import { plannableVisual, sequenceNotes, suggestedCovers, suggestedSequence, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
+import { musicCarouselKey, plannableVisual, sequenceNotes, suggestedCovers, suggestedSequence, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
 import { prepareCaption, slideCredit } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
@@ -599,6 +599,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
         </section>
         <MusicPanel choice={story.creative.music} tracks={story.creative.tracks} enabled={data.providers.music}
           fixture={data.fixture} locked={locked} busy={musicBusy} save={editMusic}
+          carouselChanged={Boolean(media.slides.length || story.creative.musicForCarousel) && story.creative.musicForCarousel !== musicCarouselKey(media)}
           suggest={musicDirection => action('music', async () => {
             if (dirty) throw new Error('Save caption and carousel changes before suggesting music for them.');
             receive(await api<Workspace>(endpoint + '/music/suggestions', { method: 'POST', onUsage: reportCost, body: { direction: musicDirection } }));

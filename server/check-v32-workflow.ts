@@ -1,5 +1,5 @@
 import { AsyncResource } from 'node:async_hooks';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { preparationActive, textSlide, type Preset, type Story, type Workspace } from '../shared/domain.ts';
-import { sequenceNotes } from '../shared/production.ts';
+import { musicCarouselKey, sequenceNotes, suggestedSequence } from '../shared/production.ts';
 import { globalPublication, brazilPublication } from '../shared/publications.ts';
 import { createApp } from './app.ts';
 import { monitorMemory, privateClient } from './check-runtime.ts';
@@ -25,11 +25,12 @@ import type { UsageLedger } from './usage-ledger.ts';
 type Log = (entry: Record<string, unknown>) => void;
 
 export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log,
-  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' = 'v32') {
+  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' | 'documentary' = 'v32') {
   const version = mode.startsWith('v35-') ? 'v35' : mode;
   const publisher = mode === 'v35-publisher';
   const targeted = mode === 'v35-regression' || publisher;
   const fresh = mode === 'v35-fresh';
+  const documentary = mode === 'documentary';
   const monitor = monitorMemory();
   const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -67,7 +68,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           const active = starter ? store.savePreset(brandId, profile, { id, revision: starter.revision }) : store.savePreset(brandId, profile);
           store.tasteContext = original.tasteContext.bind(original);
           store.creativeGuidance = original.creativeGuidance.bind(original);
-          for (const entry of original.list(brandId).slice(0, 35)) {
+          for (const entry of documentary ? [] : original.list(brandId).slice(0, 35)) {
             if (entry.id !== saved?.id) store.addIdeas(brandId, entry.preset, entry.direction, [{ ...entry.idea, visuals: { ...entry.idea.visuals, preview: undefined } }]);
           }
           await once(server.listen(socketPath), 'listening');
@@ -104,6 +105,28 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
             } else {
               await call<Workspace>(route + '/prepare', 'POST', { revision: workspace.story.revision });
               await settle();
+            }
+            if (documentary && saved) {
+              const { story, assets, photoResearch } = workspace;
+              const stills = assets.filter(asset => asset.vision && asset.relevance === 'exact' && asset.visualType === 'film-still');
+              const media = suggestedSequence(stills, story.media.frame, story.idea, 'working');
+              log({ stage: 'documentary_studio_photos', record: createHash('sha256').update(saved.id).digest('hex').slice(0, 12),
+                funnel: photoResearch?.feedback?.stages, queries: photoResearch?.feedback?.queries,
+                stills: stills.map(asset => ({ title: asset.title, source: asset.source, creator: asset.creator,
+                  size: asset.originalSize || { width: asset.width, height: asset.height }, quality: asset.visualScore,
+                  preview: asset.hasPreview, eligibility: asset.eligibility.status, reason: asset.eligibility.reason })),
+                sequence: sequenceNotes(media, stills), nonFilmInspections: assets.filter(asset => asset.vision && asset.visualType !== 'film-still').length });
+              if (!media.slides.length) return 'partial' as const;
+              const edited = await call<Workspace>(route, 'PATCH', { revision: story.revision, media });
+              const choice = saved.creative.music;
+              store.updateCreative(brandId, edited.story.id, creative => ({ ...creative, music: choice }));
+              const result = await call<Workspace>(route + '/music/suggestions', 'POST', { direction: '' }, 75_000);
+              const trackList = result.story.creative.tracks;
+              const choicePreserved = JSON.stringify(result.story.creative.music) === JSON.stringify(choice);
+              const carouselScored = result.story.creative.musicForCarousel === musicCarouselKey(media);
+              log({ stage: 'documentary_studio_music', choicePreserved, carouselScored,
+                tracks: trackList.map(({ artist, title, direction, url, year, source, rationale }) => ({ artist, title, direction, url, year, source, rationale })) });
+              return trackList.length === 5 && choicePreserved && carouselScored ? 'success' as const : 'partial' as const;
             }
             const { story, assets, photoResearch } = workspace;
             const choice = story.media.slides.filter(slide => !textSlide(slide)).flatMap(slide => assets.find(asset => asset.id === slide.id) || []);
@@ -143,13 +166,20 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           cleanup = isIdle();
           if (cleanup) store.db.close();
         }
-      }, { maxRequests: publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28, maxUsd: publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
-        providerLimits: { deadline, searchRequests: saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
+      }, { maxRequests: documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
+        maxUsd: documentary ? .05 : publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
+        providerLimits: { deadline, searchRequests: documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
         onComplete: cost => log({ ...cost, stage: version + '_cost', case: name, searchesReserved, memory: monitor.end() }) });
     } catch (error) { log({ stage: version + '_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
     finally { if (cleanup) await rm(work, { recursive: true, force: true }); }
   }
   try {
+    if (documentary) {
+      const saved = documentaryStory(original);
+      if (saved && !shutdown?.aborted) await verify('documentary', saved.brandId, saved.preset, saved);
+      else log({ stage: 'documentary_failure', code: 'story_unavailable' });
+      return;
+    }
     if (targeted) {
       for (const item of (publisher ? visualRegressionCases.slice(0, 1) : visualRegressionCases)) {
         if (shutdown?.aborted) break;

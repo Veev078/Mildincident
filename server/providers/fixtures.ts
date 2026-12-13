@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
-import type { Asset, CaptionOptions, DiscoveryRequest, Idea, MusicTrack, PhotoEvidence, Preset, Story, StoryFormat } from '../../shared/domain.ts';
+import { musicDirections, type Asset, type CaptionOptions, type DiscoveryRequest, type Idea, type MusicTrack, type PhotoEvidence, type Preset, type Story, type StoryFormat } from '../../shared/domain.ts';
 import type { Target } from '../config.ts';
 import { imageWork, inspectImage, thumbnail } from '../images.ts';
 import { photoQueries } from './sources.ts';
@@ -126,13 +126,13 @@ export class FixtureEditorial implements EditorialProvider {
   async soundtrack(story: Story, _photos: Asset[], direction: string): Promise<MusicTrack[]> {
     const pt = story.preset.language === 'pt-BR';
     const brazil = story.preset.researchLanguages.includes('pt-BR');
-    const titles = brazil ? ['Sombra de azulejo', 'Passo de papel', 'Ritmo da maré', 'Som da última sessão']
-      : ['A Room in Reverb', 'Folded Frequencies', 'Night Grid', 'A Light Left On'];
-    return titles.filter(title => !story.creative.tracks.some(track => track.title === title)).concat(titles).slice(0, 3).map(title => ({
+    const titles = brazil ? ['Sombra de azulejo', 'Passo de papel', 'Ritmo da maré', 'Som da última sessão', 'Faixa lateral', 'Janela aberta']
+      : ['A Room in Reverb', 'Folded Frequencies', 'Night Grid', 'A Light Left On', 'Side Street Signal', 'Open Window'];
+    return [...new Set([...titles.filter(title => !story.creative.tracks.some(track => track.title === title)), ...titles])].slice(0, 5).map((title, index) => ({
       id: 'fixture-track-' + titles.indexOf(title), artist: brazil ? 'Conjunto Meridian' : 'Meridian Ensemble',
       title, year: '198' + (titles.indexOf(title) + 1), mood: pt ? 'Textura contida' : 'Restrained texture',
       rationale: (pt ? 'Trilha fictícia de teste para acompanhar a mudança de escala.' : 'Test track chosen to follow the shift between a wide frame and a material detail.') + (direction ? ' ' + direction : ''),
-      url: fixtureBase + 'recordings/' + titles.indexOf(title), source: 'fixture',
+      url: fixtureBase + 'recordings/' + titles.indexOf(title), source: 'fixture', direction: musicDirections[index],
     }));
   }
 }

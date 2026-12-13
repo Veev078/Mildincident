@@ -134,3 +134,5 @@ export function sequenceNotes(media: Media, assets: Asset[]) {
 }
 
 export const trackSearch = (music: Extract<MusicChoice, { kind: 'track' }>) => music.track.artist + ' — ' + music.track.title;
+export const musicCarouselKey = (media: Media) => JSON.stringify([media.frame, media.slides.map(slide =>
+  [slide.id, slide.x, slide.y, slide.fit, slide.composition?.style, slide.composition?.position])]);

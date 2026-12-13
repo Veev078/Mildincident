@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MusicBrainz } from '../server/providers/music.ts';
+import { MusicBrainz, type TrackLead } from '../server/providers/music.ts';
 import { OriginalSources } from '../server/providers/sources.ts';
 import { imageRights } from '../server/rights.ts';
 import type { PublicHttp } from '../server/providers/http.ts';
@@ -63,4 +63,22 @@ test('catalogue outage falls back to an independently matched Apple recording', 
   assert.equal((await provider.find(lead, 'BR'))?.id, 'apple-25');
   assert.equal((await provider.find(lead, 'BR'))?.source, 'apple');
   assert.equal(primary, 1);
+});
+
+test('a failed recording can be replaced by an independently verified choice for the same musical direction', async t => {
+  const provider = new MusicBrainz({ async json() { throw new Error('stub catalogue lookup'); } });
+  const find = t.mock.method(provider, 'find', async (lead: TrackLead) => lead.title === 'Unconfirmed' ? null : {
+    ...lead, id: lead.title, year: '', url: 'https://musicbrainz.org/recording/example', source: 'musicbrainz' as const,
+  });
+  const lead = (artist: string, title: string, direction: TrackLead['direction']): TrackLead =>
+    ({ artist, title, direction, mood: 'Night rhythm', rationale: 'A steady pulse beneath the opening frame.' });
+  const tracks = await provider.shortlist([
+    lead('First Artist', 'Unconfirmed', 'overall'), lead('Second Artist', 'A scene recording', 'cultural'),
+    lead('Third Artist', 'A club recording', 'contemporary'), lead('Fourth Artist', 'An early recording', 'nostalgic'),
+    lead('Fifth Artist', 'An unexpected recording', 'contrast'), lead('First Artist', 'The verified alternative', 'overall'),
+  ]);
+  assert.equal(find.mock.callCount(), 6);
+  assert.equal(tracks[0].title, 'The verified alternative');
+  assert.deepEqual(tracks.map(track => track.direction), ['overall', 'cultural', 'contemporary', 'nostalgic', 'contrast']);
+  assert.equal(new Set(tracks.map(track => track.artist)).size, 5);
 });

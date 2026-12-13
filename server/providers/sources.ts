@@ -86,6 +86,7 @@ const visualRoutes = [
 ];
 const visualRoute = (idea: Idea) => {
   const identity = normalized([idea.subject, idea.title, ...idea.aliases, ...idea.context, idea.commission?.sketch?.familiarEntry].filter(Boolean).join(' '));
+  if (namedVisualSubject(idea)?.kind === 'film') return visualRoutes.find(route => route.test === movingImage);
   return visualRoutes.find(route => route.test.test(identity));
 };
 
@@ -99,18 +100,54 @@ export function modelIdentity(idea: Idea) {
   return '';
 }
 
+export function namedVisualSubject(idea: Idea) {
+  const subject = idea.subject.trim();
+  const film = movingImage.test(normalized(subject)) || !idea.commission?.items.length && ['artwork', 'event'].includes(idea.kind) &&
+    movingImage.test(normalized([idea.title, ...idea.aliases].join(' ')));
+  const digital = /\b(?:meme|viral (?:image|post)|internet project)\b/.test(normalized(subject));
+  const project = /\b(?:creative project|art project|projeto artistico|installation|instalacao|exhibition|exposicao)\b/.test(normalized(subject));
+  if (!film && !digital && !project && idea.kind !== 'artwork') return;
+
+  const subjectKey = visualKey(subject);
+  const descriptor = /\s+(?:feature film|short film|lyric video|music video|documentary|document[aá]rio|documental|filme|videoclipe|meme|artwork|creative project|projeto art[ií]stico)\b.*$/i;
+  const quoted = subject.match(/[“«"]([^”»"]{3,100})[”»"]/)?.[1];
+  const literal = quoted || (film || digital || project ? subject.replace(descriptor, '') : subject).trim();
+  const literalKey = visualKey(literal);
+  const placeNames = new Set(idea.place.split(/[,/]/).map(visualKey));
+  const sourceTitles = idea.sources.map(source => visualKey(source.title));
+  const names = idea.aliases.map(name => name.trim()).filter(name => {
+    const key = visualKey(name);
+    return key.length >= 4 && !placeNames.has(key) &&
+      !/^(?:brasil|brazilian|world|rio|documentary|documentario|filme?|cinema|meme|projeto|project|artwork|internet|pop fandom)$/.test(key) &&
+      (contains(subjectKey, key) || contains(key, subjectKey) ||
+        sourceTitles.some(source => contains(source, literalKey) && contains(source, key)));
+  });
+  const embedded = names.filter(name => {
+    const key = visualKey(name);
+    return literalKey.startsWith(key + ' by ') || literalKey.startsWith(key + ' por ') ||
+      film && /\b(?:music video|lyric video|videoclipe)\b/.test(subjectKey) &&
+        [' in the ', ' in ', ' no ', ' na '].some(joiner => literalKey.endsWith(joiner + key));
+  }).sort((a, b) => b.length - a.length);
+  const title = names.find(name => visualKey(name) === literalKey) || embedded[0] || literal || subject;
+  return { title, aliases: [...new Set([subject, ...names])].filter(name => visualKey(name) !== visualKey(title)),
+    kind: film ? 'film' as const : digital ? 'digital' as const : 'work' as const };
+}
+
 function subjectNames(idea: Idea) {
-  return [...new Set([idea.subject, ...idea.aliases, modelIdentity(idea)].filter(Boolean))];
+  const work = namedVisualSubject(idea);
+  return work ? [work.title, ...work.aliases] : [...new Set([idea.subject, ...idea.aliases, modelIdentity(idea)].filter(Boolean))];
 }
 
 export function visualIdentity(idea: Idea) {
-  return modelIdentity(idea) || idea.aliases.find(alias => /\p{L}{2}/u.test(alias) && alias.trim().length >= 6 &&
+  return namedVisualSubject(idea)?.title || modelIdentity(idea) || idea.aliases.find(alias => /\p{L}{2}/u.test(alias) && alias.trim().length >= 6 &&
     !/^(?:brazil|brasil|world|film|museum|museu|documentary|documentario|instagram|carnival|carnaval|collection|sports?)$/i.test(alias.trim())) || idea.subject;
 }
 
 // Keep compact names separate from editorial sentences. A catalogue can name the
 // pictured object without knowing the angle, location or date the story discusses.
 export function catalogueNames(idea: Idea) {
+  const work = namedVisualSubject(idea);
+  if (work) return [work.title, ...work.aliases].slice(0, 3);
   const noise = /^(?:the|o|a|os|as|um|uma|de|da|do|in|no|na)$/iu;
   const generic = /^(?:photo|image|fotografia|imagem|film|filme|archive|acervo|carnival|carnaval|brazil|brasil|payphone|phone booth|design|street|telephone)$/iu;
   const candidates = subjectNames(idea).map(value => value.replace(/["“”]/g, '').trim())
@@ -131,18 +168,19 @@ function widerPractice(idea: Idea) {
 }
 
 export function visualSearchPlan(idea: Idea, local: boolean) {
+  const named = namedVisualSubject(idea);
   const place = idea.place.split(/[,/]/)[0]?.trim();
-  const activity = scene(idea);
+  const activity = named ? undefined : scene(idea);
   const shot = idea.commission?.cover || idea.visuals.note;
   const coverQuestion = idea.commission?.sketch?.coverQuestion;
   const route = visualRoute(idea);
   const identity = visualIdentity(idea);
-  const work = movingImage.test(normalized(idea.subject));
-  const practice = widerPractice(idea);
+  const work = named?.kind === 'film';
+  const practice = named ? '' : widerPractice(idea);
   const clip = /\b(music video|lyric video|videoclipe)\b/.test(normalized(idea.subject));
   const specific = clip ? idea.aliases.find(name => visualKey(name).includes(visualKey(identity)) && visualKey(name) !== visualKey(identity)) ||
     idea.subject.replace(/\b(?:in the|in|no|na|lyric video|music video|videoclipe)\b/gi, ' ').replace(/\s+/g, ' ').trim() : '';
-  const query = modelIdentity(idea) || (work ? identity : activity ? [local ? activity.pt : activity.en, place].filter(Boolean).join(' ')
+  const query = named ? '"' + identity.replace(/"/g, '') + '"' : modelIdentity(idea) || (activity ? [local ? activity.pt : activity.en, place].filter(Boolean).join(' ')
     : idea.kind === 'event' ? [idea.aliases[0] || idea.subject, place].filter(Boolean).join(' ') : idea.aliases[0] || idea.subject);
   const variants = idea.kind === 'object' ? [
     'A documented photograph of the exact object that makes the design legible.',
@@ -154,13 +192,14 @@ export function visualSearchPlan(idea: Idea, local: boolean) {
     'A separately documented view of the practice or wider scene, clearly labelled as context.',
   ] : [];
   return {
-    query: (idea.kind === 'object' || idea.kind === 'artwork') ? catalogueNames(idea)[0] || query : query,
+    query: !named && (idea.kind === 'object' || idea.kind === 'artwork') ? catalogueNames(idea)[0] || query : query,
     identity,
-    secondaryNames: [...new Set([...idea.aliases, practice])].filter(name => name && visualKey(name) !== visualKey(identity)).slice(0, 3),
+    secondaryNames: [...new Set([...(named?.aliases ?? idea.aliases), practice])].filter(name => name && visualKey(name) !== visualKey(identity)).slice(0, 3),
     dedicatedQuery: ['"' + identity.replace(/"/g, '') + '"',
       clip ? [visualKey(specific).replace(visualKey(identity), '').trim(), local ? 'videoclipe' : 'music video'].join(' ')
         : work ? local ? 'filme foto de cena' : 'film still'
-          : idea.kind === 'object' ? local ? 'fotografia acervo -comprar -frete' : 'photograph archive -buy -shop'
+          : named?.kind === 'digital' ? local ? 'meme original captura arquivo' : 'original post screenshot archive'
+            : idea.kind === 'object' ? local ? 'fotografia acervo -comprar -frete' : 'photograph archive -buy -shop'
             : practice ? local ? 'fotos filme galeria -site:tiktok.com -site:youtube.com' : 'photographs film gallery -site:tiktok.com -site:youtube.com' : ''].filter(Boolean).join(' '),
     shots: [...new Set([...variants, shot, coverQuestion, concernsDigitalArtifact(idea) ? 'Original file or a documented period display' :
       activity ? 'A wider frame of the activity and its setting' : route?.supporting || 'A second view that shows the documented detail in use'].filter((value): value is string => Boolean(value)))],
@@ -168,6 +207,7 @@ export function visualSearchPlan(idea: Idea, local: boolean) {
 }
 
 export function sceneContext(idea: Idea, photo: PhotoEvidence) {
+  if (namedVisualSubject(idea)) return;
   if (idea.kind !== 'place' && (idea.kind === 'event' || idea.commission?.sketch?.grain !== 'ritual')) return;
   if (idea.commission?.items.length || photo.pageContextOnly) return;
   const place = idea.place.split(/[,/]/)[0]?.trim();
@@ -208,23 +248,25 @@ const genericFrameName = /^(?:(?:untitled|sem titulo|sin titulo|sans titre|unkno
 
 function documentedWork(idea: Idea, photo: PhotoEvidence): SubjectMatch | undefined {
   if (photo.pageContextOnly) return;
+  const named = namedVisualSubject(idea);
   const names = subjectNames(idea).map(visualKey).filter(name => name.length >= 6 && !genericFrameName.test(name) &&
     !/^(?:brazil|brasil|documentary|documentario|netflix|cinema)$/.test(name));
   if (photo.productionTitle) {
     const production = visualKey(photo.productionTitle);
-    const exactTitle = names.some(name => name === production || contains(production, name));
-    const practice = widerPractice(idea);
+    const exactTitle = Boolean(named && production === visualKey(named.title)) || names.some(name => name === production || contains(production, name));
+    if (named?.kind === 'film' && !exactTitle) return { relevance: 'rejected', matchNote: 'The original record identifies a different production.' };
+    const practice = named ? '' : widerPractice(idea);
     if (practice && contains(production, visualKey(practice)) && !contains(production, visualKey(idea.subject))) {
       const basis = 'The publisher identifies this visual with the film “' + photo.productionTitle +
         '” about the wider practice. It does not document the named event, place or date.';
       return { relevance: 'contextual', matchNote: basis, visualRelation: { role: 'reference', subject: photo.title, basis } };
     }
-    if (exactTitle && idea.kind !== 'event') {
+    if (exactTitle && (idea.kind !== 'event' || named?.kind === 'film')) {
       const basis = 'The publisher identifies this visual as original promotional imagery for the named work.';
       return { relevance: 'exact', matchNote: basis, visualRelation: { role: 'supporting', subject: photo.title, basis } };
     }
   }
-  if (!movingImage.test(normalized(idea.subject))) return;
+  if (named?.kind !== 'film') return;
   const words = visualKey(photo.title + ' ' + photo.description);
   const partOfWork = names.some(name => contains(words, name));
   const labelledWorkPage = Boolean(photo.sourceTitle && names.some(name => contains(visualKey(photo.sourceTitle!), name)));
@@ -247,6 +289,7 @@ function documentedWork(idea: Idea, photo: PhotoEvidence): SubjectMatch | undefi
 
 export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
   const wording = normalized(photo.title + ' ' + photo.description);
+  const named = namedVisualSubject(idea);
   const recordDate = normalized(photo.date + ' ' + photo.description);
   const names = subjectNames(idea).map(normalized).filter(name => name.length >= 4);
   const byline = ['artwork', 'collection', 'object'].includes(idea.kind) && idea.subject.match(/^(.+?)\s+by\s+(.+)$/i);
@@ -264,8 +307,17 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
   }
   const work = documentedWork(idea, photo);
   if (work) return work;
-  if (movingImage.test(normalized(idea.subject)) && !contains(visualKey(wording), visualKey(idea.subject))) {
-    return { relevance: 'uncertain', matchNote: 'The original record has not linked this frame to the specific film, video or production.' };
+  if (named) {
+    const identifiesWork = (label: string) => [named.title, ...named.aliases].some(name =>
+      visualKey(label) === visualKey(name) || contains(visualKey(label), visualKey(name)));
+    const frameIdentified = identifiesWork(wording);
+    const pageIdentified = identifiesWork(photo.sourceTitle || '') || identifiesWork(photo.productionTitle || '');
+    if (!frameIdentified && !pageIdentified && !workAndMaker) {
+      return { relevance: idea.commission?.items.length ? 'uncertain' : 'rejected', matchNote: 'The original record does not identify the named work.' };
+    }
+    if (named.kind === 'film' || !frameIdentified && !workAndMaker) {
+      return { relevance: 'uncertain', matchNote: 'The source concerns the named work. This individual image still needs a documented connection.' };
+    }
   }
   const specificName = names.some(name => !genericFrameName.test(name) && contains(wording, name));
   const matchingMaker = workAndMaker || idea.context.some(name => contains(normalized(photo.creator), normalized(name)));
@@ -373,31 +425,31 @@ export function confirmSparseRecord(subject: Idea, photo: PhotoEvidence, visible
 }
 
 export function photoQueries(idea: Idea, direction: string, example?: PhotoEvidence, preset?: Preset) {
-  const work = movingImage.test(normalized(idea.subject));
-  const name = (work || idea.kind === 'object' ? visualIdentity(idea) : idea.subject).replace(/"/g, '');
+  const named = namedVisualSubject(idea);
+  const name = (named?.title || (idea.kind === 'object' ? visualIdentity(idea) : idea.subject)).replace(/"/g, '');
   const year = idea.date.match(/\b\d{4}\b/)?.[0] || '';
   const model = modelIdentity(idea);
-  const exact = ['"' + (model || name) + '"', idea.kind === 'event' && !work ? year : '', idea.kind === 'event' && !work ? idea.place : ''].filter(Boolean).join(' ');
+  const exact = ['"' + (model || name) + '"', idea.kind === 'event' && !named ? year : '', idea.kind === 'event' && !named ? idea.place : ''].filter(Boolean).join(' ');
   const specialist = { event: 'photographer event gallery contact sheet photo credit', artwork: 'artist studio installation views original documentation', collection: 'official lookbook runway production photo credits', person: 'photographer portrait series magazine photo credit', place: 'architect photographer original photographs', object: 'designer maker original product photographs catalogue' };
   const localized = { 'pt-BR': 'acervo fotográfico fotos originais crédito fotógrafo', en: 'original photo photographer credit portfolio', es: 'fotos originales crédito fotógrafo portafolio', fr: 'photos originales crédit photographe portfolio' };
   const files = { 'pt-BR': 'arquivo original captura de tela download', en: 'original file screenshot download pixel dimensions', es: 'archivo original captura de pantalla descarga', fr: 'fichier original capture écran téléchargement' };
   const languages = preset?.researchLanguages.length ? preset.researchLanguages
     : /\bbrazil\b|brasil|recife|são paulo/i.test(idea.place + ' ' + idea.context.join(' ')) ? ['pt-BR'] as const : ['en'] as const;
   const local = languages.slice(0, 3).map((language, index) => {
-    const alias = idea.aliases[index] || idea.aliases[0] || name;
-    return ['"' + alias.replace(/"/g, '') + '"', idea.kind === 'event' && !work ? year : '',
-      idea.kind === 'event' || idea.kind === 'place' ? idea.place : '', localized[language]].filter(Boolean).join(' ');
+    const alias = named?.title || idea.aliases[index] || idea.aliases[0] || name;
+    return ['"' + alias.replace(/"/g, '') + '"', idea.kind === 'event' && !named ? year : '',
+      !named && (idea.kind === 'event' || idea.kind === 'place') ? idea.place : '', localized[language]].filter(Boolean).join(' ');
   });
   const maker = example?.creator || idea.commission?.sketch?.imageMaker;
   const byline = maker ? '"' + maker.replace(/"/g, '') + '" "' + name + '" ' + year : '';
   const artifact = concernsDigitalArtifact(idea);
   const nativeFiles = artifact ? '"' + name + '" ' + files[languages[0]] : '';
-  const alias = idea.aliases[0] ? ['"' + idea.aliases[0].replace(/"/g, '') + '"', idea.kind === 'event' && !work ? year : ''].filter(Boolean).join(' ') : exact;
+  const alias = !named && idea.aliases[0] ? ['"' + idea.aliases[0].replace(/"/g, '') + '"', idea.kind === 'event' ? year : ''].filter(Boolean).join(' ') : exact;
   const frame = example ? [alias, maker, languages[0] === 'pt-BR' ? 'outras vistas galeria original' : 'other views original gallery photo series',
     example.source.startsWith('https://') ? new URL(example.source).hostname : ''].filter(Boolean).join(' ') : '';
   const route = visualRoute(idea);
-  const path = route ? [work ? exact : alias, work ? '' : idea.place, languages[0] === 'pt-BR' ? route.pt : route.en].filter(Boolean).join(' ') : '';
-  const practice = widerPractice(idea);
+  const path = route ? [alias, named ? '' : idea.place, languages[0] === 'pt-BR' ? route.pt : route.en].filter(Boolean).join(' ') : '';
+  const practice = named ? '' : widerPractice(idea);
   const alternate = idea.kind === 'object' ? [
     '"' + name + '" ' + (languages[0] === 'pt-BR' ? 'em uso fotografia contexto' : 'in use photograph'),
     '"' + name + '" ' + (languages[0] === 'pt-BR' ? 'acervo fabricante anúncio desenho catálogo' : 'manufacturer archive advertisement design catalogue'),
@@ -1681,6 +1733,8 @@ export class OriginalSources {
   }
 
   async reusableCatalogue(idea: Idea, local: boolean, includeResearch = false, trace?: PhotoTrace) {
+    const named = namedVisualSubject(idea);
+    if (named?.kind === 'film' || named?.kind === 'digital') return [];
     const location = idea.place.split(/[,/]/)[0]?.trim();
     const activity = scene(idea);
     const names = catalogueNames(idea);
@@ -1729,10 +1783,12 @@ export class OriginalSources {
   }
 
   async searchArchive(idea: Idea, preset?: Preset) {
+    const named = namedVisualSubject(idea);
+    if (named?.kind === 'film' || named?.kind === 'digital') return [];
     if (scene(idea) || (idea.commission?.sketch?.era === 'contemporary' && !['object', 'artwork'].includes(idea.kind))) return [];
     if (preset?.researchLanguages.includes('pt-BR') && /brasil|brazil/i.test(idea.place + ' ' + preset.geography)) {
       const url = new URL('https://' + brasilianaHost + '/brasiliana/discover');
-      url.search = new URLSearchParams({ query: '"' + (idea.aliases[0] || idea.subject).replace(/"/g, '') + '"', rpp: '8' }).toString();
+      url.search = new URLSearchParams({ query: '"' + (named?.title || idea.aliases[0] || idea.subject).replace(/"/g, '') + '"', rpp: '8' }).toString();
       return measured('brasiliana', 'item_search', async () => {
         const response = await this.http.get(url.href, 2_000_000, 'text/html');
         const $ = load(response.bytes.toString('utf8'));
@@ -1740,7 +1796,7 @@ export class OriginalSources {
           const candidate = clean($(node).attr('href'), response.url);
           const label = normalized($(node).text());
           return candidate && isBrasilianaItem(new URL(candidate))
-            && [idea.subject, ...idea.aliases].some(name => contains(label, normalized(name))) ? [candidate] : [];
+            && subjectNames(idea).some(name => contains(label, normalized(name))) ? [candidate] : [];
         });
         return [...new Set(links)].slice(0, 5);
       });

@@ -18,7 +18,7 @@ import type { PhotoRunOptions } from '../server/providers/types.ts';
 import type { BufferMedia } from '../server/providers/buffer.ts';
 import type { Target } from '../server/config.ts';
 import { preparationActive, type CaptionOptions, type PhotoEvidence, type Preset, type Story, type Workspace } from '../shared/domain.ts';
-import { suggestedSequence } from '../shared/production.ts';
+import { musicCarouselKey, suggestedSequence } from '../shared/production.ts';
 
 class DraftSpy extends FixtureDrafts {
   creates = 0;
@@ -222,7 +222,7 @@ test('explicit preparation retry searches after a completed zero-yield run and k
   await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: candidate.revision });
   const empty = await checked<Workspace>(path + '/photos', 'POST', { direction: '' });
   assert.equal(empty.photoResearch?.state, 'complete');
-  assert.equal(empty.photoResearch?.engine, 5);
+  assert.equal(empty.photoResearch?.engine, 6);
   const edited = await checked<Workspace>(path, 'PATCH', { revision: empty.story.revision, caption: 'Keep this draft text.' });
   const selected = await checked<Workspace>(path + '/music', 'PUT', { revision: edited.story.revision, kind: 'none' });
   let current = await checked<Workspace>(path + '/prepare', 'POST', { revision: selected.story.revision, retryPhotos: true });
@@ -504,10 +504,15 @@ test('preparation retains finished work and concurrent edits, and music can be r
   provider.fail = false;
 
   result = await checked<Workspace>(path + '/music/suggestions', 'POST', { direction: 'Percussão sutil' });
-  assert.equal(result.story.creative.tracks.length, 3);
+  assert.equal(result.story.creative.tracks.length, 5);
+  assert.equal(result.story.creative.musicForCarousel, musicCarouselKey(result.story.media));
   const track = result.story.creative.tracks[0];
   result = await checked<Workspace>(path + '/music', 'PUT', { kind: 'suggestion', id: track.id, note: 'Começar pelo trecho instrumental.', revision: result.story.revision });
+  result = await checked<Workspace>(path, 'PATCH', { revision: result.story.revision,
+    media: { ...result.story.media, slides: [...result.story.media.slides].reverse() } });
+  assert.notEqual(result.story.creative.musicForCarousel, musicCarouselKey(result.story.media));
   result = await checked<Workspace>(path + '/music/suggestions', 'POST', { direction: 'Texturas menos densas' });
+  assert.equal(result.story.creative.musicForCarousel, musicCarouselKey(result.story.media));
   assert.equal(result.story.creative.music.kind, 'track');
   if (result.story.creative.music.kind === 'track') {
     assert.equal(result.story.creative.music.track.title, track.title);
@@ -951,7 +956,7 @@ test('Prepare expands a seeded photo library and preserves a selected crop and m
     current = await checked<Workspace>(path);
   }
   assert.equal(current.photoResearch?.state, 'complete');
-  assert.equal(current.photoResearch?.engine, 5);
+  assert.equal(current.photoResearch?.engine, 6);
   assert.ok(current.assets.some(asset => asset.id !== choice.slides[0].id && asset.hasImage && asset.eligibility.status === 'ready'));
   assert.deepEqual(current.story.media, choice);
   assert.equal(current.story.caption, 'My manual copy.');

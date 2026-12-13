@@ -25,6 +25,7 @@ import { LiveEditorial, type DiscoveryReport } from './providers/editorial.ts';
 import { FixtureDrafts, FixtureEditorial } from './providers/fixtures.ts';
 import { PHOTO_BYTES_MAX } from './providers/http.ts';
 import { configuredImageSearch } from './providers/image-search.ts';
+import { identify, namedVisualSubject } from './providers/sources.ts';
 import { Publication } from './publication.ts';
 import { rightsOrder, StudioProduction } from './production.ts';
 import { UsageLedger, usageHeader } from './usage-ledger.ts';
@@ -157,9 +158,15 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     const saved = getStory(req);
     const story = saved.trashedAt ? saved : production.recover(saved);
     const attempt = store.attempt(story.id);
+    const named = namedVisualSubject(story.idea);
+    const assets = store.assetList(story.id).map(asset => {
+      if (!named || asset.relevance !== 'uncertain' || !asset.imageUrl) return asset;
+      const match = identify(story.idea, asset);
+      return match.relevance === 'rejected' ? { ...asset, ...match } : asset;
+    });
     return {
       story,
-      assets: store.assetList(story.id).sort((a, b) => rightsOrder[a.eligibility.status] - rightsOrder[b.eligibility.status] || b.visualScore - a.visualScore),
+      assets: assets.sort((a, b) => rightsOrder[a.eligibility.status] - rightsOrder[b.eligibility.status] || b.visualScore - a.visualScore),
       receipt: publicReceipt(attempt),
       approvedCaption: attempt && attempt.state !== 'rejected' ? attempt.snapshot.text : null,
       photoResearch: production.photoResearch(story),
