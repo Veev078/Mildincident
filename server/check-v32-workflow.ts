@@ -162,7 +162,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
     const work = await mkdtemp(join(tmpdir(), 'mi-' + version + '-'));
     let cleanup = true;
     let searchesReserved = 0;
-    const indexConfig = version === 'v34' || version === 'v35' || board ? config.imageSearch : undefined;
+    const indexConfig = version === 'v34' || version === 'v35' || board && !publisherOnly ? config.imageSearch : undefined;
     const dedicated = indexConfig && dedicatedImageSearch(indexConfig, () => {
       if (searchesReserved >= 1) throw new AppError(429, 'image_search_quota', 'Verification reached its supplemental index limit.');
       reserveImageSearch(original, indexConfig);
@@ -294,9 +294,9 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           cleanup = isIdle();
           if (cleanup) store.db.close();
         }
-      }, { maxRequests: board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
-        maxUsd: board ? saved ? .06 : .19 : documentary ? .05 : publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
-        providerLimits: { deadline, searchRequests: board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
+      }, { maxRequests: publisherOnly ? 5 : board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
+        maxUsd: publisherOnly ? .03 : board ? saved ? .06 : .19 : documentary ? .05 : publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
+        providerLimits: { deadline, searchRequests: publisherOnly ? 0 : board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
         onComplete: cost => log({ ...cost, stage: version + '_cost', case: name, searchesReserved, memory: monitor.end() }) });
     } catch (error) { log({ stage: version + '_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
     finally { if (cleanup) await rm(work, { recursive: true, force: true }); }

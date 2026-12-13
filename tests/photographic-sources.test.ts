@@ -806,15 +806,15 @@ test('a film page with a differently titled player schema keeps its own visible 
 });
 
 test('publisher data recovers a gallery original only when attached to the active article', () => {
-  const page = 'https://journal.example.org/feature/night-dancers';
+  const page = 'https://journal.example.org/2026/06/18/neighborhood-painting';
   const root = 'https://cdn.sanity.io/images/project/production/';
   const hash = '1'.repeat(40);
   const art = { _type: 'image', asset: { _ref: 'image-' + hash + '-1800x1200-jpg' },
-    caption: 'Night Dancers rehearsal', credit: 'Ana Ferreira' };
-  const other = { ...art, asset: { _ref: 'image-' + '2'.repeat(40) + '-1600x1000-jpg' }, caption: 'Adjacent gallery' };
-  const markup = '<main><h1>Night Dancers</h1></main><meta property="og:image" content="' + root + 'reference.jpg">' +
+    alt: 'Kevin describes the painted steps in the neighborhood', credit: 'Ana Ferreira' };
+  const other = { ...art, asset: { _ref: 'image-' + '2'.repeat(40) + '-1600x1000-jpg' }, alt: 'Adjacent gallery' };
+  const markup = '<main><h1>Painted public spaces in Vila do Arco</h1></main><meta property="og:image" content="' + root + 'reference.jpg">' +
     '<script type="application/json" id="__NEXT_DATA__">' + JSON.stringify({ props: { pageProps: {
-      current: { slug: { current: 'night-dancers' }, title: 'Night Dancers', blocks: [art], related: [other] },
+      current: { slug: { current: 'neighborhood-painting' }, title: 'Painted public spaces in Vila do Arco', blocks: [art], related: [other] },
       homepage: { title: 'Some other story', blocks: [other] },
     } } }) + '</script>';
   const [frame, adjacent] = parseOriginalPage(markup, page);
@@ -822,6 +822,11 @@ test('publisher data recovers a gallery original only when attached to the activ
   assert.equal(frame.imageUrl, root + hash + '-1800x1200.jpg');
   assert.deepEqual(frame.sourceSize, { width: 1800, height: 1200 });
   assert.equal(frame.creator, 'Ana Ferreira');
+  assert.equal(frame.articleFrame?.caption, art.alt);
+  assert.equal(frame.articleFrame?.publishedOn, '2026-06-18');
+  assert.equal(frame.date, '');
+  assert.equal(publisherFrameContext({ ...idea, kind: 'event', subject: 'Neighborhood football street art',
+    aliases: [], place: 'Vila do Arco', date: '2026', sources: [{ url: page, title: 'Original report', evidence: 'Residents painted the steps.' }] }, frame), 'Vila do Arco');
   assert.equal(frame.rights.kind, 'lead');
 });
 

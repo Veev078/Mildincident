@@ -1307,8 +1307,9 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
   const primarySale = primaryObjects.some(item => schemaType(item, 'Product', 'ProductModel') && Boolean(item.offers)) &&
     !primaryObjects.some(item => schemaType(item, 'Article', 'NewsArticle', 'ReportageNewsArticle', 'BlogPosting'));
   if (primarySale || retailImageLead(url, pageTitle)) return [];
+  const publisherRecords = new Set(publishedImageRecords($, url, pageTitle, og));
   const entries = primaryObjects.flatMap(item => imageObjects({ ...item, '@graph': undefined }))
-    .concat(publishedImageRecords($, url, pageTitle, og))
+    .concat([...publisherRecords])
     .map(item => ({ item, image: clean(item.contentUrl || item.url, url) })).filter(item => item.image);
   const articles = primaryObjects.filter(item => schemaType(item, 'Article', 'NewsArticle', 'ReportageNewsArticle',
     'AnalysisNewsArticle', 'BlogPosting', 'VisualArtwork', 'Product', 'ProductModel', 'Photograph', 'ImageGallery'));
@@ -1321,7 +1322,7 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
   const scopedImages = scopedArticle.length ? scopedArticle.find('img').filter((_index, node) => $(node).closest('article')[0] === scopedArticle[0])
     : $('main').length ? $('main img') : $('body img');
   const articlePathDate = new URL(url).pathname.match(/^\/(20\d{2})\/(0[1-9]|1[0-2])\/(0[1-9]|[12]\d|3[01])\//)?.slice(1).join('-');
-  const originalReport = Boolean(report || reportBody.length || meta('og:type') === 'article');
+  const originalReport = Boolean(report || reportBody.length || meta('og:type') === 'article' || articlePathDate && publisherRecords.size);
   const articlePublishedOn = [string(report?.datePublished), meta('article:published_time'),
     $('[itemprop=datePublished]').first().attr('content'), $('[itemprop=datePublished]').first().attr('datetime'),
     originalReport ? articlePathDate : undefined].map(value => value?.match(/^\d{4}-\d{2}-\d{2}/)?.[0]).find(Boolean);
@@ -1382,6 +1383,7 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
       const records = entries.filter(entry => preferredFile(entry.image) === imageUrl).map(entry => entry.item);
       const matches = figures.filter(figure => figure.src === imageUrl || figure.alternates.includes(imageUrl));
       const record = records.find(item => licenseUri(item.license)) || records[0] || {};
+      const publisherFrame = records.find(item => publisherRecords.has(item));
       const figure = matches.find(item => item.license) || matches[0];
       const labels = [record.name, figure?.alt, record.caption, figure?.figureText, labelledPrimary && preferredFile(labelledPrimary) === imageUrl ? primaryAlt : '']
         .map(value => limited(value, 230)).filter(Boolean);
@@ -1422,8 +1424,8 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
       const completeTitle = limited(meta('og:title') || $('title').first().text(), 230);
       if (itemTitle) photo.sourceTitle = completeTitle && contains(visualKey(completeTitle), visualKey(itemTitle)) ? completeTitle : itemTitle;
       else if (originalReport && completeTitle) photo.sourceTitle = completeTitle;
-      if (articlePublishedOn && photo.sourceTitle && (figure?.insideReport || record.caption && (record.creator || record.creditText))) {
-        const caption = limited(record.caption || figure?.figureText || figure?.alt, 380);
+      if (articlePublishedOn && photo.sourceTitle && (publisherFrame || figure?.insideReport || record.caption && (record.creator || record.creditText))) {
+        const caption = limited(publisherFrame?.caption || publisherFrame?.name || record.caption || figure?.figureText || figure?.alt, 380);
         if (caption && (hasUsableCredit(credit) || caption.split(/\s+/).length >= 4)) {
           photo.articleFrame = { caption, context: articleContext, publishedOn: articlePublishedOn };
         }
