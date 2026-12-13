@@ -29,14 +29,15 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Light Study No. 4' }) }).getByRole('button', { name: 'Open in Studio' }).click();
   await expect(page).toHaveURL(/\/studio\/[a-f0-9-]+$/);
 
-  await page.getByRole('button', { name: 'Find better photos' }).click();
+  await page.getByRole('button', { name: 'Search by direction' }).click();
   await page.getByLabel('Photo direction').fill('No credible photos');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByText(/No verified visuals found/)).toBeVisible();
-  await page.getByRole('button', { name: 'Find better photos' }).click();
+  await page.getByRole('button', { name: 'Search by direction' }).click();
   await page.getByLabel('Photo direction').fill('Contact sheets and different viewpoints');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Use suggested sequence' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('button', { name: 'Apply recommended sequence' })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: /^Ready to publish \d/ }).click();
   await expect(page.locator('.photo-grid .photo-card')).toHaveCount(2, { timeout: 15_000 });
   await expect.poll(() => page.locator('.photo-grid img').evaluateAll(images =>
     images.every(image => {
@@ -44,11 +45,23 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
       return naturalWidth > 0 && naturalWidth <= 384;
     }),
   )).toBeTruthy();
-  await page.getByRole('button', { name: 'Use suggested sequence' }).click();
+  await page.getByRole('button', { name: 'Apply recommended sequence' }).click();
+  const strip = page.locator('.film-slide');
+  const lead = await strip.first().getAttribute('data-slide-id');
+  await strip.first().dragTo(strip.nth(1));
+  await expect(strip.nth(1)).toHaveAttribute('data-slide-id', lead!);
+  await page.getByRole('button', { name: 'Undo selection' }).click();
+  await expect(strip.first()).toHaveAttribute('data-slide-id', lead!);
+  await page.getByRole('button', { name: 'Inspect Light Study No. 4 — Folded surface detail' }).click();
+  const inspector = page.getByRole('dialog');
+  await expect(inspector.locator('img')).toHaveAttribute('src', /\/original$/);
+  await inspector.getByRole('button', { name: 'Set as cover' }).click();
+  await expect(strip.nth(1)).toHaveAttribute('data-slide-id', lead!);
+  await page.getByRole('button', { name: 'Undo selection' }).click();
   await page.getByRole('button', { name: 'Move slide 2 earlier' }).click();
   await page.getByRole('button', { name: 'Remove slide 2' }).click();
-  await page.getByRole('button', { name: /^Research references \d/ }).click();
-  await expect(page.locator('.photo-grid .photo-card')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Selected \d/ }).click();
+  await expect(page.locator('.photo-grid .photo-card')).toHaveCount(1);
   const excluded = page.getByText('Excluded images · 1', { exact: true });
   await expect(excluded).toBeVisible();
   await expect(page.getByText('The image record identifies a different exhibition.')).toBeHidden();
@@ -59,16 +72,23 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await expect(page.locator('.photo-grid .photo-card')).toHaveCount(1);
   await expect(page.getByText(/^Working sequence ·/)).toBeVisible();
   await screenshot('photo-research-fixture');
-  await page.getByRole('button', { name: 'Preview in carousel' }).click();
+  const permissionTile = page.locator('.photo-grid .photo-card').first();
+  const toggle = permissionTile.locator('.board-toggle');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('Working draft', { exact: true })).toBeVisible();
   await expect(page.locator('.stage img')).toHaveAttribute('src', /\/thumbnail$/);
   await expect(page.getByRole('link', { name: 'Download slide' })).toHaveCount(0);
-  await expect(page.getByText('Draft a permission request', { exact: true })).toBeVisible();
+  await permissionTile.getByRole('button', { name: /^Inspect/ }).click();
+  await inspector.getByText('Evidence and permissions', { exact: true }).click();
+  await expect(inspector.getByText('Draft a permission request', { exact: true })).toBeVisible();
+  await inspector.getByRole('button', { name: 'Close photo inspection' }).click();
   await screenshot('working-draft-fixture');
   await expect(page.getByRole('button', { name: 'Approve & send draft' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Replace with a ready photo' }).click();
+  await page.getByRole('button', { name: 'Replace slide', exact: true }).click();
+  await page.getByRole('button', { name: 'Use Light Study No. 4 — Installation view as replacement' }).click();
   await page.getByRole('button', { name: 'View slide 1' }).click();
-  await page.getByRole('button', { name: /^Ready to use \d/ }).click();
+  await page.getByRole('button', { name: /^Ready to publish \d/ }).click();
   const firstSlide = page.locator('.stage img');
   await expect(firstSlide).toHaveAttribute('alt', 'Light Study No. 4 — Folded surface detail');
   await expect.poll(() => firstSlide.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1080);

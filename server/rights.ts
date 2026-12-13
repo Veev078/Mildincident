@@ -6,6 +6,7 @@ const fitCredit = 'Fit to frame without cropping';
 const compositionCredit = 'Composed with editorial text';
 const supportedLicense = /^https?:\/\/creativecommons\.org\/(?:(publicdomain)\/(zero|mark)\/1\.0|(licenses)\/(by)\/(1\.0|2\.0|2\.5|3\.0|4\.0))(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
 const shareAlikeLicense = /^https?:\/\/creativecommons\.org\/licenses\/by-sa\/(1\.0|2\.0|2\.5|3\.0|4\.0)(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
+const unchangedLicense = /^https?:\/\/creativecommons\.org\/licenses\/by-nd\/4\.0(?:\/(?:deed|legalcode)(?:\.[a-z_-]+)?)?\/?$/i;
 export const shareAlikeVersion = (value: string) => value.match(shareAlikeLicense)?.[1];
 export function instagramPlatformGrant(value: string) {
   const terms = value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
@@ -35,12 +36,21 @@ const currentEvidence = (rights: RightsEvidence) => {
   return Number.isFinite(checked) && Date.now() - checked <= 30 * 86_400_000;
 };
 
+// CC BY-ND 4.0 sections 2(a)(1), 2(a)(4) and 3(a) permit sharing a credited, unadapted image.
+export function allowsUnmodifiedReproduction(photo: PhotoEvidence) {
+  const { rights } = photo;
+  return unchangedLicense.test(rights.license) && ['item-record', 'image-object'].includes(rights.kind) &&
+    Boolean(rights.statement && photo.imageUrl) && !rights.flags.length && currentEvidence(rights) &&
+    hasUsableCredit(photo.creator) && photo.creditRole !== 'courtesy';
+}
+
 export function canPreview(photo: PhotoEvidence) {
   const { rights } = photo;
   if (!photo.vision || photo.pageContextOnly || !['exact', 'contextual'].includes(photo.relevance) || rights.flags.length) return false;
   if (rights.kind === 'private-grant') return imageRights(photo, true).status === 'ready';
   if (!currentEvidence(rights)) return false;
   if (photo.previewAllowed) return true;
+  if (allowsUnmodifiedReproduction(photo)) return true;
   if (rights.kind === 'lead' || !rights.statement) return false;
   const cc = rights.license.match(supportedLicense);
   const shareAlike = shareAlikeVersion(rights.license);
@@ -112,6 +122,9 @@ export function imageRights(photo: PhotoEvidence, hasImage: boolean, use: 'organ
       ' is documented. Adaptations require a compatible license. Studio needs a separate grant covering Instagram’s platform license to export this image.');
   }
   const isPermission = rights.kind === 'permission' && rights.license === 'Documented social reuse';
+  if (allowsUnmodifiedReproduction(photo)) {
+    return result('research', 'Research only', 'CC BY-ND 4.0 permits unmodified reproduction with credit. A separate grant is needed for Instagram export.');
+  }
   if (!cc && !isPermission) {
     return result('research', 'Research only', 'The recorded terms do not establish reuse with edits for this Instagram draft.');
   }

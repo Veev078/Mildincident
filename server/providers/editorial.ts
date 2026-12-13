@@ -16,7 +16,7 @@ import { originalHost, PublicHttp, PHOTO_BYTES_MAX, retailImageLead } from './ht
 import type { ImageSearchProvider, ImageSearchQuery } from './image-search.ts';
 import { OpenAIEditorial } from './openai.ts';
 import { concernsDigitalArtifact, confirmSparseRecord, encyclopediaMediaLead, identify, normalized, orderPhotoCandidates, originalPageKey, originalReference, OriginalSources, photoQueries, preserveArtworkRights,
-  namedVisualSubject, sceneContext, stripCandidateHints, subjectsFor, visualIdentity, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
+  namedVisualSubject, publisherFrameContext, sceneContext, stripCandidateHints, subjectsFor, visualIdentity, visualSearchPlan, type IndexHint, type PhotoCandidate } from './sources.ts';
 import { frameSubject, viableFrame, visualTerritories } from './visual-commission.ts';
 import type { EditorialProvider, PhotoRunOptions, PhotoTrace } from './types.ts';
 import { MusicBrainz } from './music.ts';
@@ -101,14 +101,20 @@ export class LiveEditorial implements EditorialProvider {
 
   private classifyOriginal(idea: Idea, original: PhotoCandidate, hints: IndexHint[] = []) {
     const { subject, relevance, matchNote, visualRelation } = identify(idea, original);
-    const context = relevance === 'uncertain' ? original.catalogueContext || sceneContext(subject, original) : undefined;
+    const reportPlace = relevance !== 'exact' && relevance !== 'rejected' && visualRelation?.role !== 'reference'
+      ? publisherFrameContext(subject, original) : undefined;
+    const context = reportPlace || (relevance === 'uncertain' ? original.catalogueContext || sceneContext(subject, original) : undefined);
     const indexedSize = hints.find(hint => originalPageKey(hint.file) === originalPageKey(original.imageUrl!))?.dimensions;
     const photo: PhotoCandidate = { ...original, ...preserveArtworkRights(subject, original),
       sourceSize: original.sourceSize || indexedSize, relevance: context ? 'contextual' : relevance,
-      verifiedContext: context, visualRelation: original.catalogueContext && context ? {
+      verifiedContext: context, visualRelation: reportPlace ? {
+        role: 'supporting', subject: reportPlace, contribution: 'context',
+        basis: 'The publisher links this credited photograph to its reporting from ' + reportPlace + '.',
+      } : original.catalogueContext && context ? {
         role: 'supporting', subject: context, basis: 'The original item documents the wider practice. Its own date and setting apply.',
       } : visualRelation,
-      matchNote: original.catalogueContext && context ? 'The original item and its catalogue identify ' + context + ' as wider visual context.'
+      matchNote: reportPlace ? 'Credited frame from the original report on ' + reportPlace + '. The photo contributes context to the story.'
+        : original.catalogueContext && context ? 'The original item and its catalogue identify ' + context + ' as wider visual context.'
         : context ? 'Original documentation identifies the wider scene in ' + context + '.' : matchNote,
       itemSubject: idea.commission?.items.length && relevance === 'exact' ? subject.subject : undefined };
     return { subject, photo, indexedSize };
@@ -897,7 +903,7 @@ export class LiveEditorial implements EditorialProvider {
               delete image.evidence.verifiedContext;
               delete image.evidence.visualRelation;
             } else if (result.quality > 0 && result.quality < 5) stages.lowVisualQuality = (stages.lowVisualQuality || 0) + 1;
-            if (result.verdict === 'consistent' && subjects.length === 1 &&
+            if (result.verdict === 'consistent' && subjects.length === 1 && photo.visualRelation?.contribution !== 'context' &&
                 confirmSparseRecord(subject, photo, result.visibleIdentity)) {
               image.evidence.relevance = 'exact';
               image.evidence.matchNote = 'The original record and a visible inscription confirm this subject. ' + result.detail;

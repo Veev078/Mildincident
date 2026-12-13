@@ -11,7 +11,7 @@ import { canPreview, imageRights } from './rights.ts';
 
 export const rightsOrder = { ready: 0, attention: 1, research: 2 };
 const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
-const visualResearchVersion = 6;
+const visualResearchVersion = 7;
 
 export class StudioProduction {
   readonly store: Store;
@@ -238,21 +238,26 @@ export class StudioProduction {
       }
       const latest = this.current(story);
       const library = this.store.assetList(story.id);
-      const media = suggestedSequence(library, latest.media.frame, latest.idea);
+      const cleared = suggestedSequence(library, latest.media.frame, latest.idea);
       const ready = library.filter(asset => asset.hasImage && asset.eligibility.status === 'ready').length;
       const options = interrupted ? 'Photo research paused. Saved options remain available.' : ready === 1
         ? 'One cleared image. Find better photos or add a credited original for more options.'
-        : ready > 1 ? ready + ' cleared options in Photo research.' : 'Check Photo research for original sources and permission options.';
+        : ready > 1 ? ready + ' cleared options on the photo board.' : 'See the photo board for original sources and permission options.';
       if (picked || !sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel. ' + options };
-      if (!media.slides.length) {
+      if (!cleared.slides.length) {
         const working = suggestedSequence(library, latest.media.frame, latest.idea, 'working');
+        if (working.slides.some(slide => library.some(asset => asset.id === slide.id && asset.hasPreview))) {
+          const slides = [...working.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
+          this.store.edit(story.brandId, story.id, latest.revision, { media: { ...working, slides } });
+          return { status: 'failed', message: 'A working carousel is saved. Clear the selected photos before exporting.' };
+        }
         return { status: 'failed', message: working.slides.length
           ? 'A working sequence is available. Review clearance before exporting.'
           : 'No cleared original surfaced. Review the source links or add a credited image.' };
       }
-      const slides = [...media.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
-      this.store.edit(story.brandId, story.id, latest.revision, { media: { ...media, slides } });
-      return { status: 'ready', message: media.slides.length === 1 ? options : media.slides.length + ' images sequenced. ' + options };
+      const slides = [...cleared.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
+      this.store.edit(story.brandId, story.id, latest.revision, { media: { ...cleared, slides } });
+      return { status: 'ready', message: cleared.slides.length === 1 ? options : cleared.slides.length + ' images sequenced. ' + options };
     });
     if (retryPhotos) return;
     await step('caption', async current => {

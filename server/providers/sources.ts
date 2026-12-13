@@ -225,6 +225,32 @@ export function sceneContext(idea: Idea, photo: PhotoEvidence) {
   return place;
 }
 
+const illustrativePhoto = /\b(?:imagem ilustrativa|foto ilustrativa|fotografia ilustrativa|illustrative (?:image|photo)|illustration only|imagen ilustrativa)\b/;
+
+export function publisherFrameContext(idea: Idea, photo: PhotoEvidence) {
+  const frame = photo.articleFrame;
+  if (!frame || !photo.imageUrl || !photo.sourceTitle || photo.pageContextOnly || photo.creditRole === 'courtesy' || namedVisualSubject(idea) ||
+      !['event', 'place', 'collection'].includes(idea.kind)) return;
+  const caption = normalized(frame.caption);
+  if (illustrativePhoto.test(caption) || /\b(?:file photo|foto de arquivo|imagem de arquivo|foto de stock|stock photo)\b/.test(caption)) return;
+  const reporting = visualKey([photo.sourceTitle, frame.context, caption].join(' '));
+  const place = idea.place.split(/[,/]/).map(part => part.trim()).find(part => visualKey(part).length >= 5 &&
+    !/^(?:brasil|united states|estados unidos|england|united kingdom|reino unido|argentina|france|franca|portugal|spain|espanha)$/.test(visualKey(part)) &&
+    contains(reporting, visualKey(part)));
+  if (!place) return;
+  const year = idea.date.match(/\b(?:19|20)\d{2}\b/)?.[0];
+  const picturedYear = photo.date.match(/\b(?:19|20)\d{2}\b/)?.[0];
+  if (idea.kind === 'event' && year && (picturedYear || frame.publishedOn.slice(0, 4)) !== year) return;
+  const sourceKey = originalPageKey(photo.source);
+  const cited = [...idea.sources, ...idea.visuals.leads].some(source => originalPageKey(source.url) === sourceKey);
+  const placeWords = new Set(visualKey(idea.place).split(' '));
+  const topicWords = [...new Set(visualKey([idea.subject, ...idea.aliases].join(' ')).split(' '))].filter(word =>
+    word.length >= 5 && !placeWords.has(word) &&
+    !/^(?:world|bairro|neighborhood|cultura|culture|cultural|street|community|cidade|public[oa]|espa[cç]os?|transform\w*|imagens?)$/.test(word));
+  if (!cited && topicWords.filter(word => contains(reporting, word)).length < 2) return;
+  return place;
+}
+
 const months = [
   'jan january janeiro enero janvier', 'feb february fevereiro febrero fevrier', 'mar march marco marzo mars',
   'apr april abril avril', 'may maio mayo mai', 'jun june junho junio juin', 'jul july julho julio juillet',
@@ -301,6 +327,10 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
   const day = dateKey(idea.date);
   const when = day ? dateKey(photo.date) === day || dateKey(photo.description) === day : years.some(year => contains(recordDate, year));
   const where = places.some(place => contains(wording, place));
+  if (illustrativePhoto.test(wording)) {
+    const basis = 'The publisher labels the image as illustrative material.';
+    return { relevance: 'contextual', matchNote: basis, visualRelation: { role: 'reference', subject: photo.title, basis, contribution: 'illustration' } };
+  }
   if (/\b(reenactment|reenacted|replica of|stock photo|ai generated)\b/.test(wording) ||
       /\b(?:illustration|reproduction|reenactment|tribute) inspired by\b/.test(wording)) {
     return { relevance: 'rejected', matchNote: 'The original record describes a reenactment, derivative or illustrative substitute.' } as const;
@@ -355,7 +385,11 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
   const use = photo.visualType === 'evidence' || photo.visualType === 'design' ||
     idea.kind === 'object' && ['campaign', 'print', 'illustration'].includes(photo.visualType || '');
   const basis = 'The original image record identifies the specific subject' + (idea.kind === 'event' ? ', date and location.' : '.');
-  return { relevance: 'exact', matchNote: basis, visualRelation: reference || use ? { role: reference ? 'reference' : 'supporting', subject: photo.title, basis } : undefined };
+  const comparison = idea.kind === 'object' && years.length > 0 && recordYears.length > 0 && !years.some(year => recordYears.includes(year));
+  return { relevance: 'exact', matchNote: basis, visualRelation: reference || use || comparison ? {
+    role: reference ? 'reference' : 'supporting', subject: photo.title, basis,
+    ...(comparison ? { contribution: 'comparison' as const } : {}),
+  } : undefined };
 }
 
 export function stripCandidateHints(photo: PhotoCandidate): PhotoEvidence {
@@ -1272,11 +1306,17 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     .map(item => ({ item, image: clean(item.contentUrl || item.url, url) })).filter(item => item.image);
   const articles = primaryObjects.filter(item => schemaType(item, 'Article', 'NewsArticle', 'ReportageNewsArticle',
     'AnalysisNewsArticle', 'BlogPosting', 'VisualArtwork', 'Product', 'ProductModel', 'Photograph', 'ImageGallery'));
+  const report = articles.find(item => schemaType(item, 'Article', 'NewsArticle', 'ReportageNewsArticle', 'AnalysisNewsArticle'));
   const declared = articles.flatMap(item => (Array.isArray(item.image) ? item.image : [item.image]).slice(0, 2)
     .map(value => clean(typeof value === 'string' ? value : object(value).url || object(value).contentUrl, url))).filter(Boolean);
   const scopedArticle = $('main article, article').filter((_index, node) => !$(node).closest(excludedImages).length).first();
   const scopedImages = scopedArticle.length ? scopedArticle.find('img').filter((_index, node) => $(node).closest('article')[0] === scopedArticle[0])
     : $('main').length ? $('main img') : $('body img');
+  const articlePublishedOn = (string(report?.datePublished) || meta('article:published_time') || '')
+    .match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+  const articleContext = [pageSummary, limited(report?.description, 300), ...scopedArticle.find('p').slice(0, 5).toArray()
+    .filter(node => !$(node).closest(excludedImages).length && !$(node).closest('figure').length)
+    .map(node => limited($(node).text(), 260))].filter(Boolean).join(' ').slice(0, 820);
   const leadNodes = $('img[alt]').slice(0, 90).toArray().filter(node => {
     const src = clean($(node).attr('data-src') || $(node).attr('src'), url);
     return og && src && originalWordPressFile(src, url) === originalWordPressFile(og, url);
@@ -1285,8 +1325,8 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     const image = $(node);
     if (image.closest(excludedImages).length || linksElsewhere(clean(image.closest('a[href]').attr('href'), url), url)) return [];
     const [src, ...alternates] = imageSources(image);
-    const figure = image.closest('figure,.wp-caption,.wp-block-image,.image-block,.photo-block,.content-media,[itemtype$="/ImageObject"]');
-    const caption = figure.find('figcaption,.wp-caption-text,.wp-element-caption,.image-caption,.photo-caption,.content-media__description,[itemprop=caption]').first();
+    const figure = image.closest('figure,.wp-caption,.wp-block-image,.image-block,.photo-block,.content-media,.article-image,.gallery-item,[itemtype$="/ImageObject"]');
+    const caption = figure.find('figcaption,.wp-caption-text,.wp-element-caption,.image-caption,.photo-caption,.content-media__description,.article-image__caption,.gallery-caption,[itemprop=caption]').first();
     const scoped = figure.length && figure.find('img').length === 1;
     const figureText = limited((scoped ? caption.text() : '') || image.attr('data-caption'));
     const alt = limited(image.attr('alt'), 230);
@@ -1295,12 +1335,14 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
     if (width > 0 && height > 0 && Math.min(width, height) <= 48 && !digitalArtifact(figureText + ' ' + alt)) return [];
     if (src && /(?:\/static\/[^/?]*(?:logo|postcards-star)|\/sources\/[^/?]+\.jpg)/i.test(new URL(src).pathname)) return [];
     if (!src || (!figureText && !alt) || (!figureText && /^(logo|icon|banner|avatar|placeholder|thumbnail|foto|imagem|image|photo)\s*\d*$/i.test(alt))) return [];
-    const creditNode = scoped ? figure.find('[itemprop=creator],[itemprop=creditText],.photo-credit,.credit').first() : $();
+    const creditNode = scoped ? figure.find('[itemprop=creator],[itemprop=creditText],.photo-credit,.image-credit,.credit').first() : $();
     return [{
       src, alternates, figureText, alt,
+      insideReport: Boolean(scoped && (caption.length || image.attr('data-caption')) &&
+        (scopedArticle.length ? image.closest('article')[0] === scopedArticle[0] : report && image.closest('main').length)),
       declaredSize: src === clean(image.attr('src'), url) ? sourceSize(width, height) : undefined,
       credit: limited(creditNode.attr('content') || creditNode.text() || image.attr('data-credit') ||
-        figureText.match(/(?:^|·\s*)(?:foto|photograph|photo|imagem|cr[eé]dito)\s*:\s*([^·|;]+)/i)?.[1], 160),
+        figureText.match(/(?:^|[·|–—(]|\s-\s)\s*(?:foto|fotografia|photograph|photo|imagem|cr[eé]ditos?)(?:\s*[:–—]\s*|\s+(?:de|por)\s+)\s*([^·|;)]+)/i)?.[1], 160),
       date: limited(scoped ? figure.find('[itemprop=dateCreated],time[datetime]').first().attr('datetime') ||
         figure.find('[itemprop=dateCreated]').first().attr('content') : undefined, 100),
       license: scoped ? clean(figure.find('a[rel~=license],a[itemprop=license],link[itemprop=license]').first().attr('href'), url) : '',
@@ -1367,6 +1409,10 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
       }, rights);
       const completeTitle = limited(meta('og:title') || $('title').first().text(), 230);
       if (itemTitle) photo.sourceTitle = completeTitle && contains(visualKey(completeTitle), visualKey(itemTitle)) ? completeTitle : itemTitle;
+      if (articlePublishedOn && itemTitle && (figure?.insideReport || record.caption && (record.creator || record.creditText)) && hasUsableCredit(credit)) {
+        const caption = limited(record.caption || figure?.figureText || figure?.alt, 380);
+        if (caption) photo.articleFrame = { caption, context: articleContext, publishedOn: articlePublishedOn };
+      }
       if (courtesy && (!credited || courtesyLine.test(credited))) photo.creditRole = 'courtesy';
       const contact = figure?.contact || clean(object(author).url, url);
       if (contact) photo.creatorContact = contact;

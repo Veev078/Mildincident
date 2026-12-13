@@ -1,10 +1,10 @@
 import { EnglishReview } from './translation.tsx';
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, Image, Layers,
-  LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Upload, X,
+  ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, GripVertical, Image, Layers,
+  LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Undo2, Upload, X,
 } from 'lucide-react';
-import { textSlide, contentLanguages, preparationActive, preparationBlocksHandoff, visualMedia, type Asset, type Bootstrap, type Brand, type Composition, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
+import { textSlide, contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type Composition, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
 import { musicCarouselKey, plannableVisual, sequenceNotes, suggestedCovers, suggestedSequence, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
 import { prepareCaption, slideCredit } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
@@ -13,6 +13,7 @@ import { UsageFeedback } from './usage.tsx';
 import { MusicFinishing, MusicPanel, type MusicEdit } from './music.tsx';
 import { Feedback } from './feedback.tsx';
 import { ComposeSlide, compositionDefaults, useCompositionPreview } from './composition.tsx';
+import { AssetImage, hasPreview, PhotoInspection, photoPath, PhotoTile, PreviewCredit } from './photo-board.tsx';
 
 type StudioProps = {
   id: string; brand: Bootstrap['brands'][number]; data: Bootstrap; publications?: Bootstrap['brands'];
@@ -25,18 +26,10 @@ type PermissionRequest = PermissionInput | PrivatePermissionInput;
 const initMedia: Media = { frame: 'portrait', slides: [] };
 const sameMedia = (a: Media, b: Media) => JSON.stringify(a) === JSON.stringify(b);
 const stepLabels: Record<StepName, string> = { photos: 'Photography', caption: 'Caption', music: 'Music' };
-const libraryLabels: Record<VisualLibrarySection, string> = { ready: 'Ready to use', permission: 'Permission needed', research: 'Research references', unavailable: 'Unavailable originals' };
-const librarySections = Object.keys(libraryLabels) as VisualLibrarySection[];
+const libraryLabels = { all: 'All', selected: 'Selected', ready: 'Ready to publish', permission: 'Permission needed' };
+type PhotoFilter = keyof typeof libraryLabels;
+const librarySections = Object.keys(libraryLabels) as PhotoFilter[];
 
-export const photoPath = (endpoint: string, asset: Asset, media?: Media) => {
-  const base = '/api' + endpoint + '/assets/' + asset.id;
-  if (!media) return base + '/thumbnail';
-  const slide = media.slides.find(slide => slide.id === asset.id);
-  const query = new URLSearchParams({ frame: media.frame, x: String(slide?.x ?? 50), y: String(slide?.y ?? 50) });
-  if (slide?.fit) query.set('fit', slide.fit);
-  return base + '/preview?' + query;
-};
-const hasPreview = (asset: Asset) => asset.hasPreview ?? (asset.hasImage && ['exact', 'contextual'].includes(asset.relevance));
 
 export function Studio({ id, brand, data, publications = data.brands, onBack, onUpdate }: StudioProps) {
   const endpoint = brandPath(brand.id) + '/stories/' + id;
@@ -69,7 +62,13 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const [direction, setDirection] = useState('');
   const [refining, setRefining] = useState(false);
   const [manual, setManual] = useState(false);
-  const [tab, setTab] = useState<VisualLibrarySection | null>(null);
+  const [tab, setTab] = useState<PhotoFilter>('all');
+  const [visibleLimit, setVisibleLimit] = useState(12);
+  const [inspection, setInspection] = useState<string>();
+  const [replacing, setReplacing] = useState<string>();
+  const [history, setHistory] = useState<Array<{ media: Media; focus: number }>>([]);
+  const dragging = useRef<string | undefined>(undefined);
+  const [dropTarget, setDropTarget] = useState<string>();
   const [draftId, setDraftId] = useState('');
   const [cropOpen, setCropOpen] = useState(false);
   const textArea = useRef<HTMLTextAreaElement>(null);
@@ -141,9 +140,13 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   for (const group of Object.values(groups)) group.sort((a, b) => relevanceOrder[a.relevance] - relevanceOrder[b.relevance] ||
     Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore);
   const ready = groups.ready;
-  const activeTab = tab ?? librarySections.find(section => groups[section].length) ?? 'ready';
-  const libraryAssets = groups[activeTab];
   const chosen = media.slides.flatMap(slide => assets.find(asset => asset.id === slide.id) || []);
+  const board = assets.filter(asset => asset.relevance !== 'rejected' && (hasPreview(asset) || plannableVisual(asset)))
+    .sort((a, b) => Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore);
+  const libraries = { all: board, selected: chosen, ready, permission: groups.permission };
+  const libraryAssets = libraries[tab];
+  const otherLeads = assets.filter(asset => !board.includes(asset) && asset.relevance !== 'rejected');
+  const inspected = assets.find(asset => asset.id === inspection);
   const activeIndex = Math.min(focusOn, Math.max(0, media.slides.length - 1));
   const activeSlide = media.slides[activeIndex];
   const displayed = assets.find(asset => asset.id === activeSlide?.id);
@@ -151,6 +154,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const compositionPreview = useCompositionPreview(endpoint, media.frame, composed && (textSlide(activeSlide) || displayed?.eligibility.edits) ? activeSlide : undefined);
   const stageReady = displayed?.hasImage && displayed.eligibility.status === 'ready';
   const stageHasPreview = Boolean(displayed && hasPreview(displayed));
+  const stageCanCrop = Boolean(stageHasPreview && displayed?.eligibility.edits);
   const stageUrl = displayed ? photoPath(endpoint, displayed, stageReady ? media : undefined) : '';
   const [renderedStage, setRenderedStage] = useState('');
   useEffect(() => {
@@ -160,8 +164,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const blocker = chosen.find(asset => !asset.hasImage || asset.eligibility.status !== 'ready');
   const sequence = suggestedSequence(assets, media.frame, bundle?.story.idea);
   const working = suggestedSequence(assets, media.frame, bundle?.story.idea, 'working');
-  const workingAvailable = working.slides.some(slide => !ready.some(asset => asset.id === slide.id));
-  const useWorkingGuide = workingAvailable && (!sequence.slides.length || activeTab === 'permission' || activeTab === 'research');
+  const useWorkingGuide = tab !== 'ready' && working.slides.some(slide => !ready.some(asset => asset.id === slide.id));
   const guide = useWorkingGuide ? working : sequence;
   const recommended = sequenceNotes(guide, assets);
   const coverOptions = suggestedCovers(assets, media.frame, bundle?.story.idea, useWorkingGuide ? 'working' : 'ready');
@@ -251,7 +254,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   }
   async function findPhotos(like?: string, visualDirection = direction, retry = false) {
     await action('photos', async () => {
-      setTab(null);
+      setTab('all'); setVisibleLimit(12);
       try {
         const result = await api<Workspace>(endpoint + '/photos', { method: 'POST', signal: AbortSignal.timeout(15000),
           body: { direction: visualDirection, background: true, ...(like ? { like } : {}), ...(retry ? { retry } : {}) } });
@@ -296,23 +299,62 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
     setCaption(revised, range ? captionEdit?.basis ?? bundle?.story.creative.captionBasis ?? 'manual' : suggestion.basis);
     setSuggestion(null);
   }
-  function addPhoto(asset: Asset) {
-    if (!plannableVisual(asset) || chosen.some(item => item.id === asset.id) || media.slides.length >= 10) return;
-    setMedia(current => ({ ...current, slides: [...current.slides, { id: asset.id, x: 50, y: 50 }] }));
-    setFocusOn(media.slides.length);
+  function changeSlides(slides: Media['slides'], focus: number) {
+    const next = { ...media, slides };
+    if (sameMedia(media, next)) return;
+    setHistory(current => [...current, { media, focus: activeIndex }].slice(-12));
+    setMedia(next);
+    setFocusOn(Math.max(0, focus));
+  }
+  function undoSelection() {
+    const prior = history.at(-1);
+    if (!prior) return;
+    setMedia(prior.media);
+    setFocusOn(prior.focus);
+    setHistory(current => current.slice(0, -1));
+    setReplacing(undefined);
+  }
+  function photoSlide(asset: Asset) {
+    return media.slides.find(slide => slide.id === asset.id) || coverOptions.find(slide => slide.id === asset.id) ||
+      { id: asset.id, x: 50, y: 50, fit: asset.eligibility.edits ? undefined : 'contain' as const };
+  }
+  function choosePhoto(asset: Asset) {
+    if (locked) return;
+    const index = media.slides.findIndex(slide => slide.id === asset.id);
+    if ((!replacing && index >= 0)) return remove(index);
+    if (!plannableVisual(asset)) return;
+    if (replacing) {
+      const target = media.slides.findIndex(slide => slide.id === replacing);
+      setReplacing(undefined);
+      if (target < 0 || index === target) return;
+      const slides = [...media.slides];
+      const original = slides[target];
+      if (index >= 0) {
+        [slides[index], slides[target]] = [original, slides[index]];
+      } else {
+        slides[target] = { ...photoSlide(asset), ...(asset.eligibility.edits && original.composition && !textSlide(original) ? { composition: original.composition } : {}) };
+      }
+      changeSlides(slides, target);
+      return;
+    }
+    if (media.slides.length < 10) changeSlides([...media.slides, photoSlide(asset)], media.slides.length);
+  }
+  function setCover(asset: Asset) {
+    if (!plannableVisual(asset) || locked || media.slides.length >= 10 && !chosen.some(photo => photo.id === asset.id)) return;
+    changeSlides([photoSlide(asset), ...media.slides.filter(slide => slide.id !== asset.id)], 0);
   }
   function applySequence(next: Media) {
-    setMedia(current => ({ ...next, slides: [...next.slides.map(idea =>
-      current.slides.find(slide => slide.id === idea.id && !textSlide(slide)) || idea), ...current.slides.filter(textSlide)].slice(0, 10) }));
-    setFocusOn(0);
+    const slides = next.slides.map(item => media.slides.find(slide => slide.id === item.id && !textSlide(slide)) || item);
+    for (const [index, slide] of media.slides.entries()) if (textSlide(slide)) slides.splice(index, 0, slide);
+    changeSlides(slides.slice(0, 10), 0);
+    setReplacing(undefined);
   }
   function addTextSlide() {
     if (!bundle || media.slides.length >= 10) return;
     const idea = bundle.story.idea;
     const composition: Composition = { ...designDefaults, position: 'center', style: 'text', headline: (idea.detail || idea.title).length <= 120
       ? idea.detail || idea.title : idea.title.slice(0, 120) };
-    setMedia(current => ({ ...current, slides: [...current.slides, { id: crypto.randomUUID(), x: 50, y: 50, composition }] }));
-    setFocusOn(media.slides.length);
+    changeSlides([...media.slides, { id: crypto.randomUUID(), x: 50, y: 50, composition }], media.slides.length);
   }
   function editComposition(composition?: Composition) {
     setMedia(current => ({ ...current, slides: current.slides.map(slide => {
@@ -321,17 +363,17 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
       return composition ? { ...photo, composition } : photo;
     }) }));
   }
-  function reorder(index: number, delta: number) {
+  function reorder(index: number, next: number) {
     const slides = [...media.slides];
-    const next = index + delta;
-    if (!slides[next]) return;
-    [slides[index], slides[next]] = [slides[next], slides[index]];
-    setMedia({ ...media, slides });
-    setFocusOn(next);
+    if (!slides[index] || !slides[next] || index === next) return;
+    const [slide] = slides.splice(index, 1);
+    slides.splice(next, 0, slide);
+    changeSlides(slides, next);
   }
   function remove(index: number) {
-    setMedia({ ...media, slides: media.slides.filter((_, i) => i !== index) });
-    setFocusOn(Math.max(0, index - 1));
+    const slides = media.slides.filter((_, i) => i !== index);
+    const focus = slides.findIndex(slide => slide.id === activeSlide?.id);
+    changeSlides(slides, focus < 0 ? Math.min(index, slides.length - 1) : focus);
   }
   async function approve() {
     if (!bundle) return;
@@ -357,8 +399,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
       void findPhotos();
       return;
     }
-    setMedia(current => ({ ...current, slides: current.slides.map(slide => slide.id === blocker?.id ? { id: replacement.id, x: 50, y: 50 } : slide) }));
-    setFocusOn(media.slides.findIndex(slide => slide.id === blocker?.id));
+    changeSlides(media.slides.map(slide => slide.id === blocker?.id ? photoSlide(replacement) : slide),
+      media.slides.findIndex(slide => slide.id === blocker?.id));
     setNotice('Replacement selected. Save to update the carousel.');
   }
   if (!bundle) return <main className="page secondary-page" id="main-content">
@@ -426,8 +468,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
                 : <span className="image-unavailable" role="status">{compositionPreview === '' ? 'Preview unavailable' : composed.headline.trim() ? 'Rendering slide…' : 'Enter slide text'}</span>
                 : displayed && (stageReady ? <AssetImage key={displayed.id}
                   src={renderedStage.startsWith('/api' + endpoint + '/assets/' + displayed.id + '/') ? renderedStage : photoPath(endpoint, displayed)} alt={displayed.title} />
-                  : stageHasPreview ? <div className="stage-working-preview"><AssetImage key={displayed.id} src={photoPath(endpoint, displayed)} alt={displayed.title}
-                    style={{ objectFit: activeSlide.fit || displayed.fileState === 'native' ? 'contain' : 'cover', objectPosition: `${activeSlide.x}% ${activeSlide.y}%` }} /></div>
+                  : stageHasPreview ? <div className="stage-working-preview"><AssetImage key={displayed.id} src={photoPath(endpoint, displayed)} alt={displayed.title} /></div>
                   : <div className="stage-source"><Image size={31} aria-hidden="true" /><span className="eyebrow">Source placeholder</span>
                     <strong>{displayed.title}</strong><span>{displayed.creator || displayed.sourceName}</span>
                     {displayed.source.startsWith('https://') && <a href={displayed.source} target="_blank" rel="noreferrer">Open original source <ExternalLink size={13} /></a>}</div>)}
@@ -437,18 +478,14 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
               </>}
             </div>
             <div className="stage-caption"><span>{displayed?.title || 'Text slide'}
-              {displayed && !stageReady && <small>{stageHasPreview ? 'Private research preview' : 'Source placeholder'}{displayed.creator && ' · ' + displayed.creator}</small>}</span>
+              {displayed && !stageReady && <small>{stageHasPreview ? 'Research preview' : 'Source placeholder'} · <PreviewCredit asset={displayed} /></small>}</span>
               <div className="button-row">
-                {displayed && !stageReady && stageHasPreview && displayed.source.startsWith('https://') &&
-                  <a href={displayed.source} target="_blank" rel="noreferrer">Source <ExternalLink size={11} /></a>}
-                {displayed && !stageReady && displayed.rights.license.startsWith('https://') &&
-                  <a href={displayed.rights.license} target="_blank" rel="noreferrer">Licence <ExternalLink size={11} /></a>}
-                {stageHasPreview && <button className="button quiet" aria-expanded={cropOpen} onClick={() => setCropOpen(!cropOpen)}><Scan size={15} /> Crop</button>}
+                {stageCanCrop && <button className="button quiet" aria-expanded={cropOpen} onClick={() => setCropOpen(!cropOpen)}><Scan size={15} /> Crop</button>}
                 {!blocker && (compositionPreview || !composed && stageReady && stageUrl) && <a className="button quiet" href={compositionPreview || stageUrl}
                   download={'mildincident-slide-' + (activeIndex + 1) + '.jpg'}>Download slide</a>}
               </div></div>
             {displayed?.fileState === 'native' && <p className="note composition-controls">Native artifact · {displayed.width} × {displayed.height} pixels</p>}
-            {cropOpen && stageHasPreview && <div className="crop-controls">
+            {cropOpen && stageCanCrop && <div className="crop-controls">
               <label>Frame <select value={media.frame} disabled={locked} onChange={event => setMedia({ ...media, frame: event.target.value as Media['frame'] })}>
                 <option value="portrait">Portrait · 4:5</option><option value="square">Square · 1:1</option><option value="landscape">Landscape · 1.91:1</option>
               </select></label>
@@ -465,30 +502,53 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
               <ComposeSlide slide={activeSlide} headline={story.idea.title} locked={locked} edit={editComposition} defaults={designDefaults} />}
             <div className="filmstrip" aria-label="Carousel order">{media.slides.map((slide, i) => {
               const asset = assets.find(item => item.id === slide.id);
-              return <div className={'film-slide ' + (activeIndex === i ? 'current' : '')} key={slide.id}>
+              return <div data-slide-id={slide.id} className={'film-slide ' + (activeIndex === i ? 'current' : '') + (dropTarget === slide.id ? ' drop-target' : '')}
+                key={slide.id} draggable={!locked && media.slides.length > 1} onDragStart={event => {
+                  if (locked) { event.preventDefault(); return; }
+                  dragging.current = slide.id;
+                  event.dataTransfer.effectAllowed = 'move';
+                  event.dataTransfer.setData('text/plain', slide.id);
+                }} onDragOver={event => {
+                  if (!dragging.current || locked) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  setDropTarget(slide.id);
+                }} onDrop={event => {
+                  if (!dragging.current || locked) return;
+                  event.preventDefault();
+                  reorder(media.slides.findIndex(item => item.id === dragging.current), i);
+                  dragging.current = undefined; setDropTarget(undefined);
+                }} onDragEnd={() => { dragging.current = undefined; setDropTarget(undefined); }}>
                 <button className="film-image" aria-label={'View slide ' + (i + 1)} aria-pressed={activeIndex === i} onClick={() => setFocusOn(i)}>
                   {asset && hasPreview(asset) ? <AssetImage src={photoPath(endpoint, asset)} alt="" lazy />
                     : <span className="text-slide-mark" aria-hidden="true">{asset ? <ExternalLink size={16} /> : 'Aa'}</span>}
-                  <span className="slide-index">{i + 1}</span>
+                  <span className="slide-index">{i === 0 ? 'Cover' : i + 1}</span>
+                  {!locked && media.slides.length > 1 && <GripVertical className="film-grip" size={15} aria-hidden="true" />}
                 </button>
                 {!locked && <div className="reorder">
-                  <button aria-label={'Move slide ' + (i + 1) + ' earlier'} disabled={i === 0} onClick={() => reorder(i, -1)}><ChevronLeft size={14} /></button>
+                  <button aria-label={'Move slide ' + (i + 1) + ' earlier'} disabled={i === 0} onClick={() => reorder(i, i - 1)}><ChevronLeft size={14} /></button>
                   <button aria-label={'Remove slide ' + (i + 1)} onClick={() => remove(i)}><X size={12} /></button>
-                  <button aria-label={'Move slide ' + (i + 1) + ' later'} disabled={i === media.slides.length - 1} onClick={() => reorder(i, 1)}><ChevronRight size={14} /></button>
+                  <button aria-label={'Move slide ' + (i + 1) + ' later'} disabled={i === media.slides.length - 1} onClick={() => reorder(i, i + 1)}><ChevronRight size={14} /></button>
                 </div>}
               </div>;
             })}</div>
-            {!locked && media.slides.length < 10 && <button className="button quiet add-text-slide" onClick={addTextSlide}><Plus size={14} /> Add text slide</button>}
-          </> : <div className="empty stage-empty"><Image size={35} /><h3>{useWorkingGuide ? 'A working sequence is available' : 'Build the carousel'}</h3>
-            {useWorkingGuide ? <><p>Plan with {working.slides.length === 1 ? 'one verified visual' : `${working.slides.length} verified visuals`}. Some slides still need clearance.</p>
-              <button className="button primary" disabled={locked} onClick={() => applySequence(working)}><Plus size={16} /> Use working sequence</button></>
-              : <><p>Find original photographs or add a documented source.</p>
-                <button className="button primary" disabled={photoBusy || locked} onClick={() => findPhotos()}>{photoBusy ? <LoaderCircle size={16} className="spin" /> : <Camera size={16} />}{photoBusy ? 'Checking original sources…' : 'Find photos'}</button></>}
+            {!locked && <div className="carousel-actions">
+              {history.length > 0 && <button className="button quiet" onClick={undoSelection}><Undo2 size={15} /> Undo selection</button>}
+              {displayed && <button className="button quiet" onClick={() => {
+                setReplacing(displayed.id); setTab('all'); library.current?.scrollIntoView({ block: 'nearest' });
+              }}>Replace {activeIndex === 0 ? 'cover' : 'slide'}</button>}
+              {media.slides.length < 10 && <button className="button quiet" onClick={addTextSlide}><Plus size={14} /> Add text slide</button>}
+            </div>}
+          </> : <div className="empty stage-empty"><Image size={35} /><h3>Build the carousel</h3>
+            <p>{board.length ? 'Choose from the photo board.' : 'Find original photographs or add a documented source.'}</p>
+            {!board.length && !photoResearch && <button className="button primary" disabled={photoBusy || locked} onClick={() => findPhotos()}>
+              {photoBusy ? <LoaderCircle size={16} className="spin" /> : <Camera size={16} />} Find photos</button>}
+            {!locked && history.length > 0 && <button className="button quiet" onClick={undoSelection}><Undo2 size={15} /> Undo selection</button>}
           </div>}
         </section>
 
         <section ref={library} className="panel photo-library" aria-labelledby="photos-heading">
-          <div className="panel-heading photo-heading"><div><Camera size={18} /><h2 id="photos-heading">Photo research</h2></div>
+          <div className="panel-heading photo-heading"><div><Camera size={18} /><h2 id="photos-heading">Photo board</h2></div>
             <button className="button quiet" aria-expanded={manual} disabled={locked} onClick={() => setManual(!manual)}><Upload size={15} /> Add photo</button>
           </div>
           {manual && <ManualPhoto disabled={oper('manual')} close={() => setManual(false)} onSubmit={form => action('manual', async () => {
@@ -496,12 +556,12 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           })} />}
           <div className="library-toolbar">
             <div className="tab-list" aria-label="Photo filters">
-              {librarySections.map(section => <button key={section} aria-pressed={activeTab === section} onClick={() => setTab(section)}>
-                {libraryLabels[section]} <span>{groups[section].length}</span></button>)}
+              {librarySections.map(section => <button key={section} aria-pressed={tab === section} onClick={() => { setTab(section); setVisibleLimit(12); }}>
+                {libraryLabels[section]} <span>{libraries[section].length}</span></button>)}
             </div>
             <div className="button-row">
               {!retryPhotography && photoResearch && !ready.length && <button className="button quiet" disabled={locked || photoBusy} onClick={() => findPhotos(undefined, '', true)}><RefreshCw size={14} /> Retry photos</button>}
-              <button className="button quiet" aria-expanded={refining} disabled={locked || photoBusy} onClick={() => setRefining(!refining)}><RefreshCw size={14} /> Find better photos</button>
+              <button className="button quiet" aria-expanded={refining} disabled={locked || photoBusy} onClick={() => setRefining(!refining)}><RefreshCw size={14} /> {board.length ? 'Find more photos' : 'Search by direction'}</button>
             </div>
           </div>
           {refining && <form className="refine-form" onSubmit={event => { event.preventDefault(); void findPhotos(); }}>
@@ -509,10 +569,51 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
             <div className="button-row"><input id="photo-direction" value={direction} onChange={event => setDirection(event.target.value)} maxLength={500} placeholder="An original source link, photographer or different viewpoint" />
               <button className="button primary" disabled={oper('photos')}>Search <ArrowRight size={15} /></button></div>
           </form>}
-          {photoBusy && <p className="research-note" role="status"><LoaderCircle size={15} className="spin" />
-            {photoResearch?.state === 'running' ? photoResearch.message : 'Checking original sources…'}
-            {photoResearch?.state === 'running' && photoResearch.total ? <span>{photoResearch.completed} / {photoResearch.total}</span> : null}</p>}
+          {photoBusy && <div className="board-progress" role="status"><p><LoaderCircle size={15} className="spin" />
+            {photoResearch?.state === 'running' ? photoResearch.message : 'Checking original sources…'}</p>
+            {photoResearch?.state === 'running' && photoResearch.total ?
+              <progress aria-label="Photo research progress" max={photoResearch.total} value={photoResearch.completed} /> : null}</div>}
           {!photoBusy && photoResearch?.state === 'interrupted' && !error && <p className="research-note" role="status">{photoResearch.message}</p>}
+          {replacing && <div className="replace-prompt" role="status"><span>Choose a replacement from the photo board.</span>
+            <button type="button" className="button quiet" onClick={() => setReplacing(undefined)}>Cancel</button></div>}
+          {recommended.length > 0 && <div className="board-recommendation">
+            <span>{useWorkingGuide ? 'Working sequence' : 'Recommended sequence'} · {guide.slides.length} {guide.slides.length === 1 ? 'slide' : 'slides'}</span>
+            {!locked && guide.slides.map(slide => slide.id).join('/') !== chosen.map(asset => asset.id).join('/') &&
+              <button type="button" className="button primary" onClick={() => applySequence(guide)}>Apply recommended sequence</button>}
+          </div>}
+          {libraryAssets.length > 0 ? <>
+            <div className="photo-grid">{libraryAssets.slice(0, visibleLimit).map(asset => {
+              const selected = chosen.some(item => item.id === asset.id);
+              return <PhotoTile key={asset.id} asset={asset} endpoint={endpoint} selected={selected}
+                disabled={locked || !replacing && !selected && media.slides.length >= 10}
+                recommended={guide.slides[0]?.id === asset.id} replacing={Boolean(replacing)}
+                toggle={() => choosePhoto(asset)} inspect={() => setInspection(asset.id)} />;
+            })}</div>
+            {libraryAssets.length > visibleLimit && <button className="button quiet board-more" onClick={() => setVisibleLimit(visibleLimit + 12)}>Show more photos</button>}
+          </> : !photoBusy && <p className="research-note">{tab === 'selected' ? 'Photos you add to the carousel appear here.' : tab === 'ready'
+            ? 'No cleared photos yet. Check Permission needed or search for eligible alternatives.' : tab === 'permission' ? 'No confirmed photos awaiting permission.' :
+              feedback?.stages && !feedback.stages.records && feedback.unavailable.length ? 'Some sources were unavailable. Retry or add an original source.' :
+                assets.length || feedback ? 'No verified visuals found. Try a creator’s name, a missing visual role or an original source link.' : 'Original photos appear here after research.'}</p>}
+          {recommended.length > 0 && <details className="research-details sequence-guide">
+            <summary>Sequence notes{coverOptions.length > 1 && ' and alternative covers'}</summary>
+            {useWorkingGuide && <p>Source placeholders identify images that can only be viewed on the original site. The working sequence needs clearance before export.</p>}
+            {recommended.length === 1 && <p>One strong frame is available. Look for another perspective if the story needs it.</p>}
+            <ol>{recommended.map(({ id, title, role, reason, treatment, observation, edit }) => <li key={id}>
+              <strong>{role} · {title}</strong><p>{reason} {observation} {edit || treatment}</p>
+            </li>)}</ol>
+            {coverOptions.length > 1 && !locked && <div className="alternate-covers"><strong>Alternative covers</strong>
+              {coverOptions.slice(1).map(slide => {
+                const asset = assets.find(photo => photo.id === slide.id)!;
+                return <button className="button quiet" type="button" key={slide.id}
+                  disabled={media.slides[0]?.id === slide.id || media.slides.length >= 10 && !chosen.includes(asset)}
+                  onClick={() => setCover(asset)}><Image size={14} /> {asset.title}</button>;
+              })}</div>}
+            {!locked && <div className="button-row">
+              <button type="button" className="button quiet" disabled={photoBusy} onClick={() => {
+                setDirection('Find a complementary viewpoint or a missing visual role in this sequence.'); setRefining(true);
+              }}>Find a missing visual</button>
+            </div>}
+          </details>}
           {feedback && <details className="research-details"><summary>Research run · {feedback.examined} source leads, {feedback.duplicates} duplicates</summary>
             {feedback.unavailable.length > 0 && <p>Unavailable during this run: {feedback.unavailable.join(', ')}.</p>}
             {feedback.stages && <><p>{feedback.stages.records} original records · {feedback.stages.downloaded} files decoded · {feedback.stages.exact} exact matches · {feedback.stages.contextual || 0} contextual matches
@@ -532,43 +633,18 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
               {asset.matchNote && <p>{asset.matchNote}</p>}
             </li>)}</ul>
           </details>}
-          {recommended.length > 0 && (activeTab === 'ready' || useWorkingGuide) && <details className="research-details sequence-guide">
-            <summary>{useWorkingGuide ? `Working sequence · ${recommended.length} ${recommended.length === 1 ? 'visual' : 'visuals'}` :
-              recommended.length === 1 && ready.length === 1 ? 'Current lead · 1 cleared image' : `Recommended sequence · ${recommended.length} ${recommended.length === 1 ? 'image' : 'images'}`}</summary>
-            {useWorkingGuide && <p>Based on verified visual evidence. Source placeholders stand in for images without a permitted preview.</p>}
-            {!useWorkingGuide && recommended.length === 1 && ready.length === 1 && <p>Use this image on its own or look for additional cleared photographs.</p>}
-            <ol>{recommended.map(({ id, title, role, reason, treatment, observation, edit }) => <li key={id}>
-              <strong>{role} · {title}</strong><p>{reason} {observation} {edit || treatment}</p>
-            </li>)}</ol>
-            {coverOptions.length > 1 && !locked && <div className="alternate-covers"><strong>Alternative covers</strong>
-              {coverOptions.slice(1).map(slide => {
-                const asset = assets.find(photo => photo.id === slide.id)!;
-                return <button className="button quiet" type="button" key={slide.id} title={asset.visualEdit || asset.visualDetail || asset.title}
-                  disabled={media.slides[0]?.id === slide.id || (media.slides.length >= 10 && !media.slides.some(item => item.id === slide.id))} onClick={() => {
-                    setMedia(current => ({ ...current, slides: [current.slides.find(item => item.id === slide.id) || slide,
-                      ...current.slides.filter(item => item.id !== slide.id)].slice(0, 10) }));
-                    setFocusOn(0);
-                  }}><Image size={14} /> {asset.title}</button>;
-              })}</div>}
+          {otherLeads.length > 0 && <details className="research-details"><summary>Other source leads · {otherLeads.length}</summary>
+            <ul>{otherLeads.map(asset => <li key={asset.id}><button type="button" className="button quiet" onClick={() => setInspection(asset.id)}>{asset.title}</button></li>)}</ul>
           </details>}
-          {sequence.slides.length > 0 && activeTab === 'ready' && !locked &&
-            sequence.slides.map(slide => slide.id).join('/') !== chosen.map(asset => asset.id).join('/') && <button className="button quiet use-best"
-            onClick={() => applySequence(sequence)}><Plus size={16} /> Use suggested sequence</button>}
-          {useWorkingGuide && media.slides.length > 0 && !locked && working.slides.map(slide => slide.id).join('/') !== chosen.map(asset => asset.id).join('/') &&
-            <button className="button quiet use-best" onClick={() => applySequence(working)}><Plus size={16} /> Use working sequence</button>}
-          {!libraryAssets.length && !photoBusy
-            ? <p className="research-note">{assets.length || feedback ? feedback?.stages && !feedback.stages.records && feedback.unavailable.length
-              ? 'Some sources were unavailable. Retry, try a new direction or add a documented original.'
-              : librarySections.some(section => groups[section].length) ? 'No visuals in this category.'
-                : 'No verified visuals found. Try a creator’s name or an original source link.'
-              : 'Visuals appear here after research.'}</p>
-            : libraryAssets.length > 0 && <div className="photo-grid">{libraryAssets.map(asset => <PhotoCard key={asset.id} asset={asset} endpoint={endpoint} brand={brand.name}
-              locked={locked} selected={chosen.some(item => item.id === asset.id)} full={media.slides.length >= 10}
-              like={() => findPhotos(asset.id)} use={() => addPhoto(asset)} searching={photoBusy}
-              alternatives={() => findPhotos(asset.id, 'Look for a complementary original with documented CC BY, public domain or explicit social reuse.')}
-              onPermission={request => checkPermission(asset, request)} onPending={() => markPermissionPending(asset)} />)}</div>}
         </section>
       </div>
+      {inspected && <PhotoInspection key={inspected.id} asset={inspected} endpoint={endpoint} brand={brand.name}
+        selected={chosen.includes(inspected)} disabled={!chosen.includes(inspected) && media.slides.length >= 10 || Boolean(replacing)}
+        locked={locked} searching={photoBusy} close={() => setInspection(undefined)}
+        toggle={() => choosePhoto(inspected)} cover={() => { setCover(inspected); setInspection(undefined); }}
+        like={() => { setInspection(undefined); void findPhotos(inspected.id); }}
+        alternatives={() => { setInspection(undefined); void findPhotos(inspected.id, 'Find a complementary original with documented attribution, public domain or explicit social reuse.'); }}
+        onPermission={request => checkPermission(inspected, request)} onPending={() => markPermissionPending(inspected)} />}
       <div className="edit-column">
         <section className="panel caption-panel" aria-labelledby="caption-heading">
           <div className="panel-heading"><div><h2 id="caption-heading">Caption</h2></div>
@@ -679,125 +755,6 @@ function AdaptResearch({ story, publications }: { story: Story; publications: Bo
       {notice && <p className="note" role="status">{notice}</p>}
     </form>
   </details></section>;
-}
-
-function AssetImage({ src, alt, lazy = false, style }: { src: string; alt: string; lazy?: boolean; style?: React.CSSProperties }) {
-  const [failed, setFailed] = useState('');
-  return failed === src ? <span className="image-unavailable"><Image size={17} /> Preview unavailable</span>
-    : <img src={src} alt={alt} style={style} loading={lazy ? 'lazy' : 'eager'} decoding="async" onError={() => setFailed(src)} />;
-}
-
-function PhotoCard({ asset, endpoint, brand, locked, selected, full, searching, like, alternatives, use, onPermission, onPending }: {
-  asset: Asset; endpoint: string; brand: string; locked: boolean; selected: boolean; full: boolean; searching: boolean;
-  like: () => void; alternatives: () => void; use: () => void; onPermission: (input: PermissionRequest) => Promise<void>; onPending: () => Promise<void>;
-}) {
-  const section = visualLibrarySection(asset);
-  const canUse = plannableVisual(asset);
-  const preview = hasPreview(asset);
-  const verified = asset.vision || asset.hasImage;
-  const match = asset.relevance === 'uncertain' ? 'Unconfirmed match' : !verified ? 'Source-described candidate' :
-    asset.visualRelation?.role === 'reference' ? 'Documented visual reference' : asset.visualRelation?.role === 'supporting' ? 'Supporting evidence' :
-      asset.relevance === 'contextual' ? 'Contextual evidence' : 'Confirmed subject';
-  const availableSize = asset.originalSize || asset;
-  const dimensions = availableSize.width && availableSize.height ? availableSize.width + ' × ' + availableSize.height : '';
-  return <article className="photo-card">
-    {preview && <div className={'photo-image' + (asset.fileState === 'small' ? ' small-original' : '')}>
-      <AssetImage src={photoPath(endpoint, asset)} alt={asset.title} lazy /></div>}
-    <div className="photo-info"><span className={'pill ' + asset.eligibility.status}>{section === 'permission' ? 'Permission needed' : section === 'unavailable' ? 'Original unavailable' : asset.eligibility.label}</span>
-      <h3>{asset.title}</h3>
-      <p>{asset.fileState === 'source-only' ? 'Source reference' : match}{asset.visualType && ' · ' + visualMedia[asset.visualType]}</p>
-      {asset.verifiedContext && <p>Context from {asset.verifiedContext}</p>}
-      <p>{asset.source.startsWith('https://') ? <a className="original-source" href={asset.source} target="_blank" rel="noreferrer">{asset.sourceName} <ExternalLink size={11} /></a> : asset.sourceName}
-        {asset.date ? ' · ' + asset.date : ''}{asset.creator ? ' · ' + (asset.creditRole === 'courtesy' ? 'Courtesy of ' : '') + asset.creator : ''}</p>
-      {dimensions && <p>{verified ? dimensions : 'Reported size · ' + dimensions}{asset.fileState === 'small' && (asset.medium === 'digital-artifact' ? ' · Native file' : ' · Below export resolution')}</p>}
-      {section !== 'ready' && <p>{asset.eligibility.reason}</p>}
-      {section !== 'ready' && canUse && <p>{preview ? 'Private research preview' : 'Preview unavailable in Studio. Open the original source.'}</p>}
-      {section !== 'ready' && canUse && asset.creatorContact && /^(https:\/\/|mailto:)/i.test(asset.creatorContact) &&
-        <p><a href={asset.creatorContact} target="_blank" rel="noreferrer">Creator contact <ExternalLink size={11} /></a></p>}
-      <div className="photo-actions">
-        {canUse && <button className="button quiet use-photo" disabled={locked || selected || full} onClick={use}>{selected ? <Check size={14} /> : <Plus size={14} />}
-          {selected ? 'In carousel' : section === 'ready' ? 'Use photo' : preview ? 'Preview in carousel' : 'Add source placeholder'}</button>}
-        {section === 'ready' && !locked && <button className="button quiet" disabled={searching} onClick={like}><Sparkles size={13} /> More like this</button>}
-        {canUse && section !== 'ready' && !locked && <button className="button quiet" disabled={searching} onClick={alternatives}><Sparkles size={13} /> Find eligible alternatives</button>}
-      </div>
-      {section === 'permission' && asset.imageUrl && !asset.pageContextOnly && !locked &&
-        <DocumentedPermission asset={asset} brand={brand} onPermission={onPermission} onPending={onPending} />}
-      <details className="sources photo-source"><summary>Evidence</summary>
-        {asset.description && asset.description !== asset.title && asset.description !== asset.matchNote && <p>{asset.description}</p>}
-        {asset.matchNote && <p>{asset.matchNote}</p>}
-        {asset.visualEdit && <p>{asset.visualEdit}</p>}
-        {asset.rights.privateGrant && <p><strong>Private {asset.rights.privateGrant.channel === 'email' ? 'email' : 'message'} grant</strong>
-          <span>{asset.rights.privateGrant.use === 'organic' ? 'Organic Instagram use' : 'Organic and paid Instagram use'} · {asset.rights.privateGrant.holder}
-            {asset.rights.privateGrant.expiresOn ? ' · Expires ' + asset.rights.privateGrant.expiresOn : ''}</span></p>}
-        {asset.rights.statement && <p>{asset.rights.url.startsWith('https://') ? <a href={asset.rights.url} target="_blank" rel="noreferrer">Reuse evidence <ExternalLink size={12} /></a> : <strong>Reuse evidence</strong>}
-          <span>{asset.rights.statement}</span><span>Checked {asset.rights.checkedAt.slice(0, 10)}</span></p>}
-      </details>
-    </div>
-  </article>;
-}
-
-function DocumentedPermission({ asset, brand, onPermission, onPending }: {
-  asset: Asset; brand: string; onPermission: (input: PermissionRequest) => Promise<void>; onPending: () => Promise<void>;
-}) {
-  const [open, setOpen] = useState(false);
-  const [source, setSource] = useState(asset.imageUrl ? 'public' : 'email');
-  const [submitting, setSubmitting] = useState(false);
-  const [language, setLanguage] = useState<'en' | 'pt-BR'>('en');
-  const [copyStatus, setCopyStatus] = useState('');
-  const shareAlike = /\/licenses\/by-sa\//i.test(asset.rights.license);
-  const draft = `Hello, could you grant ${brand} permission to crop and publish “${asset.title}” (${asset.imageUrl || asset.source}) in an organic Instagram post? Please confirm you hold the rights to this exact image, the public credit you want, and any expiry date. If you also permit paid Instagram promotion, please state that separately.` + (shareAlike
-    ? ' Please also confirm that the grant covers Instagram’s transferable and sublicensable platform license for this use.' : '');
-  const portuguese = 'Olá! Você autoriza ' + brand + ' a recortar e publicar a imagem “' + asset.title + '” (' +
-    (asset.imageUrl || asset.source) + ') em uma publicação orgânica no Instagram? Confirme se detém os direitos sobre esta imagem e informe o crédito e a validade da autorização. Caso permita impulsionamento, indique isso separadamente.' +
-    (shareAlike ? ' Confirme também se a autorização abrange a licença transferível e sublicenciável do Instagram para esse uso.' : '');
-  const requestText = useRef<HTMLTextAreaElement>(null);
-  async function record(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const body = new FormData(event.currentTarget);
-    setSubmitting(true);
-    const holder = String(body.get('holder'));
-    const grant = String(body.get('grant'));
-    try {
-      if (source === 'public') await onPermission({ url: String(body.get('url')), holder, grant });
-      else await onPermission({ kind: 'private', channel: source === 'email' ? 'email' : 'direct-message', holder, grant,
-        attribution: String(body.get('attribution')), use: body.get('paid') ? 'organic-and-paid' : 'organic',
-        receivedOn: String(body.get('receivedOn')), expiresOn: String(body.get('expiresOn') || '') || null, verifiedSender: true });
-    }
-    finally { setSubmitting(false); }
-  }
-  return <div className="photo-permission">
-    <details className="sources"><summary>Draft a permission request</summary>
-      <label>Request language<select value={language} onChange={event => { setLanguage(event.target.value as typeof language); setCopyStatus(''); }}>
-        <option value="en">English</option><option value="pt-BR">Português brasileiro</option></select></label>
-      <label>Editable request<textarea ref={requestText} key={language} rows={4} defaultValue={language === 'pt-BR' ? portuguese : draft} onChange={() => setCopyStatus('')} /></label>
-      <div className="button-row"><button className="button quiet" type="button" onClick={async () => {
-        if (!requestText.current) return;
-        try { await navigator.clipboard.writeText(requestText.current.value); setCopyStatus('Request copied.'); }
-        catch { requestText.current.select(); setCopyStatus('Request selected for copying.'); }
-      }}>Copy request</button>
-        {asset.permissionPendingAt ? <span className="note">Pending since {asset.permissionPendingAt.slice(0, 10)}</span>
-          : <button className="button quiet" type="button" onClick={onPending}>Mark permission pending</button>}</div>
-      {copyStatus && <span className="note" role="status">{copyStatus}</span>}
-    </details>
-    <button className="button quiet" aria-expanded={open} onClick={() => setOpen(!open)}>Add documented permission</button>
-    {open && <form className="small-form" onSubmit={record}>
-      <label>Permission source<select value={source} onChange={event => setSource(event.target.value)}>
-        {asset.imageUrl && <option value="public">Public page</option>}<option value="email">Private email</option><option value="direct-message">Private message</option>
-      </select></label>
-      {source === 'public' && <label>Permission page<input name="url" type="url" required /></label>}
-      <label>Rights holder<input name="holder" defaultValue={asset.creator} required maxLength={180} /></label>
-      <label>Exact grant language<textarea name="grant" rows={3} required minLength={40} maxLength={source === 'public' ? 1100 : 3000} /></label>
-      {source !== 'public' && <>
-        <p className="note">Paste the rights holder’s reply naming this image, the brand and permitted use. The reply stays in Studio.</p>
-        <label>Public credit<input name="attribution" required maxLength={230} /></label>
-        <div className="form-columns"><label>Received<input name="receivedOn" type="date" required /></label>
-          <label>Expires <span className="note">if applicable</span><input name="expiresOn" type="date" /></label></div>
-        <label className="check"><input name="paid" type="checkbox" /> The grant expressly includes paid Instagram promotion</label>
-        <label className="check"><input name="verifiedSender" type="checkbox" required /> I confirmed the sender controls the rights to this exact image.</label>
-      </>}
-      <button className="button" disabled={submitting}>Check permission</button>
-    </form>}
-  </div>;
 }
 
 function ManualPhoto({ disabled, close, onSubmit }: { disabled: boolean; close: () => void; onSubmit: (form: FormData) => Promise<void> }) {

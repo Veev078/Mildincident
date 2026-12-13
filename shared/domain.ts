@@ -150,7 +150,8 @@ export const visualMedia = {
   design: 'Design sketch or render', evidence: 'Map or evidence graphic',
 } as const;
 export type VisualMedia = keyof typeof visualMedia;
-export type VisualRelation = { role: 'primary' | 'supporting' | 'reference'; subject: string; basis: string };
+export type VisualRelation = { role: 'primary' | 'supporting' | 'reference'; subject: string; basis: string;
+  contribution?: 'documentary' | 'context' | 'culture' | 'comparison' | 'illustration'; };
 
 export const contentLanguages = { en: 'English', 'pt-BR': 'Português (Brasil)', es: 'Español', fr: 'Français' } as const;
 export const languageSchema = z.enum(['en', 'pt-BR', 'es', 'fr']);
@@ -227,6 +228,7 @@ export type PhotoEvidence = {
   pageContextOnly?: boolean;
   verifiedContext?: string;
   sourceTitle?: string;
+  articleFrame?: { caption: string; context: string; publishedOn: string };
   productionTitle?: string;
   visualType?: VisualMedia;
   visualRelation?: VisualRelation;

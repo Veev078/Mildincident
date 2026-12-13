@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { presets } from '../server/config.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { PublicHttp } from '../server/providers/http.ts';
-import { channelItems, flickrOriginal, sceneContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries, preserveArtworkRights, rankImageResults } from '../server/providers/sources.ts';
+import { channelItems, flickrOriginal, sceneContext, publisherFrameContext, visualSearchPlan, identify, OriginalSources, orderPhotoCandidates, parseManifest, parseOriginalPage, photoQueries, preserveArtworkRights, rankImageResults } from '../server/providers/sources.ts';
 import { canPreview, imageRights, ownedUploadRights } from '../server/rights.ts';
 
 const [idea] = fixtureIdeas(presets[0], '', []);
@@ -11,6 +11,46 @@ const creator = 'Nina Ferreira';
 const source = 'https://studio.example.org/works/tela-da-noite';
 const deed = 'https://creativecommons.org/licenses/by/4.0/deed.pt-br';
 const script = (value: unknown) => '<script type="application/ld+json">' + JSON.stringify(value) + '</script>';
+
+test('a bylined article establishes the context of a frame without inventing its date or permission', () => {
+  const url = 'https://culture.example.org/report/match-day-flags';
+  const event = { ...idea, kind: 'event' as const, subject: 'Bandeiras da Copa em Vila do Arco', place: 'Vila do Arco, Brasil',
+    date: '2026-06-18', aliases: [], sources: [{ url, title: 'Bandeiras da Copa em Vila do Arco', evidence: 'A report from the neighborhood.' }] };
+  const frames = parseOriginalPage('<title>Bandeiras da Copa em Vila do Arco</title>' + script({ '@type': 'NewsArticle',
+    headline: 'Bandeiras da Copa em Vila do Arco', datePublished: '2026-06-18T10:00:00Z', author: { name: 'Article writer' } }) +
+    '<article><p>Em Vila do Arco, moradores decoraram escadarias para o jogo.</p>' +
+    '<figure><img src="stairway.jpg" alt="Escadaria pintada"><figcaption>Escadaria pintada para o jogo — Foto: Inês Vale</figcaption></figure>' +
+    '<figure><img src="flags.jpg" alt="Bandeiras no bairro"><figcaption>Bandeiras preparadas pelos vizinhos</figcaption></figure>' +
+    '<figure><img src="archive.jpg" alt="Bandeiras de arquivo"><figcaption>Foto de arquivo — Foto: Inês Vale</figcaption></figure>' +
+    '<aside><figure><img src="elsewhere.jpg" alt="From an adjacent article"><figcaption>Foto: Inês Vale</figcaption></figure></aside></article>', url);
+  assert.equal(frames.length, 3);
+  const [credited, uncredited, archive] = frames;
+  assert.equal(credited.creator, 'Inês Vale');
+  assert.equal(credited.date, '');
+  assert.equal(credited.articleFrame?.publishedOn, '2026-06-18');
+  assert.match(credited.articleFrame?.caption || '', /Escadaria pintada/);
+  assert.equal(publisherFrameContext(event, credited), 'Vila do Arco');
+  assert.equal(publisherFrameContext(event, archive), undefined);
+  assert.equal(publisherFrameContext(event, uncredited), undefined);
+  assert.equal(publisherFrameContext({ ...event, place: 'Vila da Barra' }, credited), undefined);
+  assert.equal(publisherFrameContext({ ...event, date: '2018-06-18' }, credited), undefined);
+  assert.equal(publisherFrameContext({ ...event, kind: 'artwork', subject: 'Bandeiras, a documentary' }, credited), undefined);
+  const verified = { ...credited, relevance: 'contextual' as const, vision: true, verifiedContext: 'Vila do Arco', fileState: 'verified' as const };
+  assert.equal(canPreview(verified), false);
+  assert.equal(imageRights(verified, true).status, 'research');
+});
+
+test('item-scoped CC BY-ND 4.0 permits a full-frame preview while Instagram export requires separate terms', () => {
+  const [original] = parseOriginalPage(script({ '@type': 'ImageObject', contentUrl: '/exact.jpg', name: 'Photo of a staircase', creator,
+    license: 'https://creativecommons.org/licenses/by-nd/4.0/deed.pt-br' }), source);
+  const photo = { ...original, vision: true, fileState: 'verified' as const, relevance: 'exact' as const };
+  assert.equal(canPreview(photo), true);
+  assert.equal(canPreview({ ...photo, creator: '' }), false);
+  assert.equal(canPreview({ ...photo, rights: { ...photo.rights, kind: 'lead' } }), false);
+  assert.equal(canPreview({ ...photo, rights: { ...photo.rights, flags: ['Separate permission required'] } }), false);
+  assert.equal(imageRights(photo, true).edits, false);
+  assert.match(imageRights(photo, true).reason, /unmodified reproduction with credit/);
+});
 
 test('a direct publication channel supplies item links without pulling navigation or syndication', () => {
   const items = channelItems('<main><article><h2><a href="/ideas/the-old-weather-dial">The weather dial people built at home</a></h2>' +

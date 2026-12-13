@@ -222,7 +222,7 @@ test('explicit preparation retry searches after a completed zero-yield run and k
   await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: candidate.revision });
   const empty = await checked<Workspace>(path + '/photos', 'POST', { direction: '' });
   assert.equal(empty.photoResearch?.state, 'complete');
-  assert.equal(empty.photoResearch?.engine, 6);
+  assert.equal(empty.photoResearch?.engine, 7);
   const edited = await checked<Workspace>(path, 'PATCH', { revision: empty.story.revision, caption: 'Keep this draft text.' });
   const selected = await checked<Workspace>(path + '/music', 'PUT', { revision: edited.story.revision, kind: 'none' });
   let current = await checked<Workspace>(path + '/prepare', 'POST', { revision: selected.story.revision, retryPhotos: true });
@@ -956,7 +956,7 @@ test('Prepare expands a seeded photo library and preserves a selected crop and m
     current = await checked<Workspace>(path);
   }
   assert.equal(current.photoResearch?.state, 'complete');
-  assert.equal(current.photoResearch?.engine, 6);
+  assert.equal(current.photoResearch?.engine, 7);
   assert.ok(current.assets.some(asset => asset.id !== choice.slides[0].id && asset.hasImage && asset.eligibility.status === 'ready'));
   assert.deepEqual(current.story.media, choice);
   assert.equal(current.story.caption, 'My manual copy.');

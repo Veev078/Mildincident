@@ -25,6 +25,7 @@ export function visualLibrarySection(asset: Asset): VisualLibrarySection | 'diag
 }
 
 function suggestedCrop(asset: Asset, frame: Media['frame']) {
+  if (!asset.eligibility.edits) return { x: 50, y: 50, fit: 'contain' as const };
   if (asset.fileState !== 'native' && ['print', 'illustration', 'digital', 'social', 'evidence'].includes(asset.visualType || '')) {
     return { x: 50, y: 50, fit: 'contain' as const };
   }
@@ -46,15 +47,24 @@ function editorialScore(asset: Asset) {
   return asset.visualScore - (procedural ? 2 : 0);
 }
 
+function repeatsFrame(existing: Asset, candidate: Asset) {
+  if (existing.id === candidate.id || Boolean(existing.imageUrl && existing.imageUrl === candidate.imageUrl)) return true;
+  const detail = (candidate.visualDetail || '').trim().toLowerCase();
+  return detail.length >= 24 && detail === (existing.visualDetail || '').trim().toLowerCase() && existing.viewpoint === candidate.viewpoint &&
+    !candidate.catalogueItem;
+}
+
 function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) {
   const shortlisted = assets.filter(asset => asset.visualRelation?.role !== 'reference' &&
     (kind === 'ready' ? asset.eligibility.status === 'ready' && asset.hasImage :
       plannableVisual(asset) && verifiedVisual(asset) && asset.visualScore >= 5) &&
-    (asset.relevance === 'exact' || (kind === 'working' || Boolean(asset.verifiedContext)) && !idea?.commission?.items.length));
+    (asset.relevance === 'exact' || Boolean(asset.verifiedContext) && !idea?.commission?.items.length));
   shortlisted.sort((a, b) => kind === 'ready'
     ? Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore
     : editorialScore(b) - editorialScore(a) || Number(b.hasPreview ?? b.hasImage) - Number(a.hasPreview ?? a.hasImage));
-  return shortlisted;
+  const distinct: Asset[] = [];
+  for (const asset of shortlisted) if (!distinct.some(existing => repeatsFrame(existing, asset))) distinct.push(asset);
+  return distinct;
 }
 
 export function suggestedCovers(assets: Asset[], frame: Media['frame'], idea?: Idea, kind: SequenceKind = 'ready'): Media['slides'] {
@@ -110,7 +120,12 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
       (photo.sourceName !== cover.sourceName || photo.visualDetail && cover.visualDetail && photo.visualDetail !== cover.visualDetail));
     if (alternate) sequence.push(alternate);
   }
-  return { frame, slides: sequence.slice(0, 5).map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) })) };
+  // End on a specific visual observation where a stronger detail or closing frame exists.
+  const limit = sequence.length >= 6 && sequence[5].visualScore >= 7 ? 6 : 5;
+  const paced = sequence.slice(0, limit);
+  const close = paced.findLastIndex((asset, index) => index > 1 && asset.viewpoint === 'detail' && editorialScore(asset) >= 6);
+  if (close > 1 && close < paced.length - 1) paced.push(...paced.splice(close, 1));
+  return { frame, slides: paced.map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) })) };
 }
 
 export function sequenceNotes(media: Media, assets: Asset[]) {

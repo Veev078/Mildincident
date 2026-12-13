@@ -29,7 +29,8 @@ test('compose, save and reopen a mixed carousel with a server-rendered cover and
   expect((await page.request.post(path + '/photos', { headers, data: { direction: '' } })).ok()).toBeTruthy();
   await page.goto('/studio/' + story.id);
   await expect(page.getByText('A wire frame threw a hard-edged shadow across the wall of the workshop. The shadow moved with the light.')).toBeVisible();
-  await page.getByRole('button', { name: 'Use suggested sequence' }).click();
+  await page.getByRole('button', { name: /^Ready to publish \d/ }).click();
+  await page.getByRole('button', { name: 'Apply recommended sequence' }).click();
   await expect(page.locator('.stage img')).toBeVisible();
   await capture(page, 'photography-only-fixture');
   await page.getByText('Slide design', { exact: true }).click();
