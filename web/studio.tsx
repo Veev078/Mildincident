@@ -164,7 +164,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const blocker = chosen.find(asset => !asset.hasImage || asset.eligibility.status !== 'ready');
   const sequence = suggestedSequence(assets, media.frame, bundle?.story.idea);
   const working = suggestedSequence(assets, media.frame, bundle?.story.idea, 'working');
-  const useWorkingGuide = tab !== 'ready' && working.slides.some(slide => !ready.some(asset => asset.id === slide.id));
+  const useWorkingGuide = (tab === 'permission' || tab !== 'ready' && !sequence.slides.length) &&
+    working.slides.some(slide => !ready.some(asset => asset.id === slide.id));
   const guide = useWorkingGuide ? working : sequence;
   const recommended = sequenceNotes(guide, assets);
   const coverOptions = suggestedCovers(assets, media.frame, bundle?.story.idea, useWorkingGuide ? 'working' : 'ready');
@@ -309,7 +310,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   function undoSelection() {
     const prior = history.at(-1);
     if (!prior) return;
-    setMedia(prior.media);
+    setMedia({ ...media, slides: prior.media.slides.map(slide => media.slides.find(current => current.id === slide.id) || slide) });
     setFocusOn(prior.focus);
     setHistory(current => current.slice(0, -1));
     setReplacing(undefined);
@@ -321,7 +322,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   function choosePhoto(asset: Asset) {
     if (locked) return;
     const index = media.slides.findIndex(slide => slide.id === asset.id);
-    if ((!replacing && index >= 0)) return remove(index);
+    if (!replacing && index >= 0) return remove(index);
     if (!plannableVisual(asset)) return;
     if (replacing) {
       const target = media.slides.findIndex(slide => slide.id === replacing);

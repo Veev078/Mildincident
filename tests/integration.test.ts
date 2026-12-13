@@ -247,6 +247,35 @@ test('explicit preparation retry searches after a completed zero-yield run and k
   assert.equal(music.mock.calls.length, 0);
 });
 
+test('preparing with a permitted research preview saves a working carousel without enabling export', async t => {
+  const original = await sharp({ create: { width: 1200, height: 850, channels: 3, background: '#9e593c' } }).jpeg().toBuffer();
+  const preview = await thumbnail(original);
+  class ResearchEditorial extends FixtureEditorial {
+    override async photos(story: Story) {
+      const lead = { ...fixturePhoto(story.idea, 0), vision: true, fileState: 'verified' as const };
+      lead.rights = { ...lead.rights, license: 'https://creativecommons.org/licenses/by-nd/4.0/' };
+      const inspected = await inspectImage(original, lead);
+      return { assets: [{ ...inspected, bytes: null, preview }], feedback: { queries: [], examined: 1, duplicates: 0, unavailable: [] } };
+    }
+  }
+  const { checked, call, login } = await setup(t, true, new ResearchEditorial());
+  await login();
+  const [candidate] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + candidate.id;
+  const approved = await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: candidate.revision });
+  let current = await checked<Workspace>(path + '/prepare', 'POST', { revision: approved.story.revision, retryPhotos: true });
+  for (let i = 0; i < 80 && preparationActive(current.story.creative.preparation); i++) {
+    await setTimeout(50);
+    current = await checked<Workspace>(path);
+  }
+  assert.match(current.story.creative.preparation?.steps.photos.message || '', /working carousel is saved/);
+  const [slide] = current.story.media.slides;
+  assert.equal(slide.fit, 'contain');
+  assert.equal((await call(path + '/assets/' + slide.id + '/thumbnail')).status, 200);
+  assert.equal((await call(path + '/render-slide', 'POST', { frame: 'portrait', slide })).status, 422);
+  assert.equal((await call(path + '/draft', 'POST', { approve: true, revision: current.story.revision })).status, 422);
+});
+
 test('creator-owned local uploads are ready with credit and private thumbnails without an original URL', async t => {
   const { call, login, checked } = await setup(t);
   await login();

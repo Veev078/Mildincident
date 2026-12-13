@@ -48,7 +48,7 @@ function editorialScore(asset: Asset) {
 }
 
 function repeatsFrame(existing: Asset, candidate: Asset) {
-  if (existing.id === candidate.id || Boolean(existing.imageUrl && existing.imageUrl === candidate.imageUrl)) return true;
+  if (existing.id === candidate.id) return true;
   const detail = (candidate.visualDetail || '').trim().toLowerCase();
   return detail.length >= 24 && detail === (existing.visualDetail || '').trim().toLowerCase() && existing.viewpoint === candidate.viewpoint &&
     !candidate.catalogueItem;
@@ -58,7 +58,7 @@ function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) 
   const shortlisted = assets.filter(asset => asset.visualRelation?.role !== 'reference' &&
     (kind === 'ready' ? asset.eligibility.status === 'ready' && asset.hasImage :
       plannableVisual(asset) && verifiedVisual(asset) && asset.visualScore >= 5) &&
-    (asset.relevance === 'exact' || Boolean(asset.verifiedContext) && !idea?.commission?.items.length));
+    (asset.relevance === 'exact' || (kind === 'working' || Boolean(asset.verifiedContext)) && !idea?.commission?.items.length));
   shortlisted.sort((a, b) => kind === 'ready'
     ? Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore
     : editorialScore(b) - editorialScore(a) || Number(b.hasPreview ?? b.hasImage) - Number(a.hasPreview ?? a.hasImage));
