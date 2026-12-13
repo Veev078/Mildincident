@@ -57,7 +57,7 @@ function sendImage(res: Response, bytes: Buffer) {
     };
     res.once('finish', complete);
     res.once('close', complete);
-    res.type('jpeg').send(bytes);
+    res.set('Cache-Control', 'private, no-cache').type('jpeg').send(bytes);
   });
 }
 
@@ -112,7 +112,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.delete('/api/session', (_req, res) => { auth.logout(res); });
   app.get('/api/verification/carousel/:file', (req, res) => {
     const file = String(req.params.file);
-    if (process.env.MI_RENDER_STAGING !== '1' || !/^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9]|v3[34]-(?:global|brasil)-[12]-[1-9]|v35-(?:passinho|copo|brasil)-[12]-[1-9])\.jpg$/.test(file)) return res.sendStatus(404);
+    if (process.env.MI_RENDER_STAGING !== '1' || !/^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9]|v3[34]-(?:global|brasil)-[12]-[1-9]|v35-(?:passinho|copo|brasil)-[12]-[1-9]|working-football)\.jpg$/.test(file)) return res.sendStatus(404);
     const path = resolve(dirname(config.databasePath), '.mildincident-v31-photo-proof', file);
     if (!existsSync(path)) return res.sendStatus(404);
     res.sendFile(path);
@@ -362,25 +362,26 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   });
   app.post(storyRoute + '/photos', async (req, res) => {
     const story = studioStory(req);
-    const { direction, like, background } = z.object({ direction: directionSchema, like: identifier.optional(), background: z.boolean().optional() }).strict().parse(req.body);
+    const { direction, like, background, retry } = z.object({ direction: directionSchema, like: identifier.optional(),
+      background: z.boolean().optional(), retry: z.boolean().optional() }).strict().parse(req.body);
     const example = like ? publicAsset(store.asset(story.id, like, false)) : undefined;
     if (background) {
       if (production.photoResearch(story)?.state !== 'running') {
-        void production.photos(story, direction, example).catch(error => {
+        void production.photos(story, direction, example, 'research', retry).catch(error => {
           if (!(error instanceof AppError)) console.error(JSON.stringify({ event: 'photo_research_interrupted' }));
         });
       }
       res.status(202).json(workspace(req));
       return;
     }
-    const feedback = await production.photos(story, direction, example);
+    const feedback = await production.photos(story, direction, example, 'research', retry);
     res.json({ ...workspace(req), feedback });
   });
 
   app.post(storyRoute + '/prepare', (req, res) => {
     const story = studioStory(req);
-    const body = z.object({ revision }).strict().parse(req.body);
-    production.begin(story, body.revision);
+    const body = z.object({ revision, retryPhotos: z.boolean().optional() }).strict().parse(req.body);
+    production.begin(story, body.revision, body.retryPhotos);
     res.status(202).json(workspace(req));
   });
 

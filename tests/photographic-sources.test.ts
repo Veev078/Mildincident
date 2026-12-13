@@ -553,7 +553,9 @@ test('compact local catalogue search recovers a named original when the API gate
   });
   t.mock.method(http, 'get', async (url: string) => ({
     url, contentType: 'text/html', bytes: Buffer.from(url.startsWith(landing)
-      ? '<main><div id="file"><a href="' + file + '">Original file</a></div><div class="licensetpl"><a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a></div></main>'
+      ? '<main><div id="file"><a href="' + file + '">Original file</a></div><table><tr><td id="fileinfotpl_aut">Author</td><td>Original Photographer</td></tr>' +
+        '<tr><td id="fileinfotpl_date">Date</td><td><time datetime="2008-02-14">14 February 2008</time></td></tr></table>' +
+        '<div class="licensetpl"><span class="licensetpl_link">https://creativecommons.org/licenses/by/2.0</span></div></main>'
       : '<main><div class="mw-search-result-heading"><a href="' + landing + '">Named original</a></div></main>'),
   }));
   const idea = { title: 'The orange shape on the street', subject: 'Brazilian public payphone hood', aliases: ['Public telephone design of the 1970s', 'Orelhão'],
@@ -563,6 +565,9 @@ test('compact local catalogue search recovers a named original when the API gate
   assert.equal(seen[0], '"Orelhão"');
   assert.equal(results.length, 1);
   assert.equal(results[0].imageUrl, file);
+  assert.equal(results[0].creator, 'Original Photographer');
+  assert.equal(results[0].date, '2008-02-14');
+  assert.match(results[0].rights.license, /\/by\/2.0/);
   assert.equal(imageRights({ ...results[0], relevance: 'exact' }, true).status, 'ready');
 });
 

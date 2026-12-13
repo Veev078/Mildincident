@@ -57,8 +57,14 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await excluded.click();
   await page.getByRole('button', { name: /^Permission needed \d/ }).click();
   await expect(page.locator('.photo-grid .photo-card')).toHaveCount(1);
+  await expect(page.getByText(/^Working sequence ·/)).toBeVisible();
   await screenshot('photo-research-fixture');
   await page.getByRole('button', { name: 'Preview in carousel' }).click();
+  await expect(page.getByText('Working draft', { exact: true })).toBeVisible();
+  await expect(page.locator('.stage img')).toHaveAttribute('src', /\/thumbnail$/);
+  await expect(page.getByRole('link', { name: 'Download slide' })).toHaveCount(0);
+  await expect(page.getByText('Draft a permission request', { exact: true })).toBeVisible();
+  await screenshot('working-draft-fixture');
   await expect(page.getByRole('button', { name: 'Approve & send draft' })).toBeDisabled();
   await page.getByRole('button', { name: 'Replace with a ready photo' }).click();
   await page.getByRole('button', { name: 'View slide 1' }).click();

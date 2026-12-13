@@ -310,5 +310,5 @@ export type ResearchFeedback = {
     contextual?: number; reuseBlocked?: number; rejected?: number; visualIndexMatches?: number; variantFetches?: number;
     catalogueMatches?: number; elapsedMs?: number; candidateRecords?: number;
     matchingRecords?: number; skippedSmall?: number; knownFiles?: number; origins?: number; supporting?: number;
-    references?: number; noOriginal?: number; lowVisualQuality?: number };
+    references?: number; noOriginal?: number; lowVisualQuality?: number; previewWithheld?: number; contextOnly?: number };
 };

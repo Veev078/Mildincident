@@ -2,11 +2,23 @@ import type { Asset, Idea, Media, MusicChoice } from './domain.ts';
 
 export type VisualLibrarySection = 'ready' | 'permission' | 'research' | 'unavailable';
 
+export function verifiedVisual(asset: Asset) {
+  return (asset.relevance === 'exact' && (asset.vision || asset.hasImage)) ||
+    (asset.relevance === 'contextual' && asset.vision);
+}
+
+export function plannableVisual(asset: Asset) {
+  if (asset.relevance === 'rejected' || asset.visualRelation?.role === 'reference') return false;
+  if (asset.hasImage && asset.eligibility.status === 'ready') return true;
+  if (asset.pageContextOnly) return asset.fileState === 'source-only' && asset.source.startsWith('https://');
+  return verifiedVisual(asset) && (Boolean(asset.hasPreview) || asset.source.startsWith('https://'));
+}
+
 export function visualLibrarySection(asset: Asset): VisualLibrarySection | 'diagnostics' {
   if (asset.relevance === 'rejected') return 'diagnostics';
   if (asset.eligibility.status === 'ready' && asset.hasImage) return 'ready';
   if (asset.fileState === 'unavailable') return 'unavailable';
-  const confirmed = asset.relevance === 'exact' || asset.relevance === 'contextual' && asset.vision && Boolean(asset.verifiedContext);
+  const confirmed = verifiedVisual(asset) && (asset.relevance === 'exact' || Boolean(asset.verifiedContext));
   if (confirmed && (asset.fileState === 'verified' || asset.fileState === 'native' || asset.hasImage) &&
       asset.visualRelation?.role !== 'reference') return 'permission';
   return 'research';
@@ -25,17 +37,26 @@ function suggestedCrop(asset: Asset, frame: Media['frame']) {
   return ratio > target ? { x: offset(focus.x, target / ratio), y: 50 } : { x: 50, y: offset(focus.y, ratio / target) };
 }
 
-function photoPool(assets: Asset[], idea?: Idea) {
-  return assets.filter(asset => asset.eligibility.status === 'ready' && asset.hasImage && asset.visualRelation?.role !== 'reference' &&
-    (asset.relevance === 'exact' || Boolean(asset.verifiedContext) && !idea?.commission?.items.length))
-    .sort((a, b) => Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore);
+type SequenceKind = 'ready' | 'working';
+
+function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) {
+  const shortlisted = assets.filter(asset => asset.visualRelation?.role !== 'reference' &&
+    (kind === 'ready' ? asset.eligibility.status === 'ready' && asset.hasImage :
+      plannableVisual(asset) && verifiedVisual(asset) && asset.visualScore >= 5) &&
+    (asset.relevance === 'exact' || (kind === 'working' || Boolean(asset.verifiedContext)) && !idea?.commission?.items.length));
+  shortlisted.sort((a, b) => kind === 'ready'
+    ? Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore
+    : Number(b.hasPreview ?? b.hasImage) - Number(a.hasPreview ?? a.hasImage) || b.visualScore - a.visualScore);
+  return shortlisted;
 }
 
-export function suggestedCovers(assets: Asset[], frame: Media['frame'], idea?: Idea): Media['slides'] {
-  const ranked = photoPool(assets, idea);
+export function suggestedCovers(assets: Asset[], frame: Media['frame'], idea?: Idea, kind: SequenceKind = 'ready'): Media['slides'] {
+  const ranked = photoPool(assets, idea, kind);
   if (!ranked.length) return [];
-  const primary = ranked.filter(photo => photo.relevance === 'exact' && photo.visualRelation?.role !== 'supporting');
-  const options = primary.length ? primary : ranked;
+  const visible = kind === 'working' ? ranked.filter(photo => photo.hasPreview || photo.hasImage) : ranked;
+  const leadPool = visible.length ? visible : ranked;
+  const primary = leadPool.filter(photo => photo.relevance === 'exact' && photo.visualRelation?.role !== 'supporting');
+  const options = primary.length ? primary : leadPool;
   const viewpoints = idea?.commission?.format === 'visual-mystery' || idea?.commission?.format === 'hidden-detail'
     ? ['detail', 'document'] : idea?.kind === 'place' ? ['establishing view'] : ['portrait', 'establishing view'];
   const cover = options.find(photo => viewpoints.includes(photo.viewpoint) && photo.visualScore >= options[0].visualScore - 1) ?? options[0];
@@ -44,9 +65,9 @@ export function suggestedCovers(assets: Asset[], frame: Media['frame'], idea?: I
   return [cover, ...alternatives.slice(0, 2)].map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) }));
 }
 
-export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?: Idea): Media {
-  const ranked = photoPool(assets, idea);
-  const lead = suggestedCovers(assets, frame, idea)[0];
+export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?: Idea, kind: SequenceKind = 'ready'): Media {
+  const ranked = photoPool(assets, idea, kind);
+  const lead = suggestedCovers(assets, frame, idea, kind)[0];
   const cover = ranked.find(photo => photo.id === lead?.id);
   if (!cover) return { frame, slides: [] };
   const sequence = [cover];
@@ -97,7 +118,8 @@ export function sequenceNotes(media: Media, assets: Asset[]) {
       asset.catalogueItem && asset.documentedCollection ? 'A distinct leaf from the original collection.' : asset.viewpoint === 'detail' ? 'Brings the specific detail up close.' :
       asset.viewpoint === 'document' ? 'Adds a photographed record or original artifact.' :
       asset.viewpoint === 'establishing view' ? 'Shows the subject in its wider setting.' :
-      asset.viewpoint === 'portrait' ? 'Puts the person at the center of the sequence.' : 'Offers another documented view of the subject.';
+      asset.viewpoint === 'portrait' ? 'Puts the person at the center of the sequence.' : asset.relevance === 'contextual'
+        ? 'Shows surrounding context. The exact event or subject is unconfirmed.' : 'Offers another documented view of the subject.';
     const treatment = asset.medium === 'digital-artifact' || slide.fit === 'contain' ? 'Keep the full original frame visible.' :
       isLead && asset.visualScore >= 7 ? 'Try the image alone. Add a short headline if the subject needs naming.' :
       asset.viewpoint === 'document' ? 'A short label can identify the record and its date.' : '';

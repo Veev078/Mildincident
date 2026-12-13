@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { presets } from '../server/config.ts';
 import { editorialResolution, inspectImage, nearDuplicate, renderSlide } from '../server/images.ts';
 import { recordCreatorGrant } from '../server/creator-rights.ts';
-import { imageRights, prepareCaption } from '../server/rights.ts';
+import { canPreview, imageRights, prepareCaption } from '../server/rights.ts';
 import { fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
 import { publicAddress, publicUrl } from '../server/providers/http.ts';
 import { classify, parseOriginalPage, photoQueries } from '../server/providers/sources.ts';
@@ -33,6 +33,13 @@ test('automatic reuse recognizes item CC0 and CC BY with specific credits; index
 test('ShareAlike documents a source while a separate Instagram grant must explicitly cover platform rights', () => {
   const original = { ...sample(), creator: 'Ana Ferreira', vision: true, fileState: 'verified' as const };
   const photo = { ...original, rights: { ...original.rights, license: 'https://creativecommons.org/licenses/by-sa/4.0/' } };
+  assert.equal(canPreview(photo), true);
+  assert.equal(canPreview({ ...photo, creator: '' }), false);
+  assert.equal(canPreview({ ...photo, rights: { ...photo.rights, kind: 'lead' } }), false);
+  assert.equal(canPreview({ ...photo, rights: { ...photo.rights, flags: ['Third-party rights'] } }), false);
+  assert.equal(canPreview({ ...photo, rights: { ...photo.rights, license: 'https://creativecommons.org/licenses/by-nc-sa/4.0/' } }), false);
+  assert.equal(canPreview({ ...photo, rights: { ...photo.rights, license: 'https://creativecommons.org/licenses/by-sa/2.0/' } }), true);
+  assert.equal(canPreview({ ...photo, rights: { ...photo.rights, checkedAt: '2000-01-01T00:00:00Z' } }), false);
   assert.match(imageRights(photo, true).reason, /Adaptations require a compatible license/);
   const checksum = 'a'.repeat(64);
   const input = { kind: 'private' as const, channel: 'email' as const, holder: photo.creator, attribution: 'Photo by Ana Ferreira',

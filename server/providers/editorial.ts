@@ -716,11 +716,15 @@ export class LiveEditorial implements EditorialProvider {
       if (verifiedFile && asset.evidence.visualRelation?.role === 'supporting') stages.supporting = (stages.supporting || 0) + 1;
       else if (verifiedFile && asset.evidence.visualRelation?.role === 'reference') stages.references = (stages.references || 0) + 1;
       else if (verifiedFile && asset.evidence.relevance === 'exact') stages.exact++;
-      if (verifiedFile && asset.evidence.relevance === 'contextual') stages.contextual = (stages.contextual || 0) + 1;
+      if (verifiedFile && asset.evidence.relevance === 'contextual') {
+        stages.contextual = (stages.contextual || 0) + 1;
+        if (!asset.evidence.verifiedContext) stages.contextOnly = (stages.contextOnly || 0) + 1;
+      }
       if (asset.evidence.relevance === 'rejected') stages.rejected = (stages.rejected || 0) + 1;
       if (asset.preview) stages.previews = (stages.previews || 0) + 1;
       if (imageRights(asset.evidence, Boolean(asset.bytes)).status === 'ready') stages.ready++;
-      else if (asset.evidence.visualRelation?.role !== 'reference' && (asset.evidence.fileState === 'verified' || asset.evidence.fileState === 'native')) stages.reuseBlocked = (stages.reuseBlocked || 0) + 1;
+      else if (asset.evidence.visualRelation?.role !== 'reference' && (asset.evidence.fileState === 'verified' || asset.evidence.fileState === 'native') &&
+          (asset.evidence.relevance === 'exact' || Boolean(asset.evidence.verifiedContext))) stages.reuseBlocked = (stages.reuseBlocked || 0) + 1;
       if (trace) {
         const { evidence } = asset;
         const rights = imageRights(evidence, Boolean(asset.bytes));
@@ -905,8 +909,12 @@ export class LiveEditorial implements EditorialProvider {
           image.evidence.matchNote += ` Native file is ${image.width} × ${image.height} pixels.` +
             (native ? ' Shown at native size in the carousel.' : '');
         }
-        if (image.bytes && verifiedImage && canPreview(image.evidence)) image.preview = await thumbnail(image.bytes);
-        if (small && !native || !verifiedImage || imageRights(image.evidence, true).status !== 'ready') image.bytes = null;
+        const ready = verifiedImage && (!small || native) && imageRights(image.evidence, true).status === 'ready';
+        if (image.bytes && verifiedImage) {
+          if (canPreview(image.evidence)) image.preview = await thumbnail(image.bytes);
+          else if (!ready && image.evidence.vision) stages.previewWithheld = (stages.previewWithheld || 0) + 1;
+        }
+        if (!ready) image.bytes = null;
         return image;
         });
       } catch (error) {
@@ -919,8 +927,11 @@ export class LiveEditorial implements EditorialProvider {
       save(inspected);
       onProgress?.(++completed, candidates.length);
     }
-    for (const { photo } of classified.filter(entry => !candidates.includes(entry)).slice(0, 8)) {
-      save(declinedPhoto({ ...stripCandidateHints(photo), fileState: 'unverified' }));
+    for (const entry of classified.filter(entry => !candidates.includes(entry)).slice(0, 8)) {
+      const { photo } = entry;
+      const small = tooSmall(entry);
+      save(declinedPhoto({ ...stripCandidateHints(photo), fileState: small ? 'small' : 'unverified',
+        ...(small && photo.sourceSize ? { originalSize: photo.sourceSize } : {}) }));
     }
     if (stages.pageFailures) unavailable.push(stages.pageFailures + ' original page requests');
     if (stages.imageFailures) unavailable.push(stages.imageFailures + ' image requests or decodes');

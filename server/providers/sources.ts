@@ -615,14 +615,16 @@ function commonsFilePage(html: string, address: string, requested: string): Phot
   const file = $('#file a[href]').first();
   const imageUrl = clean(file.attr('href'), url.href);
   if (!imageUrl || new URL(imageUrl).hostname !== 'upload.wikimedia.org') return null;
-  const licenses = [...new Set($('.licensetpl a[href]').slice(0, 30).toArray().map(node => clean($(node).attr('href'), url.href))
+  const licenses = [...new Set($('.licensetpl a[href], .licensetpl .licensetpl_link').slice(0, 30).toArray()
+    .map(node => clean($(node).attr('href') || $(node).text().trim(), url.href))
     .filter(link => /^https:\/\/creativecommons\.org\/(?:licenses|publicdomain)\//i.test(link)).map(licenseKey))];
   const license = licenses.length === 1 ? licenses[0] : '';
   const description = limited($('#fileinfotpl_desc').closest('tr').children().last().text(), 1500);
   const creator = limited($('#fileinfotpl_aut').closest('tr').children().last().text(), 180);
+  const date = limited($('#fileinfotpl_date').closest('tr').find('time[datetime]').attr('datetime') || '', 100);
   const flags = restrictions(limited($('#fileinfotpl_perm').closest('tr').children().last().text()));
   if (licenses.length > 1) flags.push('The file page has conflicting license declarations.');
-  return evidence(url.href, { imageUrl, title: requested.slice(5, -4), date: '', description, creator },
+  return evidence(url.href, { imageUrl, title: requested.slice(5, -4), date, description, creator },
     license || flags.length ? itemRights(url.href, license, 'The file’s own license block documents these terms.', flags) : undefined);
 }
 

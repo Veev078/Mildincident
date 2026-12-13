@@ -11,13 +11,14 @@ import { createApp } from '../server/app.ts';
 import { configuration, presets, previousPresets } from '../server/config.ts';
 import { Store } from '../server/db.ts';
 import { FixtureDrafts, FixtureEditorial, fixtureIdeas, fixturePhoto } from '../server/providers/fixtures.ts';
-import { inspectImage } from '../server/images.ts';
+import { inspectImage, thumbnail } from '../server/images.ts';
 import { AppError } from '../server/errors.ts';
 import { imageRights, prepareCaption } from '../server/rights.ts';
 import type { PhotoRunOptions } from '../server/providers/types.ts';
 import type { BufferMedia } from '../server/providers/buffer.ts';
 import type { Target } from '../server/config.ts';
 import { preparationActive, type CaptionOptions, type PhotoEvidence, type Preset, type Story, type Workspace } from '../shared/domain.ts';
+import { suggestedSequence } from '../shared/production.ts';
 
 class DraftSpy extends FixtureDrafts {
   creates = 0;
@@ -162,6 +163,88 @@ test('background photo research saves results incrementally and recovers an inte
   const reopened = await checked<Workspace>(path);
   assert.equal(reopened.photoResearch?.state, 'interrupted');
   assert.equal(reopened.assets.length, 1);
+});
+
+test('a working carousel persists permitted thumbnails and verified source placeholders while export stays blocked', async t => {
+  const { call, checked, login, store, drafts } = await setup(t);
+  await login();
+  const [candidate] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + candidate.id;
+  const opened = await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: candidate.revision });
+  const original = await sharp({ create: { width: 1200, height: 850, channels: 3, background: '#ac702f' } }).jpeg().toBuffer();
+  const lead = { ...fixturePhoto(candidate.idea, 0), vision: true, fileState: 'verified' as const };
+  lead.rights = { ...lead.rights, license: 'https://creativecommons.org/licenses/by-sa/4.0/' };
+  const inspected = await inspectImage(original, lead);
+  const preview = await thumbnail(original);
+  const photo = store.addAsset(candidate.id, { ...inspected, bytes: null, preview })!;
+  const source = { ...fixturePhoto(candidate.idea, 1), vision: true, relevance: 'contextual' as const, fileState: 'verified' as const };
+  source.rights = { ...source.rights, kind: 'lead', statement: '', license: '' };
+  const placeholder = store.addAsset(candidate.id, { ...inspected, evidence: source, bytes: null })!;
+  const rejected = store.addAsset(candidate.id, { ...inspected, bytes: null, evidence: {
+    ...source, imageUrl: source.imageUrl + '?other=1', relevance: 'rejected', visualScore: 10,
+  } })!;
+  const options = (await checked<Workspace>(path)).assets;
+  assert.equal(suggestedSequence(options, 'portrait', candidate.idea).slides.length, 0);
+  const working = suggestedSequence(options, 'portrait', candidate.idea, 'working');
+  assert.deepEqual(working.slides.map(slide => slide.id), [photo.id, placeholder.id]);
+  const edited = await checked<Workspace>(path, 'PATCH', { revision: opened.story.revision, media: working, caption: 'My draft caption.' });
+  assert.deepEqual((await checked<Workspace>(path)).story.media, working);
+  const mediaPath = (id: string, size: string) => path + '/assets/' + id + '/' + size;
+  const thumbnailResponse = await call(mediaPath(photo.id, 'thumbnail'));
+  assert.equal(thumbnailResponse.status, 200);
+  assert.equal((await sharp(Buffer.from(await thumbnailResponse.arrayBuffer())).metadata()).width, 384);
+  for (const size of ['original', 'preview']) assert.equal((await call(mediaPath(photo.id, size))).status, 404);
+  assert.equal((await call(mediaPath(placeholder.id, 'thumbnail'))).status, 404);
+  assert.equal((await call(path + '/render-slide', 'POST', { frame: 'portrait', slide: working.slides[0] })).status, 422);
+  assert.equal((await call(path + '/draft', 'POST', { approve: true, revision: edited.story.revision })).status, 422);
+  assert.equal((await call(path, 'PATCH', { revision: edited.story.revision,
+    media: { frame: 'portrait', slides: [{ id: rejected.id, x: 50, y: 50 }] } })).status, 400);
+  assert.equal(drafts.creates, 0);
+  assert.equal(drafts.uploaded.length, 0);
+});
+
+test('explicit preparation retry searches after a completed zero-yield run and keeps caption, music and layout', async t => {
+  let attempts = 0;
+  const bytes = await sharp({ create: { width: 900, height: 750, channels: 3, background: '#286048' } }).jpeg().toBuffer();
+  class RetryEditorial extends FixtureEditorial {
+    override async photos(story: Story) {
+      const assets = ++attempts === 1 ? [] : [await inspectImage(bytes, { ...fixturePhoto(story.idea, 0), fileState: 'verified', vision: true })];
+      return { assets, feedback: { queries: [], examined: 1, duplicates: 0, unavailable: [] } };
+    }
+  }
+  const provider = new RetryEditorial();
+  const writing = t.mock.method(provider, 'write');
+  const music = t.mock.method(provider, 'soundtrack');
+  const { checked, login } = await setup(t, true, provider);
+  await login();
+  const [, candidate] = await checked<Story[]>(brand + '/discover', 'POST', { presetId: 'art-design', direction: '' });
+  const path = brand + '/stories/' + candidate.id;
+  await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: candidate.revision });
+  const empty = await checked<Workspace>(path + '/photos', 'POST', { direction: '' });
+  assert.equal(empty.photoResearch?.state, 'complete');
+  assert.equal(empty.photoResearch?.engine, 5);
+  const edited = await checked<Workspace>(path, 'PATCH', { revision: empty.story.revision, caption: 'Keep this draft text.' });
+  const selected = await checked<Workspace>(path + '/music', 'PUT', { revision: edited.story.revision, kind: 'none' });
+  let current = await checked<Workspace>(path + '/prepare', 'POST', { revision: selected.story.revision, retryPhotos: true });
+  for (let i = 0; i < 80 && preparationActive(current.story.creative.preparation); i++) {
+    await setTimeout(50);
+    current = await checked<Workspace>(path);
+  }
+  assert.equal(attempts, 2);
+  assert.equal(current.story.creative.preparation?.steps.photos.status, 'ready');
+  assert.equal(current.story.caption, 'Keep this draft text.');
+  assert.deepEqual(current.story.creative.music, selected.story.creative.music);
+  const editedFrame = { ...current.story.media, slides: current.story.media.slides.map(slide => ({ ...slide, x: 38 })) };
+  current = await checked<Workspace>(path, 'PATCH', { revision: current.story.revision, media: editedFrame });
+  current = await checked<Workspace>(path + '/prepare', 'POST', { revision: current.story.revision, retryPhotos: true });
+  for (let i = 0; i < 80 && preparationActive(current.story.creative.preparation); i++) {
+    await setTimeout(50);
+    current = await checked<Workspace>(path);
+  }
+  assert.equal(attempts, 3);
+  assert.deepEqual(current.story.media, editedFrame);
+  assert.equal(writing.mock.calls.length, 0);
+  assert.equal(music.mock.calls.length, 0);
 });
 
 test('creator-owned local uploads are ready with credit and private thumbnails without an original URL', async t => {

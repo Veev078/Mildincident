@@ -37,12 +37,18 @@ const currentEvidence = (rights: RightsEvidence) => {
 
 export function canPreview(photo: PhotoEvidence) {
   const { rights } = photo;
-  if (!photo.vision || !['exact', 'contextual'].includes(photo.relevance) || rights.flags.length) return false;
+  if (!photo.vision || photo.pageContextOnly || !['exact', 'contextual'].includes(photo.relevance) || rights.flags.length) return false;
   if (rights.kind === 'private-grant') return imageRights(photo, true).status === 'ready';
   if (!currentEvidence(rights)) return false;
   if (photo.previewAllowed) return true;
   if (rights.kind === 'lead' || !rights.statement) return false;
   const cc = rights.license.match(supportedLicense);
+  const shareAlike = shareAlikeVersion(rights.license);
+  // These grants permit reproducing the original across media. The private, credited
+  // thumbnail preserves the full frame. Instagram's separate terms still apply to export.
+  if (shareAlike && shareAlike !== '1.0' && ['item-record', 'image-object'].includes(rights.kind)) {
+    return Boolean(photo.imageUrl && hasUsableCredit(photo.creator) && photo.creditRole !== 'courtesy');
+  }
   return Boolean((cc && (!cc[4] || (hasUsableCredit(photo.creator) && photo.creditRole !== 'courtesy'))) || (rights.kind === 'permission' && photo.creator && rights.license === 'Documented social reuse'));
 }
 

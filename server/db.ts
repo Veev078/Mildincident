@@ -11,6 +11,7 @@ import { bufferTarget, presets, previousPresets, startingPresets, type Target } 
 import { AppError } from './errors.ts';
 import { sourceHost } from './editorial-selection.ts';
 import { canPreview, imageRights } from './rights.ts';
+import { plannableVisual } from '../shared/production.ts';
 import type { ReferenceDraft, ReferenceEntry } from '../shared/intake.ts';
 import type { Reaction } from '../shared/taste.ts';
 import { TasteStore } from './taste.ts';
@@ -525,10 +526,9 @@ export class Store {
         if (edit.media.slides.some(slide => {
           const item = assets.get(slide.id);
           if (textSlide(slide)) return Boolean(item);
-          return !item?.hasImage || !['exact', 'contextual'].includes(item.relevance) ||
-            Boolean(slide.composition && !item.eligibility.edits);
+          return !item || !plannableVisual(item) || Boolean(slide.composition && !item.eligibility.edits);
         })) {
-          throw new AppError(400, 'invalid_slides', 'Choose photographs with a verified preview from this story.');
+          throw new AppError(400, 'invalid_slides', 'Choose verified visuals or original source placeholders from this story.');
         }
       }
       const idea = { title: edit.title ?? story.idea.title, angle: edit.angle ?? story.idea.angle,

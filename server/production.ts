@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
 import { textSlide, preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type PhotoResearchProgress, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
-import { suggestedSequence } from '../shared/production.ts';
+import { plannableVisual, suggestedSequence, verifiedVisual } from '../shared/production.ts';
 import { now, publicAsset, Store, type AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
 import { nearDuplicate } from './images.ts';
 import type { EditorialProvider } from './providers/types.ts';
 import type { UsageLedger } from './usage-ledger.ts';
+import { canPreview, imageRights } from './rights.ts';
 
 export const rightsOrder = { ready: 0, attention: 1, research: 2 };
 const sameSelection = (a: Story, b: Story) => JSON.stringify(a.media) === JSON.stringify(b.media);
@@ -51,8 +52,11 @@ export class StudioProduction {
       this.store.assertWritable(current);
       const existing = this.store.assetMetadataList(story.id);
       const prior = photo.evidence.imageUrl ? existing.find(asset => asset.imageUrl === photo.evidence.imageUrl) : undefined;
+      const ready = imageRights(photo.evidence, Boolean(photo.bytes)).status === 'ready';
       const duplicate = photo.checksum && existing.some(asset => {
         if (asset.id === prior?.id) return false;
+        // The same photograph can have a documented grant at a different origin.
+        if (ready && asset.eligibility.status !== 'ready') return false;
         if (asset.checksum === photo.checksum) return true;
         const distinctItem = asset.documentedCollection && asset.documentedCollection === photo.evidence.documentedCollection &&
           asset.catalogueItem && photo.evidence.catalogueItem && asset.catalogueItem !== photo.evidence.catalogueItem;
@@ -93,7 +97,7 @@ export class StudioProduction {
     return recovered;
   }
 
-  photos(story: Story, direction: string, example?: PhotoEvidence, mode: 'prepare' | 'research' = 'research') {
+  photos(story: Story, direction: string, example?: PhotoEvidence, mode: 'prepare' | 'research' = 'research', retry = false) {
     this.store.assertWritable(story);
     const job = this.once(story.id + '/photos', () => this.track(story, 'photos', async () => {
       let progress: PhotoResearchProgress = { state: 'running', completed: 0, message: 'Finding original sources.', engine: visualResearchVersion };
@@ -103,7 +107,8 @@ export class StudioProduction {
       };
       record({});
       const known = this.store.assetList(story.id).flatMap(asset => {
-        const recentlyChecked = !direction && asset.vision && (asset.relevance === 'exact' || Boolean(asset.verifiedContext)) &&
+        const recentlyChecked = !retry && !direction && asset.vision && (asset.relevance === 'exact' || Boolean(asset.verifiedContext)) &&
+          (asset.hasPreview || !canPreview(asset)) &&
           ['verified', 'native'].includes(asset.fileState || '') && Date.now() - Date.parse(asset.rights.checkedAt) < 86_400_000;
         return asset.imageUrl && (asset.eligibility.status === 'ready' || recentlyChecked) ? [asset.imageUrl] : [];
       });
@@ -135,14 +140,15 @@ export class StudioProduction {
   }
 
   caption(story: Story, options: CaptionOptions, media: Media = story.media, onComplete?: (cost: OperationCost) => void) {
-    const photos = this.selected({ ...story, media });
-    if (photos.length !== media.slides.filter(slide => !textSlide(slide)).length || photos.some(photo => !photo.hasImage)) {
-      throw new AppError(400, 'caption_photos', 'Choose photographs from this story before requesting a caption.');
+    const selected = this.selected({ ...story, media });
+    if (selected.length !== media.slides.filter(slide => !textSlide(slide)).length || selected.some(photo => !plannableVisual(photo))) {
+      throw new AppError(400, 'caption_photos', 'Choose visuals from this story before requesting a caption.');
     }
+    const photos = selected.filter(photo => verifiedVisual(photo) && (photo.relevance === 'exact' || photo.verifiedContext));
     return this.once(story.id + '/caption', () => this.track(story, 'caption', async () => {
       const result = await this.editorial.write(story, story.preset, { ...options, photos, guidance: this.store.creativeGuidance(story.brandId),
         taste: this.store.tasteContext(story.brandId, story.presetId, 'writing', story.idea.subject + ' ' + story.idea.angle) });
-      return { ...result, basis: photos.length ? 'photos' as const : 'provisional' as const };
+      return { ...result, basis: photos.length && selected.every(photo => photo.eligibility.status === 'ready') ? 'photos' as const : 'provisional' as const };
     }, onComplete));
   }
 
@@ -170,17 +176,23 @@ export class StudioProduction {
     });
   }
 
-  begin(story: Story, revision: number) {
+  begin(story: Story, revision: number, retryPhotos = false) {
     if (this.preparing.has(story.id)) return this.current(story);
     this.store.assertWritable(story, revision);
     const pending: StepState = { status: 'pending', message: 'Waiting' };
+    const previous = story.creative.preparation?.steps;
+    const kept = (name: 'caption' | 'music'): StepState => {
+      const step = previous?.[name];
+      return step && step.status !== 'pending' && step.status !== 'running'
+        ? step : { status: 'kept', message: name === 'caption' ? 'Caption left as saved.' : 'Music left as saved.' };
+    };
     const preparation: Preparation = {
-      id: randomUUID(), steps: { photos: pending, caption: pending, music: pending }, updatedAt: now(),
+      id: randomUUID(), steps: { photos: pending, caption: retryPhotos ? kept('caption') : pending, music: retryPhotos ? kept('music') : pending }, updatedAt: now(),
     };
     this.preparing.add(story.id);
     try {
       const updated = this.store.updateCreative(story.brandId, story.id, creative => ({ ...creative, preparation }));
-      void this.produce(story, preparation.id).catch(error => {
+      void this.produce(story, preparation.id, retryPhotos).catch(error => {
         if (!(error instanceof AppError && error.code === 'handoff_locked')) console.error(JSON.stringify({ event: 'studio_preparation_interrupted' }));
       }).finally(() => { this.preparing.delete(story.id); });
       return updated;
@@ -190,7 +202,7 @@ export class StudioProduction {
     }
   }
 
-  private async produce(story: Story, runId: string) {
+  private async produce(story: Story, runId: string, retryPhotos: boolean) {
     const record = (name: StepName, step: StepState) => this.store.updateCreative(story.brandId, story.id, creative => {
       const job = creative.preparation;
       if (!job || job.id !== runId || (name === 'music' && job.steps.music.status === 'kept')) return creative;
@@ -214,10 +226,10 @@ export class StudioProduction {
       const savedResearch = this.store.photoResearch(story.id);
       const legacyShortfall = savedResearch?.engine !== visualResearchVersion && before.filter(asset => asset.eligibility.status === 'ready').length < 2;
       let interrupted = false;
-      if (openResearch || savedResearch?.state !== 'complete' || legacyShortfall) {
+      if (openResearch || retryPhotos || savedResearch?.state !== 'complete' || legacyShortfall) {
         const seeded = before.find(asset => asset.eligibility.status === 'ready' &&
           (asset.source === current.idea.visuals.coverSource || current.media.slides.some(slide => slide.id === asset.id)));
-        try { await (openResearch || this.photos(current, '', seeded, 'prepare')); }
+        try { await (openResearch || this.photos(current, '', seeded, 'prepare', retryPhotos)); }
         catch (error) {
           if (!picked && !initial.slides.length && !suggestedSequence(this.store.assetList(story.id), current.media.frame, current.idea).slides.length) throw error;
           interrupted = true;
@@ -231,13 +243,17 @@ export class StudioProduction {
         ? 'One cleared image. Find better photos or add a credited original for more options.'
         : ready > 1 ? ready + ' cleared options in Photo research.' : 'Check Photo research for original sources and permission options.';
       if (picked || !sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel. ' + options };
-      if (!media.slides.length) return { status: 'failed', message: library.some(asset => asset.relevance === 'exact')
-        ? 'Matching originals need usable files or documented reuse. Review the source or add a cleared photograph.'
-        : 'No exact original surfaced. Add a credited source or refine the pictured scene or artifact.' };
+      if (!media.slides.length) {
+        const working = suggestedSequence(library, latest.media.frame, latest.idea, 'working');
+        return { status: 'failed', message: working.slides.length
+          ? 'A working sequence is available. Review clearance before exporting.'
+          : 'No cleared original surfaced. Review the source links or add a credited image.' };
+      }
       const slides = [...media.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
       this.store.edit(story.brandId, story.id, latest.revision, { media: { ...media, slides } });
       return { status: 'ready', message: media.slides.length === 1 ? options : media.slides.length + ' images sequenced. ' + options };
     });
+    if (retryPhotos) return;
     await step('caption', async current => {
       if (current.caption.trim() && (current.creative.captionBasis !== 'provisional' || !current.media.slides.some(slide => !textSlide(slide)))) {
         return { status: 'kept', message: 'Kept your saved caption.' };

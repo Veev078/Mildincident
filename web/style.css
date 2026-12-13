@@ -179,6 +179,12 @@ button:disabled:not(.quiet) { opacity: .55; }
   background: #292720; overflow: hidden;
 }
 .stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.stage-working-preview { height: 100%; max-width: 100%; aspect-ratio: 4 / 5; }
+.stage.square .stage-working-preview { aspect-ratio: 1; }
+.stage.landscape .stage-working-preview { aspect-ratio: 1080 / 566; }
+.stage-source { display: grid; justify-items: center; gap: 8px; max-width: 72%; text-align: center; color: #faf5e9; }
+.stage-source > strong { font: 400 clamp(1.25rem, 3vw, 2rem)/1.15 var(--serif); }
+.stage-source a { display: inline-flex; align-items: center; gap: 5px; color: inherit; }
 .stage.landscape { height: clamp(210px, 33vw, 430px); }
 .stage-nav { position: absolute; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid #736c59; background: #2d2b23e8; color: #fffaf3; border-radius: 50%; }
 .stage-nav.prev { left: 12px; }
@@ -190,6 +196,7 @@ button:disabled:not(.quiet) { opacity: .55; }
 .stage-empty .primary svg { color: inherit; }
 .stage-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); border-bottom: 1px solid var(--line); font-size: .75rem; padding: 4px 12px 4px 15px; }
 .stage-caption .button { min-height: 33px; }
+.stage-caption small { display: block; margin-top: 3px; color: var(--muted); }
 .crop-controls { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 12px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); }
 .crop-controls label { display: grid; gap: 5px; font-size: .72rem; }
 .crop-controls select { font-size: .74rem; min-height: 35px; }
@@ -263,6 +270,7 @@ button:disabled:not(.quiet) { opacity: .55; }
 .research-details ul { padding-left: 21px; overflow-wrap: anywhere; }
 .photo-permission { margin-top: 5px; }
 .photo-permission form { width: min(100%, 410px); padding: 4px 0 8px; }
+.photo-permission details label { display: grid; gap: 4px; margin: 6px 0; }
 .photo-permission .button { min-height: 30px; }
 .small-form, .small-form label { display: grid; gap: 7px; min-width: 0; }
 .small-form input, .small-form textarea { font-size: .78rem; }
