@@ -190,6 +190,7 @@ export const preparationBlocksHandoff = (preparation?: Preparation | null) => Bo
 );
 export type Creative = {
   tracks: MusicTrack[]; music: MusicChoice; preparation: Preparation | null; captionBasis?: CaptionBasis;
+  captionForCarousel?: string;
   musicForCarousel?: string;
   savedForLater: boolean; skipReason: string;
 };
@@ -204,6 +205,7 @@ export type RightsEvidence = {
   statement: string;
   flags: string[];
   checkedAt: string;
+  preview?: { scope: 'private-thumbnail'; url: string; statement: string };
   privateGrant?: {
     holder: string; recipient: string; assetHash: string; channel: 'email' | 'direct-message';
     use: 'organic' | 'organic-and-paid'; attribution: string; receivedOn: string; expiresOn: string | null;
@@ -217,6 +219,7 @@ export type PhotoEvidence = {
   creditRole?: 'courtesy';
   creatorContact?: string;
   permissionPendingAt?: string;
+  dismissed?: boolean;
   date: string;
   title: string;
   description: string;
@@ -309,8 +312,10 @@ export type ResearchFeedback = {
   examined: number;
   duplicates: number;
   unavailable: string[];
+  reused?: number;
   shots?: string[];
-  indexes?: Array<{ provider: string; results: number; pages: number; ms: number; outcome: string }>;
+  indexes?: Array<{ provider: string; results: number; pages: number; ms: number; outcome: string;
+    originals?: number; matched?: number; previews?: number; eligible?: number }>;
   stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
     visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number;
     contextual?: number; reuseBlocked?: number; rejected?: number; visualIndexMatches?: number; variantFetches?: number;

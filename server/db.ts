@@ -11,7 +11,7 @@ import { bufferTarget, presets, previousPresets, startingPresets, type Target } 
 import { AppError } from './errors.ts';
 import { sourceHost } from './editorial-selection.ts';
 import { canPreview, imageRights } from './rights.ts';
-import { plannableVisual } from '../shared/production.ts';
+import { musicCarouselKey, plannableVisual } from '../shared/production.ts';
 import type { ReferenceDraft, ReferenceEntry } from '../shared/intake.ts';
 import type { Reaction } from '../shared/taste.ts';
 import { TasteStore } from './taste.ts';
@@ -536,6 +536,7 @@ export class Store {
           ? { commission: { ...story.idea.commission, pitch: edit.angle.slice(0, 460) } } : {}) };
       const creative = { ...story.creative,
         captionBasis: edit.caption === undefined ? story.creative.captionBasis : edit.captionBasis ?? 'manual',
+        captionForCarousel: edit.caption === undefined ? story.creative.captionForCarousel : musicCarouselKey(edit.media ?? story.media),
         music: edit.music ?? story.creative.music,
         savedForLater: edit.decision ? false : edit.savedForLater ?? story.creative.savedForLater,
         skipReason: edit.skipReason ?? story.creative.skipReason };
@@ -663,6 +664,32 @@ export class Store {
 
   assetMetadataList(storyId: string) {
     return this.db.prepare(`SELECT ${assetColumns} FROM assets WHERE story_id=? ORDER BY rowid`).all(storyId).map(assetFrom);
+  }
+
+  *rememberedPhotos(story: Story): Generator<AssetWrite> {
+    const leads = [...story.idea.sources, ...story.idea.visuals.leads].map(source => source.url);
+    if (!leads.length || story.idea.commission?.items.length) return;
+    const rows = this.db.prepare(`SELECT a.id,a.story_id,s.idea FROM assets a JOIN stories s ON s.id=a.story_id
+      WHERE s.brand_id=? AND s.id<>? AND s.status='approved' AND s.trashed_at IS NULL
+      AND a.bytes IS NOT NULL AND json_extract(a.evidence,'$.source') IN (SELECT value FROM json_each(?))
+      AND json_extract(a.evidence,'$.relevance')='exact' AND json_extract(a.evidence,'$.vision')=1
+      AND json_extract(a.evidence,'$.rights.kind') IN ('item-record','image-object')
+      AND coalesce(json_extract(a.evidence,'$.dismissed'),0)=0 ORDER BY a.created_at DESC LIMIT 10`)
+      .all(story.brandId, story.id, JSON.stringify(leads));
+    let reused = 0;
+    const files = new Set<string>();
+    for (const row of rows) {
+      const brief: Idea = JSON.parse(String(row.idea));
+      if (brief.kind !== story.idea.kind || identityPart(brief.subject) !== identityPart(story.idea.subject) ||
+          identityPart(brief.date) !== identityPart(story.idea.date) || identityPart(brief.place) !== identityPart(story.idea.place)) continue;
+      const asset = this.asset(String(row.story_id), String(row.id));
+      if (!asset.imageUrl || !asset.bytes || files.has(asset.imageUrl) || asset.eligibility.status !== 'ready' || !asset.rights.license.startsWith('https://creativecommons.org/')) continue;
+      const { id, bytes, width, height, checksum, perceptualHash, hasImage, hasPreview, eligibility, permissionPendingAt, ...evidence } = asset;
+      const preview = this.assetThumbnail(String(row.story_id), id);
+      files.add(asset.imageUrl);
+      yield { evidence, width, height, checksum, perceptualHash, bytes, preview: preview.stored ? preview.bytes : null };
+      if (++reused === 3) return;
+    }
   }
 
   asset(storyId: string, id: string, withBytes = true) {

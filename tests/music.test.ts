@@ -82,3 +82,23 @@ test('a failed recording can be replaced by an independently verified choice for
   assert.deepEqual(tracks.map(track => track.direction), ['overall', 'cultural', 'contemporary', 'nostalgic', 'contrast']);
   assert.equal(new Set(tracks.map(track => track.artist)).size, 5);
 });
+
+test('music refresh favors a creative fit and skips previous recordings and incidental named artists', async t => {
+  const provider = new MusicBrainz({ async json() { throw new Error('stub catalogue lookup'); } });
+  const find = t.mock.method(provider, 'find', async (lead: TrackLead) => ({
+    ...lead, id: lead.title, year: '', url: 'https://musicbrainz.org/recording/example', source: 'musicbrainz' as const,
+  }));
+  const lead = (artist: string, title: string, direction: TrackLead['direction']): TrackLead =>
+    ({ artist, title, direction, mood: 'Patient rhythm', rationale: 'Leaves room for the closing frame.' });
+  const old = lead('Earlier Artist', 'Already suggested', 'overall');
+  const previous = await find(old);
+  assert.ok(previous);
+  const tracks = await provider.shortlist([
+    old, lead('Named Singer', 'Matching headline', 'overall'), lead('Different Artist', 'A different rhythm', 'overall'),
+    lead('Named Singer', 'A local recording', 'cultural'), lead('Other Named Artist', 'Another literal association', 'contemporary'),
+    lead('New Voice', 'A club recording', 'contemporary'),
+  ], 'BR', { previous: [previous], storyText: 'The article mentions Named Singer and Other Named Artist.' });
+  assert.equal(tracks[0].title, 'A different rhythm');
+  assert.ok(!tracks.some(track => track.title === old.title));
+  assert.equal(tracks.filter(track => ['Named Singer', 'Other Named Artist'].includes(track.artist)).length, 1);
+});

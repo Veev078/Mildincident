@@ -211,6 +211,19 @@ test('a small authentic digital artifact preserves its source and preview eligib
   assert.ok(queries.some(query => query.includes('Tela da Noite') && query.includes('arquivo original captura de tela')));
 });
 
+test('a credited item can permit a private thumbnail while retaining publication and third-party restrictions', () => {
+  const item = { '@type': 'ImageObject', contentUrl: '/press-frame.jpg', name: 'A credited frame', creator,
+    copyrightNotice: 'All rights reserved. Permission required for publication.',
+    usageInfo: 'You may display this image as a thumbnail for private research.' };
+  const photo = (override = {}) => ({ ...parseOriginalPage(script({ ...item, ...override }), source)[0],
+    relevance: 'exact' as const, vision: true, fileState: 'verified' as const });
+  assert.equal(canPreview(photo()), true);
+  assert.equal(imageRights(photo(), true).status, 'attention');
+  assert.equal(canPreview(photo({ copyrightNotice: 'All rights reserved. Copyright held by another photographer.' })), false);
+  assert.equal(canPreview(photo({ usageInfo: 'Thumbnail available. Permission required for private research.' })), false);
+  assert.equal(canPreview({ ...photo(), source: source + '/related' }), false);
+});
+
 test('a named collection and separately credited maker identify a frame without conferring reuse', () => {
   const collection = { ...idea, aliases: [], context: [], kind: 'collection' as const,
     subject: 'Tela da Noite by Nina Ferreira', date: '2003', place: 'Recife' };

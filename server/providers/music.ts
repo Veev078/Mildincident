@@ -43,18 +43,18 @@ export class MusicBrainz {
       const parsed = recording.safeParse(raw);
       return parsed.success ? [parsed.data] : [];
     });
-    for (const candidate of candidates) {
+    const exact = candidates.flatMap(candidate => {
       const credits = candidate['artist-credit'];
       const artist = credits.map(credit => credit.name + (credit.joinphrase || '')).join('');
       const canonical = credits.map(credit => (credit.artist?.name || credit.name) + (credit.joinphrase || '')).join('');
       if (identity(artist, candidate.title) !== identity(lead.artist, lead.title)
-        && identity(canonical, candidate.title) !== identity(lead.artist, lead.title)) continue;
-      return {
+        && identity(canonical, candidate.title) !== identity(lead.artist, lead.title)) return [];
+      return [{
         id: candidate.id, artist, title: candidate.title, year: candidate['first-release-date']?.match(/^\d{4}/)?.[0] || '',
-        mood: lead.mood, rationale: lead.rationale, direction: lead.direction, url: 'https://musicbrainz.org/recording/' + candidate.id, source: 'musicbrainz',
-      };
-    }
-    return null;
+        mood: lead.mood, rationale: lead.rationale, direction: lead.direction, url: 'https://musicbrainz.org/recording/' + candidate.id, source: 'musicbrainz' as const,
+      }];
+    });
+    return exact.sort((a, b) => (a.year || '9999').localeCompare(b.year || '9999'))[0] || null;
   }
 
   async find(lead: TrackLead, market = 'US'): Promise<MusicTrack | null> {
@@ -84,25 +84,41 @@ export class MusicBrainz {
     return null;
   }
 
-  async shortlist(leads: TrackLead[], market?: string) {
-    const candidates = leads.slice(0, 8);
+  async shortlist(leads: TrackLead[], market?: string, options: { previous?: readonly MusicTrack[]; storyText?: string; direction?: string } = {}) {
+    const previous = new Set((options.previous || []).map(track => identity(track.artist, track.title)));
+    const story = ' ' + normalized(options.storyText || '') + ' ';
+    const direction = ' ' + normalized(options.direction || '') + ' ';
+    const literal = (lead: TrackLead) => {
+      const name = normalized(lead.artist);
+      return name.length >= 4 && story.includes(' ' + name + ' ') && !direction.includes(' ' + name + ' ');
+    };
+    const candidates = leads.slice(0, 8).filter(lead => !previous.has(identity(lead.artist, lead.title)));
     const artists = new Set<string>();
     const firstChoices = musicDirections.flatMap(direction => {
-      const lead = candidates.find(candidate => candidate.direction === direction && !artists.has(normalized(candidate.artist)));
+      const matches = candidates.filter(candidate => candidate.direction === direction && !artists.has(normalized(candidate.artist)));
+      const lead = matches.find(candidate => !literal(candidate)) || matches[0];
       if (!lead) return [];
       artists.add(normalized(lead.artist));
       return [lead];
     });
     const tracks: MusicTrack[] = [];
     const seen = new Set<string>();
+    const pickedArtists = new Set<string>();
+    let literalPick = false;
     let failures = 0;
     for (const lead of [...firstChoices, ...candidates.filter(candidate => !firstChoices.includes(candidate))]) {
       const key = identity(lead.artist, lead.title);
-      if (seen.has(key)) continue;
+      const artist = normalized(lead.artist);
+      if (seen.has(key) || pickedArtists.has(artist) || literalPick && literal(lead)) continue;
       seen.add(key);
       try {
         const track = await this.find(lead, market);
-        if (track && !tracks.some(existing => existing.id === track.id || identity(existing.artist, existing.title) === identity(track.artist, track.title))) tracks.push(track);
+        if (track && !previous.has(identity(track.artist, track.title)) && !pickedArtists.has(normalized(track.artist)) &&
+            !tracks.some(existing => existing.id === track.id)) {
+          tracks.push(track);
+          pickedArtists.add(normalized(track.artist));
+          literalPick ||= literal(lead);
+        }
       } catch {
         failures++;
         if (failures >= 2) break;

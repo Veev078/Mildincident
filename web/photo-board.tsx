@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, ExternalLink, Image, Plus, X } from 'lucide-react';
 import { visualMedia, type Asset, type Media, type PermissionInput, type PrivatePermissionInput } from '../shared/domain.ts';
-import { plannableVisual, visualLibrarySection } from '../shared/production.ts';
+import { plannableVisual, visibleVisual, visualLibrarySection, visualRole } from '../shared/production.ts';
 import { allowsUnmodifiedReproduction, shareAlikeVersion } from '../server/rights.ts';
 
 type PermissionRequest = PermissionInput | PrivatePermissionInput;
@@ -14,7 +14,7 @@ export const photoPath = (endpoint: string, asset: Asset, media?: Media) => {
   if (slide?.fit) query.set('fit', slide.fit);
   return base + '/preview?' + query;
 };
-export const hasPreview = (asset: Asset) => asset.hasPreview ?? (asset.hasImage && asset.eligibility.status === 'ready');
+export const hasPreview = visibleVisual;
 
 
 export function AssetImage({ src, alt, lazy = false, style }: { src: string; alt: string; lazy?: boolean; style?: React.CSSProperties }) {
@@ -24,8 +24,10 @@ export function AssetImage({ src, alt, lazy = false, style }: { src: string; alt
 }
 
 function photoStatus(asset: Asset) {
-  if (asset.eligibility.status === 'ready') return 'Ready to publish';
-  if (visualLibrarySection(asset) === 'permission') return 'Permission needed';
+  if (asset.eligibility.status === 'ready') return /CC BY|permission|social reuse/i.test(asset.eligibility.credit)
+    ? 'Attribution required' : 'Ready to publish';
+  if (asset.eligibility.status === 'attention') return 'Review required';
+  if (visualLibrarySection(asset) === 'permission') return 'Permission required';
   return hasPreview(asset) ? 'Research preview' : 'Source reference';
 }
 
@@ -41,8 +43,9 @@ export function PreviewCredit({ asset }: { asset: Asset }) {
     {license && <> · <a href={asset.rights.license} target="_blank" rel="noreferrer">{license}</a></>}</>;
 }
 
-export function PhotoTile({ asset, endpoint, selected, disabled, recommended, replacing, toggle, inspect }: {
+export function PhotoTile({ asset, endpoint, selected, slot, disabled, recommended, replacing, toggle, inspect }: {
   asset: Asset; endpoint: string; selected: boolean; disabled: boolean; recommended: boolean; replacing: boolean;
+  slot?: number;
   toggle: () => void; inspect: () => void;
 }) {
   const preview = hasPreview(asset);
@@ -54,24 +57,29 @@ export function PhotoTile({ asset, endpoint, selected, disabled, recommended, re
         {preview ? <AssetImage src={photoPath(endpoint, asset)} alt={asset.title} lazy />
           : <span className="board-placeholder"><Image size={23} aria-hidden="true" /><span>Source only</span><strong>{asset.sourceName}</strong></span>}
       </button>
-      {recommended && <span className="board-cover">Suggested cover</span>}
+      {slot !== undefined && <span className="board-cover">{slot === 0 ? 'Cover' : slot + 1}</span>}
+      {recommended && slot !== 0 && <span className="board-cover is-suggested">Suggested cover</span>}
       {(selected || plannableVisual(asset)) && <button type="button" className="board-toggle" aria-label={action} title={action} aria-pressed={replacing ? undefined : selected}
         disabled={disabled} onClick={toggle}>{selected && !replacing ? <Check size={18} /> : <Plus size={18} />}</button>}
     </div>
     <div className="board-tile-caption">
-      <h3><button type="button" onClick={inspect}>{asset.title}</button></h3>
-      <div className="board-tile-meta"><span>{photoStatus(asset)}</span>{!preview && <OriginalLink asset={asset}>Original</OriginalLink>}</div>
+      <h3><button type="button" title={asset.title} onClick={inspect}>{asset.title}</button></h3>
+      <div className="board-tile-meta"><span>{visualRole(asset)}</span><span data-ready={asset.eligibility.status === 'ready'}>{photoStatus(asset)}</span>
+        {!preview && <OriginalLink asset={asset}>Original</OriginalLink>}</div>
       {preview && asset.eligibility.status !== 'ready' && <p className="board-credit"><PreviewCredit asset={asset} /></p>}
     </div>
   </article>;
 }
 
-export function PhotoInspection({ asset, endpoint, brand, selected, disabled, locked, searching, close, toggle, cover, like, alternatives, onPermission, onPending }: {
+export function PhotoInspection({ asset, endpoint, brand, selected, disabled, locked, searching, close, toggle, cover, like, alternatives, comparisons,
+  compareCover, dismiss, onPermission, onPending }: {
   asset: Asset; endpoint: string; brand: string; selected: boolean; disabled: boolean; locked: boolean; searching: boolean;
   close: () => void; toggle: () => void; cover: () => void; like: () => void; alternatives: () => void;
+  comparisons: Asset[]; compareCover: (asset: Asset) => void; dismiss: () => void;
   onPermission: (request: PermissionRequest) => Promise<void>; onPending: () => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [comparison, setComparison] = useState('');
   useEffect(() => {
     const node = dialog.current;
     if (!node) return;
@@ -87,25 +95,37 @@ export function PhotoInspection({ asset, endpoint, brand, selected, disabled, lo
     asset.relevance === 'contextual' && asset.verifiedContext && asset.vision ? (contribution === 'culture' ? 'Verified cultural context' : 'Verified contextual photography') :
       asset.relevance === 'exact' && (asset.hasImage || asset.vision) ? (contribution === 'documentary' ? 'Documentary match' : 'Confirmed subject') : 'Source reference';
   const original = '/api' + endpoint + '/assets/' + asset.id + '/original';
+  const other = comparisons.find(candidate => candidate.id === comparison);
   return <dialog ref={dialog} className="photo-inspection" aria-labelledby="photo-inspection-title" onCancel={close} onClick={event => {
     if (event.target === event.currentTarget) close();
   }}>
     <div className="photo-inspection-body">
       <div className="panel-heading"><h2 id="photo-inspection-title">{asset.title}</h2>
         <button type="button" className="button icon quiet" aria-label="Close photo inspection" autoFocus onClick={close}><X size={20} /></button></div>
-      <div className="inspection-visual">
+      <div className={other ? 'inspection-pair' : ''}><div className="inspection-visual">
         {preview ? <AssetImage src={ready ? original : photoPath(endpoint, asset)} alt={asset.title} />
           : <div className="stage-source"><Image size={29} aria-hidden="true" /><strong>Source placeholder</strong>
             <span>{asset.creator || asset.sourceName}</span><OriginalLink asset={asset}>Open original source</OriginalLink></div>}
-      </div>
+      </div>{other && <div className="inspection-visual">
+        <AssetImage src={other.eligibility.status === 'ready' ? '/api' + endpoint + '/assets/' + other.id + '/original' : photoPath(endpoint, other)} alt={other.title} />
+      </div>}</div>
       <div className="inspection-details">
         <p className="inspection-credit">{match} · {photoStatus(asset)} · <PreviewCredit asset={asset} /></p>
         {plannableVisual(asset) && !locked && <div className="button-row">
           <button type="button" className="button primary" disabled={disabled} onClick={toggle}>{selected ? 'Remove from carousel' : 'Add to carousel'}</button>
           <button type="button" className="button quiet" disabled={disabled} onClick={cover}>Set as cover</button>
         </div>}
+        {preview && comparisons.length > 0 && <div className="inspection-compare">
+          <label>Compare photograph<select value={comparison} onChange={event => setComparison(event.target.value)}>
+            <option value="">Choose an alternative</option>
+            {comparisons.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.title}</option>)}
+          </select></label>
+          {other && <><p className="inspection-credit">{other.title} · <PreviewCredit asset={other} /></p>
+            {!locked && plannableVisual(other) && <button className="button quiet" onClick={() => compareCover(other)}>Set alternative as cover</button>}</>}
+        </div>}
         <details className="sources"><summary>Evidence and permissions</summary>
           <p>{asset.eligibility.reason}</p>
+          {asset.rights.preview && <p><strong>Preview permission</strong><span>{asset.rights.preview.statement}</span></p>}
           {size.width > 0 && size.height > 0 && <p>{size.width} × {size.height}{asset.visualType ? ' · ' + visualMedia[asset.visualType] : ''}</p>}
           {asset.articleFrame && <p><strong>Frame caption</strong><span>{asset.articleFrame.caption}</span><span>Article published {asset.articleFrame.publishedOn}</span></p>}
           {asset.matchNote && <p>{asset.matchNote}</p>}
@@ -117,6 +137,7 @@ export function PhotoInspection({ asset, endpoint, brand, selected, disabled, lo
           {!locked && <div className="button-row">
             <button type="button" className="button quiet" disabled={searching} onClick={like}>More like this</button>
             {!ready && <button type="button" className="button quiet" disabled={searching} onClick={alternatives}>Find eligible alternatives</button>}
+            <button type="button" className="button quiet" disabled={selected && !asset.dismissed} onClick={dismiss}>{asset.dismissed ? 'Restore to board' : 'Reject for this story'}</button>
           </div>}
           {section === 'permission' && asset.imageUrl && !locked &&
             <DocumentedPermission asset={asset} brand={brand} onPermission={onPermission} onPending={onPending} />}

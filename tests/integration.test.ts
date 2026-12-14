@@ -185,8 +185,9 @@ test('a working carousel persists permitted thumbnails and verified source place
   } })!;
   const options = (await checked<Workspace>(path)).assets;
   assert.equal(suggestedSequence(options, 'portrait', candidate.idea).slides.length, 0);
-  const working = suggestedSequence(options, 'portrait', candidate.idea, 'working');
-  assert.deepEqual(working.slides.map(slide => slide.id), [photo.id, placeholder.id]);
+  const recommended = suggestedSequence(options, 'portrait', candidate.idea, 'working');
+  assert.deepEqual(recommended.slides.map(slide => slide.id), [photo.id]);
+  const working = { ...recommended, slides: [...recommended.slides, { id: placeholder.id, x: 50, y: 50, fit: 'contain' as const }] };
   const edited = await checked<Workspace>(path, 'PATCH', { revision: opened.story.revision, media: working, caption: 'My draft caption.' });
   assert.deepEqual((await checked<Workspace>(path)).story.media, working);
   const mediaPath = (id: string, size: string) => path + '/assets/' + id + '/' + size;
@@ -222,7 +223,7 @@ test('explicit preparation retry searches after a completed zero-yield run and k
   await checked<Workspace>(path + '/decision', 'POST', { decision: 'approved', revision: candidate.revision });
   const empty = await checked<Workspace>(path + '/photos', 'POST', { direction: '' });
   assert.equal(empty.photoResearch?.state, 'complete');
-  assert.equal(empty.photoResearch?.engine, 7);
+  assert.equal(empty.photoResearch?.engine, 8);
   const edited = await checked<Workspace>(path, 'PATCH', { revision: empty.story.revision, caption: 'Keep this draft text.' });
   const selected = await checked<Workspace>(path + '/music', 'PUT', { revision: edited.story.revision, kind: 'none' });
   let current = await checked<Workspace>(path + '/prepare', 'POST', { revision: selected.story.revision, retryPhotos: true });
@@ -985,7 +986,7 @@ test('Prepare expands a seeded photo library and preserves a selected crop and m
     current = await checked<Workspace>(path);
   }
   assert.equal(current.photoResearch?.state, 'complete');
-  assert.equal(current.photoResearch?.engine, 7);
+  assert.equal(current.photoResearch?.engine, 8);
   assert.ok(current.assets.some(asset => asset.id !== choice.slides[0].id && asset.hasImage && asset.eligibility.status === 'ready'));
   assert.deepEqual(current.story.media, choice);
   assert.equal(current.story.caption, 'My manual copy.');

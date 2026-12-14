@@ -200,14 +200,9 @@ for (const preference of ['automatic', 'visual-first'] as const) test(preference
     return { verdict: 'consistent', quality: 8, detail: 'Visible folding joint.', viewpoint: 'detail',
       visibleDetail: 'The seam crosses the dance surface.', visibleIdentity: null, focus: null };
   });
-  t.mock.method(live.model, 'scout', async (...[, plan, , material]: Parameters<OpenAIEditorial['scout']>) => {
-    if (!plan.pathways.includes('image-first')) return { raw: 0, leads: [] };
-    assert.equal(inspected, true);
-    assert.deepEqual(material?.map(item => item.url), [original]);
-    const lead: ScoutLead = { subject: sourceTitle, family: 'Folding flooring', detail: 'Teachers carried the floor in a truck.',
-      source: original, visualSource: original, visual: 'The source frame shows the folding joint.', pillar: 'design',
-      era: 'evergreen', mechanism: 'visual-find', pathway: 'image-first' };
-    return { raw: 1, leads: [lead] };
+  const scout = t.mock.method(live.model, 'scout', async (...[, , , material]: Parameters<OpenAIEditorial['scout']>) => {
+    assert.equal(material, undefined);
+    return { raw: 0, leads: [] };
   });
   t.mock.method(live.model, 'discover', async (...[, , widen, grounding]: Parameters<OpenAIEditorial['discover']>) => {
     if (widen) return [];
@@ -228,6 +223,7 @@ for (const preference of ['automatic', 'visual-first'] as const) test(preference
   assert.equal(saved[0].evidence.visualDetail, 'The seam crosses the dance surface.');
   assert.ok(saved[0].bytes?.length);
   assert.equal(downloads.mock.callCount(), 1);
+  assert.equal(scout.mock.callCount(), 2);
   assert.equal(report?.visualIntake?.pitched, 1);
   assert.equal(report?.visualIntake?.passed, 1);
   assert.equal(report?.visualIntake?.reused, 1);

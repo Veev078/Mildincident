@@ -16,6 +16,7 @@ export type PhotoRunOptions = {
   imageLimit?: number;
   mode?: 'prepare' | 'research';
   known?: readonly string[];
+  prior?: readonly PhotoEvidence[];
   onAsset?: (asset: AssetWrite) => void;
   onProgress?: (completed: number, total: number) => void;
   taste?: TasteContext;

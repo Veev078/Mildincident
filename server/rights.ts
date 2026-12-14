@@ -19,6 +19,7 @@ const ownedUploadLicense = 'Creator-owned file';
 const ownedUploadStatement = 'The editor confirmed ownership and the rights to edit and use this upload on commercial social channels.';
 export const hasUsableCredit = (value: string) => Boolean(value.trim() && !/^(?:(?:back|go|return|view|open|visit)\s+(?:to\s+)?(?:the\s+)?(?:profile|photostream|albums?)|photostream|profile|about|albums?|follow|unknown)$/i.test(value.trim()));
 export const privateGrantLicense = 'Creator permission';
+export const sourceRestrictions = 'The original record flags additional rights or restrictions.';
 const creditText = {
   en: { heading: 'Image credits', crop: cropCredit, composition: compositionCredit, native: nativeCredit, fit: fitCredit },
   'pt-BR': { heading: 'Créditos das imagens', crop: 'Imagem recortada e redimensionada', composition: 'Composição com texto editorial', native: 'Apresentada em tamanho nativo', fit: 'Ajustada ao quadro sem recorte' },
@@ -46,9 +47,12 @@ export function allowsUnmodifiedReproduction(photo: PhotoEvidence) {
 
 export function canPreview(photo: PhotoEvidence) {
   const { rights } = photo;
-  if (!photo.vision || photo.pageContextOnly || !['exact', 'contextual'].includes(photo.relevance) || rights.flags.length) return false;
-  if (rights.kind === 'private-grant') return imageRights(photo, true).status === 'ready';
+  if (!photo.vision || photo.pageContextOnly || !['exact', 'contextual'].includes(photo.relevance)) return false;
+  if (rights.kind === 'private-grant') return !rights.flags.length && imageRights(photo, true).status === 'ready';
   if (!currentEvidence(rights)) return false;
+  if (rights.preview?.scope === 'private-thumbnail' && rights.preview.statement && rights.preview.url === photo.source &&
+      rights.flags.every(flag => flag === sourceRestrictions) && photo.imageUrl && hasUsableCredit(photo.creator) && photo.creditRole !== 'courtesy') return true;
+  if (rights.flags.length) return false;
   if (photo.previewAllowed) return true;
   if (allowsUnmodifiedReproduction(photo)) return true;
   if (rights.kind === 'lead' || !rights.statement) return false;

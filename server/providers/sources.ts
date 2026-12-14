@@ -2,7 +2,7 @@ import { load } from 'cheerio';
 import type { Idea, PhotoEvidence, Preset, RightsEvidence, VisualMedia, VisualRelation } from '../../shared/domain.ts';
 import { AppError, measured } from '../errors.ts';
 import { IMAGE_PIXELS_MAX } from '../image-budget.ts';
-import { hasUsableCredit, imageRights, instagramPlatformGrant, shareAlikeVersion } from '../rights.ts';
+import { hasUsableCredit, imageRights, instagramPlatformGrant, shareAlikeVersion, sourceRestrictions } from '../rights.ts';
 import { originalHost, PHOTO_BYTES_MAX, publicUrl, PublicHttp, retailImageLead } from './http.ts';
 import { openverseImageSearch, type ImageSearchHit, type ImageSearchProvider, type ImageSearchQuery } from './image-search.ts';
 import type { PhotoTrace } from './types.ts';
@@ -857,7 +857,7 @@ async function flickrLargerVariant($: ReturnType<typeof load>, photo: PhotoCandi
 
 function restrictions(record: string) {
   return /all rights reserved|permission (?:is )?required|third.party rights|subject to additional restrictions|not (?:licensed|for commercial|for publication)|no derivatives|non.commercial use only|privacy or publicity rights|todos os direitos reservados|direitos de terceiros|vedado o uso comercial|todos los derechos reservados|derechos de terceros|tous droits réservés|droits de tiers/i.test(record)
-    ? ['The original record flags additional rights or restrictions.'] : [];
+    ? [sourceRestrictions] : [];
 }
 
 function socialGrantScope(value: string) {
@@ -876,6 +876,10 @@ function privateThumbnailGrant(value: string) {
     && /\b(thumbnails?|miniaturas?)\b/.test(grant)
     && /\b(private research|pesquisa privada)\b/.test(grant)
     && !/\b(no|not|except|unless|prohibited|revoked|nao|exceto|proibido)\b/.test(grant);
+}
+
+function previewConflict(terms: string) {
+  return /\b(?:third.party|copyright held by another|privacy|publicity|direitos de terceiros|privacidade|no previews?|no thumbnails?|do not display|nao (?:exibir|reproduzir) miniaturas|proibida a exibicao)\b/i.test(normalized(terms));
 }
 
 const licenseKey = (license: string) => license.toLowerCase().replace(/^http:/, 'https:')
@@ -1454,7 +1458,10 @@ export function parseOriginalPage(html: string, url: string, $ = load(html)): Ph
       if (contact) photo.creatorContact = contact;
       if (!photo.visualType && photo.creditRole === 'courtesy' && /(?:still\d{1,4}|(?:documentary|film)[_-]still)/i.test(new URL(imageUrl).pathname) &&
           movingImage.test(normalized(itemTitle))) photo.visualType = 'film-still';
-      if (imageUsage.some(privateThumbnailGrant)) photo.previewAllowed = true;
+      const thumbnailGrant = imageUsage.find(privateThumbnailGrant);
+      if (thumbnailGrant && hasUsableCredit(credit) && !photo.creditRole && !previewConflict(rightsText)) {
+        photo.rights.preview = { scope: 'private-thumbnail', url, statement: thumbnailGrant.slice(0, 1100) };
+      }
       const dimensions = sourceSize(record.width, record.height) || figure?.declaredSize;
       const alternateFiles = figure?.alternates.filter(file => !figures.some(candidate => candidate.src === file && candidate !== figure));
       return [{ ...photo, ...(dimensions ? { sourceSize: dimensions } : {}), ...(alternateFiles?.length ? { alternateFiles } : {}) }];

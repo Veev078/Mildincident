@@ -1,6 +1,10 @@
-import type { Asset, Idea, Media, MusicChoice } from './domain.ts';
+import type { Asset, Idea, Media, MusicChoice, PhotoEvidence } from './domain.ts';
 
 export type VisualLibrarySection = 'ready' | 'permission' | 'research' | 'unavailable';
+
+export function visibleVisual(asset: Asset) {
+  return asset.hasPreview ?? (asset.hasImage && asset.eligibility.status === 'ready');
+}
 
 export function verifiedVisual(asset: Asset) {
   return (asset.relevance === 'exact' && (asset.vision || asset.hasImage)) ||
@@ -15,7 +19,7 @@ export function plannableVisual(asset: Asset) {
 }
 
 export function visualLibrarySection(asset: Asset): VisualLibrarySection | 'diagnostics' {
-  if (asset.relevance === 'rejected') return 'diagnostics';
+  if (asset.relevance === 'rejected' || asset.dismissed) return 'diagnostics';
   if (asset.eligibility.status === 'ready' && asset.hasImage) return 'ready';
   if (asset.fileState === 'unavailable') return 'unavailable';
   const confirmed = verifiedVisual(asset) && (asset.relevance === 'exact' || Boolean(asset.verifiedContext));
@@ -40,18 +44,38 @@ function suggestedCrop(asset: Asset, frame: Media['frame']) {
 
 type SequenceKind = 'ready' | 'working';
 
-function editorialScore(asset: Asset) {
-  const caption = (asset.title + ' ' + (asset.visualDetail || '')).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-  const procedural = asset.relevance === 'contextual' &&
-    /\b(press conference|media briefing|coletiva de imprensa|conferencia de (?:prensa|imprensa)|conference de presse)\b/.test(caption);
-  return asset.visualScore - (procedural ? 2 : 0);
+export function visualRole(asset: PhotoEvidence) {
+  const observation = (asset.vision ? asset.visualDetail || '' : '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const title = asset.title.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  if (/\b(press conference|media briefing|coletiva de imprensa|conferencia de (?:prensa|imprensa)|conference de presse)\b/.test(title + ' ' + observation)) return 'Briefing';
+  if (asset.viewpoint === 'document' || ['print', 'illustration', 'campaign', 'digital', 'social', 'evidence'].includes(asset.visualType || '')) return 'Archive';
+  if (/\b(white background|studio backdrop|studio product shot|plain background|isolated on|fundo branco|fundo neutro|recorte do produto)\b/.test(observation)) return 'Object study';
+  if (/\b(hand(?:s)?|pour(?:s|ing)?|playing|danc(?:e|ing)|held by|maos?|servindo|jogando|dancando)\b/.test(observation)) return 'In use';
+  if (asset.viewpoint === 'portrait') return 'Portrait';
+  if (asset.viewpoint === 'establishing view' || /\b(bar counter|restaurant|cafe|table setting|street|balcao|restaurante|calcada|rua)\b/.test(observation)) return 'Setting';
+  return asset.viewpoint === 'detail' ? 'Detail' : 'Another view';
+}
+
+function editorialScore(asset: Asset, idea?: Idea) {
+  const role = visualRole(asset);
+  const formIsStory = idea?.commission?.format === 'hidden-detail' || idea?.commission?.format === 'visual-mystery';
+  // The same well-lit catalogue image can make a useful detail and a weak cultural cover.
+  const adjustment = role === 'Briefing' ? -3 : role === 'Object study' && !formIsStory ? -2 : role === 'In use' ? 1.5 : role === 'Setting' ? 1 : 0;
+  return asset.visualScore + adjustment + Number(asset.relevance === 'exact') * .5;
 }
 
 function repeatsFrame(existing: Asset, candidate: Asset) {
   if (existing.id === candidate.id || candidate.originalRecord && candidate.originalRecord === existing.originalRecord) return true;
+  if (existing.creator && existing.creator === candidate.creator && visualRole(existing) === 'Briefing' && visualRole(candidate) === 'Briefing' &&
+      existing.title.toLowerCase().trim() === candidate.title.toLowerCase().trim()) return true;
   const detail = (candidate.visualDetail || '').trim().toLowerCase();
   return detail.length >= 24 && detail === (existing.visualDetail || '').trim().toLowerCase() && existing.viewpoint === candidate.viewpoint &&
     !candidate.catalogueItem;
+}
+
+export function rankedPhotoBoard(assets: Asset[], idea?: Idea) {
+  return distinctVisuals(assets.filter(asset => !asset.dismissed && asset.relevance !== 'rejected' && visibleVisual(asset))
+    .sort((a, b) => editorialScore(b, idea) - editorialScore(a, idea)));
 }
 
 export function distinctVisuals(assets: Asset[]) {
@@ -65,13 +89,11 @@ export function distinctVisuals(assets: Asset[]) {
 }
 
 function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) {
-  const shortlisted = assets.filter(asset => asset.visualRelation?.role !== 'reference' &&
+  const shortlisted = assets.filter(asset => asset.visualRelation?.role !== 'reference' && !asset.dismissed &&
     (kind === 'ready' ? asset.eligibility.status === 'ready' && asset.hasImage :
-      plannableVisual(asset) && verifiedVisual(asset) && asset.visualScore >= 5) &&
+      visibleVisual(asset) && plannableVisual(asset) && verifiedVisual(asset) && asset.visualScore >= 5) &&
     (asset.relevance === 'exact' || (kind === 'working' || Boolean(asset.verifiedContext)) && !idea?.commission?.items.length));
-  shortlisted.sort((a, b) => kind === 'ready'
-    ? Number(b.relevance === 'exact') - Number(a.relevance === 'exact') || b.visualScore - a.visualScore
-    : editorialScore(b) - editorialScore(a) || Number(b.hasPreview ?? b.hasImage) - Number(a.hasPreview ?? a.hasImage));
+  shortlisted.sort((a, b) => editorialScore(b, idea) - editorialScore(a, idea));
   return distinctVisuals(shortlisted);
 }
 
@@ -79,13 +101,14 @@ export function suggestedCovers(assets: Asset[], frame: Media['frame'], idea?: I
   const ranked = photoPool(assets, idea, kind);
   if (!ranked.length) return [];
   const primary = ranked.filter(photo => photo.relevance === 'exact' && photo.visualRelation?.role !== 'supporting');
-  const options = primary.length ? primary : ranked;
-  const score = kind === 'working' ? editorialScore : (asset: Asset) => asset.visualScore;
+  const statesNamedWork = idea?.kind === 'artwork' || Boolean(idea?.commission?.items.length) || primary.some(photo => photo.visualType === 'film-still');
+  const options = primary.length && statesNamedWork ? primary : ranked;
+  const score = (asset: Asset) => editorialScore(asset, idea);
   const viewpoints = idea?.commission?.format === 'visual-mystery' || idea?.commission?.format === 'hidden-detail'
     ? ['detail', 'document'] : idea?.kind === 'place' ? ['establishing view'] : ['portrait', 'establishing view'];
   const cover = options.find(photo => viewpoints.includes(photo.viewpoint) && score(photo) >= score(options[0]) - 1) ?? options[0];
-  const alternatives = ranked.filter(photo => photo.id !== cover.id && photo.visualScore >= Math.max(6, cover.visualScore - 2));
-  alternatives.sort((a, b) => Number(b.viewpoint !== cover.viewpoint) - Number(a.viewpoint !== cover.viewpoint) || b.visualScore - a.visualScore);
+  const alternatives = ranked.filter(photo => photo.id !== cover.id && photo.visualScore >= 6 && score(photo) >= score(cover) - 3);
+  alternatives.sort((a, b) => score(b) - score(a) + Number(visualRole(b) !== visualRole(cover)) - Number(visualRole(a) !== visualRole(cover)));
   return [cover, ...alternatives.slice(0, 2)].map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) }));
 }
 
@@ -105,6 +128,7 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
   for (const viewpoint of ['establishing view', 'portrait', 'alternate view', 'document', 'detail', 'other']) {
     if (sequence.some(photo => photo.viewpoint === viewpoint)) continue;
     const options = ranked.filter(photo => photo.viewpoint === viewpoint && !sequence.includes(photo) &&
+      (visualRole(photo) !== 'Briefing' || visualRole(cover) === 'Briefing') &&
       (photo.visualScore >= Math.max(5, cover.visualScore - 3) || !photo.vision));
     const choice = options.find(photo => photo.visualScore >= (options[0]?.visualScore ?? 0) - 1
       && !sequence.some(existing => existing.sourceName === photo.sourceName)) ?? options[0];
@@ -125,13 +149,14 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
   }
   if (sequence.length === 1 && ranked.length > 1) {
     const alternate = ranked.find(photo => photo.id !== cover.id && photo.visualScore >= 6 &&
-      (photo.sourceName !== cover.sourceName || photo.visualDetail && cover.visualDetail && photo.visualDetail !== cover.visualDetail));
+      (visualRole(photo) !== visualRole(cover) || photo.viewpoint !== cover.viewpoint || photo.documentedCollection === cover.documentedCollection &&
+        Boolean(photo.catalogueItem && cover.catalogueItem && photo.catalogueItem !== cover.catalogueItem)));
     if (alternate) sequence.push(alternate);
   }
   // End on a specific visual observation where a stronger detail or closing frame exists.
   const limit = sequence.length >= 6 && sequence[5].visualScore >= 7 ? 6 : 5;
   const paced = sequence.slice(0, limit);
-  const close = paced.findLastIndex((asset, index) => index > 1 && asset.viewpoint === 'detail' && editorialScore(asset) >= 6);
+  const close = paced.findLastIndex((asset, index) => index > 1 && asset.viewpoint === 'detail' && editorialScore(asset, idea) >= 6);
   if (close > 1 && close < paced.length - 1) paced.push(...paced.splice(close, 1));
   return { frame, slides: paced.map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) })) };
 }

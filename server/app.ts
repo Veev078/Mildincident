@@ -514,6 +514,15 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     store.transaction(() => store.updateEvidence(story, asset.id, { ...evidence, permissionPendingAt: new Date().toISOString() }));
     res.json(workspace(req));
   });
+
+  app.patch(storyRoute + '/assets/:asset/board', (req, res) => {
+    const story = studioStory(req);
+    const { dismissed } = z.object({ dismissed: z.boolean() }).strict().parse(req.body);
+    const asset = store.asset(story.id, identifier.parse(req.params.asset), false);
+    const { id, hasImage, hasPreview, width, height, eligibility, ...evidence } = publicAsset(asset);
+    store.transaction(() => store.updateEvidence(story, id, { ...evidence, dismissed }));
+    res.json(workspace(req));
+  });
   app.post(storyRoute + '/render-slide', async (req, res) => {
     const story = studioStory(req);
     const { frame, slide } = z.object({ frame: frameSchema, slide: slideSchema }).strict().parse(req.body);

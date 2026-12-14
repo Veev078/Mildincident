@@ -274,10 +274,10 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
   return buckets.flat().sort(order)[0].entries.map(candidate => candidate.entry);
 }
 
-export function wideningFor(selected: ReviewedIdea[], broad: boolean, eraScoped = false): Widening | null {
+export function wideningFor(selected: ReviewedIdea[], broad: boolean, eraScoped = false, prioritiseFrames = false): Widening | null {
   const pillars = new Set(selected.map(({ idea }) => idea.commission.sketch.pillar));
   const eras = new Set(selected.map(({ idea }) => idea.commission.sketch.era));
-  const hasReusableCover = selected.some(({ idea }) => idea.visuals.check === 'ready');
+  const hasReusableCover = selected.filter(({ idea }) => idea.visuals.check === 'ready').length >= (broad && prioritiseFrames ? 2 : 1);
   const sufficient = selected.length >= (broad ? 4 : 3) && (broad ? hasReusableCover : selected.some(hasPhoto)) &&
     (!broad || (pillars.size >= 3 && (eraScoped || eras.size >= 2) && selected.some(excellent)));
   if (sufficient) return null;

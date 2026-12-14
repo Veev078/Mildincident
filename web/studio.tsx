@@ -1,11 +1,11 @@
 import { EnglishReview } from './translation.tsx';
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, GripVertical, Image, Layers,
-  LoaderCircle, Plus, RefreshCw, Scan, Send, Sparkles, Undo2, Upload, X,
+  ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, FileText, GripVertical, Image, Layers,
+  LoaderCircle, Music2, Plus, RefreshCw, Scan, Send, Sparkles, Undo2, Upload, X,
 } from 'lucide-react';
 import { textSlide, contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type Composition, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
-import { distinctVisuals, musicCarouselKey, plannableVisual, sequenceNotes, suggestedCovers, suggestedSequence, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
+import { distinctVisuals, musicCarouselKey, plannableVisual, rankedPhotoBoard, sequenceNotes, suggestedCovers, suggestedSequence, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
 import { prepareCaption, slideCredit } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
@@ -139,13 +139,13 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const relevanceOrder = { exact: 0, contextual: 1, uncertain: 2, rejected: 3 };
   for (const group of Object.values(groups)) group.sort((a, b) => relevanceOrder[a.relevance] - relevanceOrder[b.relevance] ||
     Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore);
-  const ready = distinctVisuals(groups.ready);
+  const ready = rankedPhotoBoard(groups.ready, bundle?.story.idea);
   const chosen = media.slides.flatMap(slide => assets.find(asset => asset.id === slide.id) || []);
-  const board = distinctVisuals(assets.filter(asset => asset.relevance !== 'rejected' && (hasPreview(asset) || plannableVisual(asset)))
-    .sort((a, b) => Number(hasPreview(b)) - Number(hasPreview(a)) || b.visualScore - a.visualScore));
-  const libraries = { all: board, selected: chosen, ready, permission: distinctVisuals(groups.permission) };
+  const board = rankedPhotoBoard(assets, bundle?.story.idea);
+  const libraries = { all: board, selected: chosen, ready, permission: rankedPhotoBoard(groups.permission, bundle?.story.idea) };
   const libraryAssets = libraries[tab];
-  const otherLeads = assets.filter(asset => !board.includes(asset) && asset.relevance !== 'rejected');
+  const references = distinctVisuals(assets.filter(asset => !hasPreview(asset) && !asset.dismissed && plannableVisual(asset)));
+  const otherLeads = assets.filter(asset => !board.includes(asset) && !references.includes(asset) && !asset.dismissed && asset.relevance !== 'rejected');
   const inspected = assets.find(asset => asset.id === inspection);
   const activeIndex = Math.min(focusOn, Math.max(0, media.slides.length - 1));
   const activeSlide = media.slides[activeIndex];
@@ -178,6 +178,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
     }), bundle?.story.preset.language);
   const captionLength = [...finalCaption].length;
   const provisional = (captionEdit?.basis ?? bundle?.story.creative.captionBasis) === 'provisional';
+  const captionOutdated = Boolean(!captionEdit && caption.trim() && bundle?.story.creative.captionForCarousel &&
+    bundle.story.creative.captionForCarousel !== musicCarouselKey(media));
   const oper = (name: string) => busy.includes(name);
 
   function setCaption(value: string, basis: CaptionBasis = 'manual') {
@@ -394,6 +396,10 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const markPermissionPending = (asset: Asset) => action('permission', async () => {
     receive(await api<Workspace>(endpoint + '/assets/' + asset.id + '/permission-pending', { method: 'POST', body: {} }));
   });
+  const toggleBoard = (asset: Asset) => action('photo-board', async () => {
+    receive(await api<Workspace>(endpoint + '/assets/' + asset.id + '/board', { method: 'PATCH', body: { dismissed: !asset.dismissed } }));
+    setInspection(undefined);
+  });
   function photoReplacement() {
     if (!replacement) {
       library.current?.scrollIntoView({ behavior: 'smooth' });
@@ -423,6 +429,10 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   return <main className="page studio-page" id="main-content">
     <div className="studio-top">
       <button className="button quiet back" onClick={() => onBack()}><ArrowLeft size={15} /> Discover</button>
+      <nav className="studio-jump" aria-label="Post tools">
+        <a href="#caption-heading"><FileText size={15} /> Caption</a><a href="#music-heading"><Music2 size={15} /> Music</a>
+        <a href="#draft-heading"><Layers size={15} /> Package</a>
+      </nav>
       <div className="save-controls"><span role="status" className={dirty ? 'unsaved' : 'saved'}>{dirty ? 'Unsaved changes' : <><Check size={14} /> All changes saved</>}</span>
         <button className="button" disabled={locked || !dirty || changedElsewhere || oper('save')} onClick={save}>{oper('save') ? 'Saving…' : 'Save changes'}</button>
       </div>
@@ -464,14 +474,14 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
             <div>{blocker && <span className="pill attention">Working draft</span>}
               {media.slides.length > 0 && <span className="eyebrow" aria-live="polite">{activeIndex + 1} / {media.slides.length}</span>}</div></div>
           {activeSlide ? <>
-            <div className={'stage ' + media.frame}>
+            <div className={'stage ' + media.frame + (displayed && !stageHasPreview ? ' stage-link' : '')}>
               {composed && (textSlide(activeSlide) || displayed?.eligibility.edits) ? compositionPreview ? <AssetImage src={compositionPreview} alt={composed.headline} />
                 : <span className="image-unavailable" role="status">{compositionPreview === '' ? 'Preview unavailable' : composed.headline.trim() ? 'Rendering slide…' : 'Enter slide text'}</span>
                 : displayed && (stageReady ? <AssetImage key={displayed.id}
                   src={renderedStage.startsWith('/api' + endpoint + '/assets/' + displayed.id + '/') ? renderedStage : photoPath(endpoint, displayed)} alt={displayed.title} />
                   : stageHasPreview ? <div className="stage-working-preview"><AssetImage key={displayed.id} src={photoPath(endpoint, displayed)} alt={displayed.title} /></div>
-                  : <div className="stage-source"><Image size={31} aria-hidden="true" /><span className="eyebrow">Source placeholder</span>
-                    <strong>{displayed.title}</strong><span>{displayed.creator || displayed.sourceName}</span>
+                  : <div className="stage-source"><span className="eyebrow">Source reference · slide {activeIndex + 1}</span>
+                    <span>{displayed.creator || displayed.sourceName}</span>
                     {displayed.source.startsWith('https://') && <a href={displayed.source} target="_blank" rel="noreferrer">Open original source <ExternalLink size={13} /></a>}</div>)}
               {media.slides.length > 1 && <>
                 <button className="stage-nav prev" aria-label="Previous slide" disabled={activeIndex === 0} onClick={() => setFocusOn(activeIndex - 1)}><ChevronLeft size={21} /></button>
@@ -479,7 +489,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
               </>}
             </div>
             <div className="stage-caption"><span>{displayed?.title || 'Text slide'}
-              {displayed && !stageReady && <small>{stageHasPreview ? 'Research preview' : 'Source placeholder'} · <PreviewCredit asset={displayed} /></small>}</span>
+              {displayed && !stageReady && <small>{stageHasPreview ? 'Research preview' : 'Source reference'} · <PreviewCredit asset={displayed} /></small>}</span>
               <div className="button-row">
                 {stageCanCrop && <button className="button quiet" aria-expanded={cropOpen} onClick={() => setCropOpen(!cropOpen)}><Scan size={15} /> Crop</button>}
                 {!blocker && (compositionPreview || !composed && stageReady && stageUrl) && <a className="button quiet" href={compositionPreview || stageUrl}
@@ -580,12 +590,13 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           {recommended.length > 0 && <div className="board-recommendation">
             <span>{useWorkingGuide ? 'Working sequence' : 'Recommended sequence'} · {guide.slides.length} {guide.slides.length === 1 ? 'slide' : 'slides'}</span>
             {!locked && guide.slides.map(slide => slide.id).join('/') !== chosen.map(asset => asset.id).join('/') &&
-              <button type="button" className="button primary" onClick={() => applySequence(guide)}>Apply recommended sequence</button>}
+              <button type="button" className="button primary" onClick={() => applySequence(guide)}>{guide.slides.length === 1 ? 'Use as single-image post' : 'Apply recommended sequence'}</button>}
           </div>}
           {libraryAssets.length > 0 ? <>
             <div className="photo-grid">{libraryAssets.slice(0, visibleLimit).map(asset => {
               const selected = chosen.some(item => item.id === asset.id);
               return <PhotoTile key={asset.id} asset={asset} endpoint={endpoint} selected={selected}
+                slot={selected ? media.slides.findIndex(slide => slide.id === asset.id) : undefined}
                 disabled={locked || !replacing && !selected && media.slides.length >= 10}
                 recommended={guide.slides[0]?.id === asset.id} replacing={Boolean(replacing)}
                 toggle={() => choosePhoto(asset)} inspect={() => setInspection(asset.id)} />;
@@ -594,10 +605,11 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           </> : !photoBusy && <p className="research-note">{tab === 'selected' ? 'Photos you add to the carousel appear here.' : tab === 'ready'
             ? 'No cleared photos yet. Check Permission needed or search for eligible alternatives.' : tab === 'permission' ? 'No confirmed photos awaiting permission.' :
               feedback?.stages && !feedback.stages.records && feedback.unavailable.length ? 'Some sources were unavailable. Retry or add an original source.' :
-                assets.length || feedback ? 'No verified visuals found. Try a creator’s name, a missing visual role or an original source link.' : 'Original photos appear here after research.'}</p>}
+                references.length ? 'Originals are available to inspect in Source references below.' :
+                  assets.length || feedback ? 'No verified visuals found. Try a creator’s name, a missing visual role or an original source link.' : 'Original photos appear here after research.'}</p>}
           {recommended.length > 0 && <details className="research-details sequence-guide">
             <summary>Sequence notes{coverOptions.length > 1 && ' and alternative covers'}</summary>
-            {useWorkingGuide && <p>Source placeholders identify images that can only be viewed on the original site. The working sequence needs clearance before export.</p>}
+            {useWorkingGuide && <p>This sequence uses research previews. Confirm reuse before exporting the selected images.</p>}
             {recommended.length === 1 && <p>One strong frame is available. Look for another perspective if the story needs it.</p>}
             <ol>{recommended.map(({ id, title, role, reason, treatment, observation, edit }) => <li key={id}>
               <strong>{role} · {title}</strong><p>{reason} {observation} {edit || treatment}</p>
@@ -615,6 +627,14 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
               }}>Find a missing visual</button>
             </div>}
           </details>}
+          {references.length > 0 && <details className="research-details linked-photos" open={board.length ? undefined : true}>
+            <summary>Source references · {references.length}</summary>
+            <ul>{references.map(asset => <li key={asset.id}>
+              <span><strong>{asset.creator || asset.sourceName}</strong><small>{asset.visualDetail || asset.title}</small></span>
+              <a href={asset.source} target="_blank" rel="noreferrer">Original <ExternalLink size={12} /></a>
+              <button type="button" className="button quiet" aria-label={'Inspect ' + asset.title} onClick={() => setInspection(asset.id)}>Details</button>
+            </li>)}</ul>
+          </details>}
           {feedback && <details className="research-details"><summary>Research run · {feedback.examined} source leads, {feedback.duplicates} duplicates</summary>
             {feedback.unavailable.length > 0 && <p>Unavailable during this run: {feedback.unavailable.join(', ')}.</p>}
             {feedback.stages && <><p>{feedback.stages.records} original records · {feedback.stages.downloaded} files decoded · {feedback.stages.exact} exact matches · {feedback.stages.contextual || 0} contextual matches
@@ -623,14 +643,18 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
                 {Boolean(feedback.stages.previewWithheld) && ' · ' + feedback.stages.previewWithheld + ' previews withheld'}</p>
               <p>{(feedback.stages.undersized || 0) + (feedback.stages.skippedSmall || 0)} below resolution · {feedback.stages.rejected || 0} rejected matches · {feedback.stages.imageFailures} file errors
                 {Boolean(feedback.stages.noOriginal) && ' · ' + feedback.stages.noOriginal + ' sources without files'}</p></>}
-            {feedback.indexes?.map((index, i) => <p key={index.provider + i}>{index.provider} · {index.pages} matching source leads · {index.ms} ms{index.outcome === 'ok' ? '' : ' · unavailable'}</p>)}
+            {feedback.reused ? <p>{feedback.reused} verified originals reused from this publication.</p> : null}
+            {feedback.indexes?.map((index, i) => <p key={index.provider + i}>{index.provider} · {index.pages} matching source leads · {index.ms} ms
+              {index.outcome === 'ok' ? index.originals === undefined ? '' : ` · ${index.originals} additional originals, ${index.previews || 0} previews, ${index.eligible || 0} cleared`
+                : ' · unavailable'}</p>)}
             {feedback.shots?.length ? <><strong>Shot list</strong><ul>{feedback.shots.map(shot => <li key={shot}>{shot}</li>)}</ul></> : null}
             <ul>{feedback.queries.map(query => <li key={query}>{query}</li>)}</ul>
           </details>}
           {groups.diagnostics.length > 0 && <details className="research-details">
             <summary>Excluded images · {groups.diagnostics.length}</summary>
             <ul>{groups.diagnostics.map(asset => <li key={asset.id}>
-              {asset.source.startsWith('https://') ? <a href={asset.source} target="_blank" rel="noreferrer">{asset.title}</a> : asset.title}
+              {asset.dismissed ? <button type="button" className="button quiet" onClick={() => setInspection(asset.id)}>{asset.title} · Rejected</button> :
+                asset.source.startsWith('https://') ? <a href={asset.source} target="_blank" rel="noreferrer">{asset.title}</a> : asset.title}
               {asset.matchNote && <p>{asset.matchNote}</p>}
             </li>)}</ul>
           </details>}
@@ -645,16 +669,19 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
         toggle={() => choosePhoto(inspected)} cover={() => { setCover(inspected); setInspection(undefined); }}
         like={() => { setInspection(undefined); void findPhotos(inspected.id); }}
         alternatives={() => { setInspection(undefined); void findPhotos(inspected.id, 'Find a complementary original with documented attribution, public domain or explicit social reuse.'); }}
+        comparisons={board.filter(photo => photo.id !== inspected.id).slice(0, 8)}
+        compareCover={photo => { setCover(photo); setInspection(undefined); }} dismiss={() => { void toggleBoard(inspected); }}
         onPermission={request => checkPermission(inspected, request)} onPending={() => markPermissionPending(inspected)} />}
       <div className="edit-column">
         <section className="panel caption-panel" aria-labelledby="caption-heading">
           <div className="panel-heading"><div><h2 id="caption-heading">Caption</h2></div>
-            <button className="button quiet" onClick={() => suggest(false)} disabled={locked || copyBusy}><Sparkles size={15} /> {copyBusy ? 'Writing…' : provisional && chosen.length ? 'Refine for photos' : 'Generate caption'}</button>
+            <button className="button quiet" onClick={() => suggest(false)} disabled={locked || copyBusy}><Sparkles size={15} /> {copyBusy ? 'Writing…' : (provisional || captionOutdated) && chosen.length ? 'Refine for photos' : 'Generate caption'}</button>
           </div>
           <label className="sr-only" htmlFor="caption">Instagram caption</label>
           <textarea ref={textArea} id="caption" maxLength={2200} value={caption} onChange={event => setCaption(event.target.value)} readOnly={locked}
             placeholder="Start with the detail that makes this story worth sharing…" rows={8} />
           <div className="caption-tools">
+            {captionOutdated && <span className="note">Photo order changed. Refine the caption for the current carousel.</span>}
             {(!chosen.length || provisional) && <span className="note">{chosen.length
               ? 'This draft was written before photos were selected.' : 'Copy is provisional until photos are selected.'}</span>}
             <span className={'eyebrow ' + (captionLength > 2200 ? 'over-limit' : '')}>{captionLength} / 2,200</span>
@@ -685,8 +712,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
             receive(await api<Workspace>(endpoint + '/music/verify', { method: 'POST', onUsage: reportCost, body: { revision: story.revision } }));
           })} />
         <section className="panel handoff" aria-labelledby="draft-heading">
-          <div className="panel-heading"><div><Send size={17} /><h2 id="draft-heading">Buffer draft</h2></div>
-            <span className="pill">{data.fixture ? 'Fixture' : 'Unscheduled'}</span></div>
+          <div className="panel-heading"><div><Send size={17} /><h2 id="draft-heading">Package</h2></div>
+            <span className="pill">{data.fixture ? 'Fixture' : !blocker && chosen.length && caption.trim() && !provisional ? 'Review' : 'In progress'}</span></div>
           <div className="handoff-body">
             <div className="draft-target"><span>Instagram</span><strong>{brand.draftTarget ? '@' + brand.draftTarget.replace(/^@/, '') : 'Channel unbound'}</strong></div>
             {caption.trim() && <details className="final-copy"><summary>{blocker ? 'Caption draft and available credits' : 'Final caption and credits'}</summary><p>{finalCaption}</p></details>}
@@ -703,8 +730,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
               {!draft?.postId && draft?.state !== 'preparing' && <label>Buffer draft ID<input value={draftId} required onChange={event => setDraftId(event.target.value)} /></label>}
               <button className="button" disabled={oper('verify')}><RefreshCw size={14} /> Check draft again</button>
             </form>}
-            {!configured && <p className="note">Draft delivery needs an enabled Buffer connection and a channel binding for this brand.</p>}
-            {!locked && <button className="button primary send-button" disabled={!canApprove} onClick={approve}>
+            {!configured && <p className="note">Delivery is disabled. Review the carousel and save cleared slides from Studio.</p>}
+            {!locked && configured && <button className="button primary send-button" disabled={!canApprove} onClick={approve}>
               {oper('draft') ? <LoaderCircle size={16} className="spin" /> : <Send size={16} />}
               {oper('draft') ? 'Preparing approved draft…' : 'Approve & send draft'} <ArrowRight size={16} className="trailing" />
             </button>}

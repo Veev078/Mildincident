@@ -126,14 +126,19 @@ test('sequence leads with the exact work, keeps poster edges and offers a comple
   assert.equal(visualLibrarySection({ ...research, eligibility: imageRights(research, false) }), 'permission');
 });
 
-test('a working sequence can lead with stronger cultural imagery before its preview is cleared', () => {
+test('a working sequence prefers subjects in use and omits source links until a preview is authorized', () => {
   const options = ['Coletiva de Imprensa', 'Street portrait'].map((title, index) => {
     const photo = { ...fixturePhoto(base, index), title, relevance: 'contextual' as const, vision: true, visualScore: 7,
       viewpoint: index ? 'portrait' : 'document', fileState: 'verified' as const };
     return { ...photo, id: String(index), width: 1280, height: 900, hasImage: false, hasPreview: index === 0, eligibility: imageRights(photo, false) };
   });
-  assert.deepEqual(suggestedSequence(options, 'portrait', undefined, 'working').slides.map(slide => slide.id), ['1', '0']);
+  assert.deepEqual(suggestedSequence(options, 'portrait', undefined, 'working').slides.map(slide => slide.id), ['0']);
   assert.equal(suggestedSequence(options, 'portrait').slides.length, 0);
+  const product = { ...options[1], id: 'catalogue', hasPreview: true, visualScore: 9, viewpoint: 'detail',
+    visualDetail: 'A glass isolated on a plain white background.' };
+  const editorial = { ...options[1], id: 'street', hasPreview: true, visualScore: 8, viewpoint: 'detail',
+    visualDetail: 'Hands pouring soda into a glass at a bar counter.' };
+  assert.equal(suggestedSequence([...options, product, editorial], 'portrait', undefined, 'working').slides[0].id, 'street');
 });
 
 test('a crop and the credited original occupy one carousel slot', () => {

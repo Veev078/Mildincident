@@ -2,6 +2,7 @@ import type { Configuration } from '../config.ts';
 import type { AssetWrite } from '../db.ts';
 import type { Asset, CaptionOptions, DiscoveryHistory, DiscoveryRequest, PhotoEvidence, Idea, PitchedIdea, Preset, ResearchFeedback, Story } from '../../shared/domain.ts';
 import { brazilPublication } from '../../shared/publications.ts';
+import { visualRole } from '../../shared/production.ts';
 import { unsupportedClaims } from '../fact-scope.ts';
 import { AppError } from '../errors.ts';
 import {
@@ -301,10 +302,13 @@ export class LiveEditorial implements EditorialProvider {
     const ready = new Map<string, AssetWrite>();
     let bytes = 0;
     const attempted = new Set<string>();
+    const attemptedFiles = new Set<string>();
     for (const candidate of [0, 1, 2, 3].flatMap(index => candidates.flatMap(rows => rows[index] || []))) {
       const key = originalPageKey(candidate.source);
-      if (attempted.has(key) || attempted.size >= 7 || ready.size >= 4 || bytes >= 8 * 1024 * 1024) continue;
+      const fileKey = candidate.originalRecord || originalPageKey(candidate.imageUrl!);
+      if (attempted.has(key) || attemptedFiles.has(fileKey) || attempted.size >= 8 || ready.size >= 4 || bytes >= 8 * 1024 * 1024) continue;
       attempted.add(key);
+      attemptedFiles.add(fileKey);
       const asset = await imageWork.run('cover', async () => {
         const file = await this.downloadBest(candidate, candidate.alternateFiles?.slice(0, 1) || [], () => true);
         if (!file?.bytes) return null;
@@ -497,18 +501,20 @@ export class LiveEditorial implements EditorialProvider {
     try {
       const scoutingStarted = performance.now();
       const plans = scoutingPlans({ ...request, history }, broad);
-      const intake = await Promise.allSettled(plans.map(async plan => {
-        if (prioritiseFrames && plan.pathways.includes('image-first')) {
-          const funnel = report.visualIntake = { queries: 0, records: 0, downloads: 0, vision: 0, usable: 0, pitched: 0, passed: 0, reused: 0 };
-          commissioned = await this.commissionFrames({ ...request, history }, funnel);
-          if (commissioned.size) {
-            const material = [...commissioned.values()].map(({ evidence }) => ({ url: evidence.source,
-              title: evidence.title, excerpt: [evidence.description, evidence.date, evidence.visualDetail].filter(Boolean).join(' · ').slice(0, 870) }));
-            const named = await this.model.scout({ ...request, history }, { ...plan, limit: material.length }, broad, material);
-            return named;
-          }
-        }
-        return this.model.scout({ ...request, history }, plan, broad);
+      const visual = prioritiseFrames ? report.visualIntake = { queries: 0, records: 0, downloads: 0, vision: 0,
+        usable: 0, pitched: 0, passed: 0, reused: 0 } : undefined;
+      const [intake, frames] = await Promise.all([
+        Promise.allSettled(plans.map(plan => this.model.scout({ ...request, history }, plan, broad))),
+        visual ? this.commissionFrames({ ...request, history }, visual) : Promise.resolve(new Map<string, AssetWrite>()),
+      ]);
+      commissioned = frames;
+      // Already inspected originals go straight to commissioning. A scouting call
+      // shouldn't have to rediscover their URLs or give up another research pathway.
+      const visualLeads: ScoutLead[] = [...commissioned.values()].map(({ evidence }) => ({
+        source: evidence.source, visualSource: evidence.source, subject: evidence.title.slice(0, 150), family: evidence.title.slice(0, 110),
+        detail: (evidence.description || evidence.title).slice(0, 250), visual: (evidence.visualDetail || evidence.title).slice(0, 180),
+        pillar: evidence.visualType === 'film-still' ? 'film' : evidence.medium === 'digital-artifact' ? 'digital-life' : 'photography',
+        era: 'evergreen', mechanism: 'visual-find', pathway: 'image-first',
       }));
       if (this.model.searchPaused()) {
         const publicPages = [...new Set(plans.flatMap(plan => plan.sources.filter(source => source.access !== 'index-only' &&
@@ -518,12 +524,12 @@ export class LiveEditorial implements EditorialProvider {
           const fallback = { pathways: ['story-first', 'creator-first'] as const, pillars: [], limit: 15, sources: [] };
           intake.push(...await Promise.allSettled([this.model.scout({ ...request, history }, fallback, broad, material)]));
         }
-        if (!intake.some(result => result.status === 'fulfilled' && result.value.leads.length)) {
+        if (!visualLeads.length && !intake.some(result => result.status === 'fulfilled' && result.value.leads.length)) {
           const upstream = intake.find(result => result.status === 'rejected');
           if (upstream?.status === 'rejected') throw upstream.reason;
         }
       }
-      const leads = intake.flatMap(result => result.status === 'fulfilled' ? result.value.leads : []);
+      const leads = [...visualLeads, ...intake.flatMap(result => result.status === 'fulfilled' ? result.value.leads : [])];
       report.citedLeads = leads.length;
       scouted = screenLeads(leads, history);
       if (scouted.length < (broad ? 6 : 3)) {
@@ -546,7 +552,7 @@ export class LiveEditorial implements EditorialProvider {
         report.sourceRecoveredLeads = verified.length;
         scouted = screenLeads([...leads, ...verified], history);
       }
-      report.rawLeads = intake.reduce((total, result) => total + (result.status === 'fulfilled' ? result.value.raw : 0), 0);
+      report.rawLeads = intake.reduce((total, result) => total + (result.status === 'fulfilled' ? result.value.raw : 0), visualLeads.length);
       report.scoutFailures = intake.filter(result => result.status === 'rejected').length;
       report.uniqueLeads = scouted.length;
       report.screenedOutLeads = Math.max(0, report.rawLeads - scouted.length);
@@ -569,8 +575,8 @@ export class LiveEditorial implements EditorialProvider {
         }
       }
       const firstShortlist = selectIdeas(pool, history, broad, eraScoped, prioritiseFrames);
-      const missing = wideningFor(firstShortlist, broad, eraScoped);
-      if (missing && (!hasImageBrief || firstShortlist.length < 4)) {
+      const missing = wideningFor(firstShortlist, broad, eraScoped, prioritiseFrames);
+      if (missing && (!hasImageBrief || firstShortlist.length < 4 || missing.needsReusableCover && scouted.some(lead => !attempted.has(lead)))) {
         report.widened = true;
         try { await run(missing); }
         catch (error) {
@@ -603,7 +609,7 @@ export class LiveEditorial implements EditorialProvider {
 
   async photos(story: Story, direction: string, example: PhotoEvidence | undefined, options: PhotoRunOptions | number = {}) {
     const started = performance.now();
-    const { imageLimit = 14, known, onAsset, onProgress, taste, mode, trace } = typeof options === 'number' ? { imageLimit: options } : options;
+    const { imageLimit = 14, known, onAsset, onProgress, taste, mode, trace, prior = [] } = typeof options === 'number' ? { imageLimit: options } : options;
     const subjects = subjectsFor(story.idea);
     const sourceLink = /^https?:\/\/\S+$/i.test(direction.trim()) ? direction.trim() : '';
     const opensOriginal = (url: string) => originalHost(url, story.idea.subject) && !retailImageLead(url);
@@ -612,7 +618,13 @@ export class LiveEditorial implements EditorialProvider {
     }
     const local = story.preset.researchLanguages.includes('pt-BR');
     const plans = subjects.map(subject => visualSearchPlan(subject, local));
-    const shots = [...new Set(plans.flatMap(plan => plan.shots))].slice(0, 5);
+    const existingRoles = new Set(prior.map(visualRole));
+    const missing = prior.length ? [
+      !existingRoles.has('In use') && 'A documented person using or interacting with the subject',
+      !existingRoles.has('Setting') && 'The subject situated in a recognizable cultural setting',
+      !existingRoles.has('Detail') && 'A meaningful close detail or original piece of evidence',
+    ].filter((role): role is string => Boolean(role)) : [];
+    const shots = [...new Set([...missing, ...plans.flatMap(plan => plan.shots)])].slice(0, 5);
     const queries = sourceLink ? [sourceLink] : [...new Set([...plans.map(plan => plan.query), ...subjects.flatMap(subject => photoQueries(subject, direction || story.direction, example, story.preset)
       .slice(0, subjects.length > 1 ? 2 : 7))])];
     const primary = subjects[0];
@@ -702,7 +714,9 @@ export class LiveEditorial implements EditorialProvider {
     }
     const unavailable = found.flatMap((result, i) => result.status === 'rejected' ? [tasks[i].name] : []);
     const grounded = found.map(result => result.status === 'fulfilled' ? result.value : []);
-    const queues = sourceLink ? [[sourceLink]] : [checkedCover, initial, firstHand, grounded[0], ...grounded.slice(1), story.idea.commission?.items.flatMap(item => item.evidenceUrls) || []];
+    const remembered = [...new Set(prior.map(photo => photo.source).filter(opensOriginal))].slice(0, 3);
+    const queues = sourceLink ? [[sourceLink]] : [checkedCover, initial, firstHand, grounded[0], ...grounded.slice(1), remembered,
+      story.idea.commission?.items.flatMap(item => item.evidenceUrls) || []];
     const pages = new Set<string>();
     const canonicalPages = new Set<string>();
     const addPage = (url: string) => {
@@ -728,8 +742,16 @@ export class LiveEditorial implements EditorialProvider {
       pageFailures: 0, records: 0, downloaded: 0, imageFailures: 0, undersized: 0, visionChecks: 0, visionFailures: 0, exact: 0, ready: 0,
     };
     const results: AssetWrite[] = [];
+    const indexedFiles = new Set<string>();
+    let indexContribution: NonNullable<ResearchFeedback['indexes']>[number] | undefined;
     const save = (asset: AssetWrite) => {
       const verifiedFile = ['small', 'native', 'verified'].includes(asset.evidence.fileState || '');
+      const eligible = imageRights(asset.evidence, Boolean(asset.bytes)).status === 'ready';
+      if (indexContribution && asset.evidence.imageUrl && indexedFiles.has(originalPageKey(asset.evidence.imageUrl))) {
+        if (verifiedFile) indexContribution.matched = (indexContribution.matched || 0) + 1;
+        if (asset.preview) indexContribution.previews = (indexContribution.previews || 0) + 1;
+        if (eligible) indexContribution.eligible = (indexContribution.eligible || 0) + 1;
+      }
       if (verifiedFile && asset.evidence.visualRelation?.role === 'supporting') stages.supporting = (stages.supporting || 0) + 1;
       else if (verifiedFile && asset.evidence.visualRelation?.role === 'reference') stages.references = (stages.references || 0) + 1;
       else if (verifiedFile && asset.evidence.relevance === 'exact') stages.exact++;
@@ -739,7 +761,7 @@ export class LiveEditorial implements EditorialProvider {
       }
       if (asset.evidence.relevance === 'rejected') stages.rejected = (stages.rejected || 0) + 1;
       if (asset.preview) stages.previews = (stages.previews || 0) + 1;
-      if (imageRights(asset.evidence, Boolean(asset.bytes)).status === 'ready') stages.ready++;
+      if (eligible) stages.ready++;
       else if (asset.evidence.visualRelation?.role !== 'reference' && (asset.evidence.fileState === 'verified' || asset.evidence.fileState === 'native') &&
           (asset.evidence.relevance === 'exact' || Boolean(asset.evidence.verifiedContext))) stages.reuseBlocked = (stages.reuseBlocked || 0) + 1;
       if (trace) {
@@ -817,7 +839,8 @@ export class LiveEditorial implements EditorialProvider {
     if (dedicated && !sourceLink && originalChoices() < 3) {
       try {
         const language = local ? 'pt-BR' : story.preset.researchLanguages[0];
-        const links = await lookup(dedicated, { query: plans[0].dedicatedQuery, language, creator: byline }, plans[0].identity, plans[0].secondaryNames);
+        const links = await lookup(dedicated, { query: plans[0].dedicatedQuery, language, creator: example?.creditRole !== 'courtesy' ? example?.creator : undefined },
+          plans[0].identity, plans[0].secondaryNames);
         const alternatives = links.filter(page => opensOriginal(page) && !canonicalPages.has(originalPageKey(page)));
         const additional = alternatives.slice(0, 3);
         if (trace) for (const source of alternatives.slice(3)) trace({ stage: 'page', outcome: 'supplemental-source-budget', source });
@@ -825,7 +848,12 @@ export class LiveEditorial implements EditorialProvider {
           addPage(page);
           sourceNotes.set(originalPageKey(page), 'Indexed source lead for ' + visualIdentity(primary));
         }
+        const existingFiles = new Set(originals.keys());
         await readPages(additional);
+        indexContribution = indexes.at(-1);
+        const added = [...originals].filter(([key]) => !existingFiles.has(key));
+        if (indexContribution) Object.assign(indexContribution, { originals: added.length, matched: 0, previews: 0, eligible: 0 });
+        for (const [key, { photo }] of added) for (const file of [key, ...photo.alternateFiles || []]) indexedFiles.add(originalPageKey(file));
       } catch { unavailable.push('Dedicated image search'); }
     }
     if (!pages.size && !originals.size && unavailable.length >= found.length) {
@@ -837,7 +865,7 @@ export class LiveEditorial implements EditorialProvider {
     stages.origins = new Set(classified.map(({ photo }) => sourceHost(photo.source))).size;
     const tooSmall = ({ photo, subject }: typeof classified[number]) => Boolean(photo.sourceSize && !photo.alternateFiles?.length &&
       !editorialResolution(photo.sourceSize.width, photo.sourceSize.height) && photo.medium !== 'digital-artifact' &&
-      !concernsDigitalArtifact(subject) && !photo.previewAllowed && !studySize(photo, photo.sourceSize.width, photo.sourceSize.height));
+      !concernsDigitalArtifact(subject) && !photo.previewAllowed && !photo.rights.preview && !studySize(photo, photo.sourceSize.width, photo.sourceSize.height));
     const viable = classified.filter(item => item.photo.relevance !== 'rejected' && !item.photo.pageContextOnly && !tooSmall(item));
     stages.skippedSmall = classified.filter(tooSmall).length;
     const identifiable = viable.filter(({ photo }) => photo.relevance === 'exact' || photo.relevance === 'contextual');
@@ -882,7 +910,7 @@ export class LiveEditorial implements EditorialProvider {
         stages.downloaded++;
         const small = !editorialResolution(image.width, image.height);
         if (small) stages.undersized++;
-        if (this.vision && image.bytes && (!small || photo.medium === 'digital-artifact' || concernsDigitalArtifact(subject) || photo.previewAllowed || studySize(photo, image.width, image.height) || imageRights(photo, true).status === 'ready')) {
+        if (this.vision && image.bytes && (!small || photo.medium === 'digital-artifact' || concernsDigitalArtifact(subject) || photo.previewAllowed || photo.rights.preview || studySize(photo, image.width, image.height) || imageRights(photo, true).status === 'ready')) {
           try {
             const jpeg = await visionImage(image.bytes);
             const result = await this.model.inspect(subject, image.evidence, jpeg);
@@ -957,7 +985,7 @@ export class LiveEditorial implements EditorialProvider {
     if (stages.visionFailures) unavailable.push(stages.visionFailures + ' vision checks');
     if (stages.busy) unavailable.push(stages.busy + ' images deferred while processing was busy');
     stages.elapsedMs = Math.round(performance.now() - started);
-    console.info(JSON.stringify({ operation: 'photo_funnel', pages: pages.size, ...stages }));
+    console.info(JSON.stringify({ operation: 'photo_funnel', pages: pages.size, ...stages, ...(indexes.length ? { indexes } : {}) }));
     return { assets: results, feedback: { queries, shots, examined: pages.size, duplicates: 0, unavailable: [...new Set(unavailable)], stages,
       ...(indexes.length ? { indexes } : {}) } };
   }
@@ -980,7 +1008,9 @@ export class LiveEditorial implements EditorialProvider {
   async soundtrack(story: Story, photos: Asset[], direction: string, taste?: TasteContext) {
     if (!this.music) throw new AppError(503, 'music_config', 'Music suggestions need an AI connection and a recording catalogue. You can add a track manually.');
     const market = story.brandId === brazilPublication || story.preset.researchLanguages.includes('pt-BR') ? 'BR' : 'US';
-    return this.catalogue.shortlist(await this.model.musicLeads(story, photos, direction, taste), market);
+    const leads = await this.model.musicLeads(story, photos, direction, taste);
+    return this.catalogue.shortlist(leads, market, { previous: story.creative.tracks,
+      storyText: [story.idea.subject, story.idea.angle, ...story.idea.context, story.caption].join(' '), direction });
   }
 
   async manual(idea: Idea, input: { source?: string; imageUrl?: string; title: string; creator: string; note: string; date: string; exact: boolean; owned?: boolean }, file?: Buffer) {
