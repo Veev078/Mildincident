@@ -2,19 +2,20 @@ import type { DiscoveryRequest, Idea, PhotoEvidence } from '../../shared/domain.
 import { imageRights } from '../rights.ts';
 import { normalized } from './sources.ts';
 
-// Search vocabulary for subject territories. Actual story subjects come from the returned item records.
+// Catalogue terms name a scene or object. Creative directions use the actual
+// records, since adding imagined composition to the query hides usable originals.
 const territories = [
-  [/music|sound|record|nightlife|concert|m[uú]sica/, 'music', 'independent record shop listening booth', '"loja de discos" Brasil'],
-  [/music|sound|record|nightlife|concert|m[uú]sica/, 'music', 'street sound system dance photographs', '"equipe de som" baile Brasil fotografia'],
-  [/street|fashion|style|clothes|moda/, 'fashion', 'independent fashion show backstage streetwear', 'moda de rua Brasil bastidores'],
-  [/sport|movement|fan|esport|futebol/, 'sport', 'amateur football supporters handmade banners', '"futebol de várzea" torcida bandeira'],
-  [/game|online|technology|digital|tecnologia/, 'technology', 'portable electronics original photographs in use', 'eletrônicos portáteis exposição Brasil'],
-  [/game|online|technology|digital|tecnologia/, 'digital-life', 'early web design personal pages home computer archive', 'internet brasileira lan house arquivo fotografia'],
-  [/film|screen|performance|cinema/, 'film', 'neighborhood cinema marquee ticket booth', 'cinema de rua fachada bilheteria Brasil'],
-  [/design|art|creative|objects|arte/, 'design', 'everyday industrial design original packaging', 'design brasileiro embalagens acervo'],
-  [/design|art|creative|objects|arte/, 'art', 'artist edition street posters screenprints', 'serigrafia cartaz de rua acervo Brasil'],
-  [/food|everyday|work|ritual|cotidian|rua/, 'everyday-life', 'street food counter serving photographs', 'balcão comida de rua fotografia Brasil'],
-  [/food|everyday|work|ritual|street|cotidian|rua/, 'street-culture', 'street games and rituals photographs', 'brincadeiras de rua acervo fotográfico Brasil'],
+  [/music|sound|record|nightlife|concert|musica/, 'music', 'record shop', '"loja de discos" Brasil'],
+  [/music|sound|record|nightlife|concert|musica/, 'music', 'street sound system', '"equipe de som" baile'],
+  [/street|fashion|style|clothes|moda/, 'fashion', 'fashion show backstage', 'moda de rua Brasil'],
+  [/sport|movement|fan|esport|futebol/, 'sport', 'football supporter banners', '"futebol de várzea" Brasil'],
+  [/game|online|technology|digital|tecnologia/, 'technology', 'portable radio', 'rádio portátil Brasil'],
+  [/game|online|technology|digital|tecnologia/, 'digital-life', 'internet cafe', '"lan house" Brasil'],
+  [/film|screen|performance|cinema/, 'film', 'cinema marquee', '"cinema de rua" Brasil'],
+  [/design|art|creative|objects|arte/, 'design', 'vintage packaging', 'embalagem antiga Brasil'],
+  [/design|art|creative|objects|arte/, 'art', 'screenprinted poster', 'cartaz serigrafia Brasil'],
+  [/food|everyday|work|ritual|cotidian|rua/, 'everyday-life', 'street food stall', '"comida de rua" Brasil'],
+  [/food|everyday|work|ritual|street|cotidian|rua/, 'street-culture', 'street games', '"brincadeiras de rua" Brasil'],
 ] as const;
 
 export function visualTerritories(request: DiscoveryRequest) {
