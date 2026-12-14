@@ -100,8 +100,27 @@ export function modelIdentity(idea: Idea) {
   return '';
 }
 
+function citedProductionTitle(idea: Idea) {
+  if (idea.commission?.items.length) return;
+  for (const source of idea.sources) {
+    const path = URL.parse(source.url)?.pathname.match(/\/(?:films?|filmes|documentaries|documentarios|documentaires|short-films|music-videos)\/([^/]+)\/?$/i);
+    if (!path) continue;
+    let title: string;
+    try { title = decodeURIComponent(path[1]).replace(/[-_]+/g, ' '); } catch { continue; }
+    const key = visualKey(title);
+    if (key.length < 4 || !/\p{L}/u.test(key)) continue;
+    const name = [idea.subject, idea.title, ...(idea.sources.length === 1 ? idea.aliases : [])].find(name => visualKey(name) === key);
+    if (name) return name;
+    if (idea.sources.length === 1 && contains(visualKey(source.title), key)) {
+      return source.title.split(/\s+[|–—:-]\s+/).find(part => visualKey(part) === key) || title;
+    }
+  }
+}
+
 export function namedVisualSubject(idea: Idea) {
   const subject = idea.subject.trim();
+  const citedFilm = citedProductionTitle(idea);
+  if (citedFilm) return { title: citedFilm, aliases: [], kind: 'film' as const };
   const film = movingImage.test(normalized(subject)) || !idea.commission?.items.length && ['artwork', 'event'].includes(idea.kind) &&
     movingImage.test(normalized([idea.title, ...idea.aliases].join(' ')));
   const digital = /\b(?:meme|viral (?:image|post)|internet project)\b/.test(normalized(subject));
@@ -310,7 +329,8 @@ function documentedWork(idea: Idea, photo: PhotoEvidence): SubjectMatch | undefi
     !/^(?:brazil|brasil|documentary|documentario|netflix|cinema)$/.test(name));
   if (photo.productionTitle) {
     const production = visualKey(photo.productionTitle);
-    const exactTitle = Boolean(named && production === visualKey(named.title)) || names.some(name => name === production || contains(production, name));
+    const exactTitle = named?.kind === 'film' ? [named.title, ...named.aliases].some(name => visualKey(name) === production)
+      : Boolean(named && production === visualKey(named.title)) || names.some(name => name === production || contains(production, name));
     if (named?.kind === 'film' && !exactTitle) return { relevance: 'rejected', matchNote: 'The original record identifies a different production.' };
     const practice = named ? '' : widerPractice(idea);
     if (practice && contains(production, visualKey(practice)) && !contains(production, visualKey(idea.subject))) {
@@ -372,6 +392,16 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
   }
   const work = documentedWork(idea, photo);
   if (work) return work;
+  if (named?.kind === 'film') {
+    const heading = visualKey(photo.sourceTitle || '');
+    const title = visualKey(named.title);
+    const fromProduction = heading === title || contains(heading, title) && movingImage.test(heading) ||
+      idea.sources.some(source => originalPageKey(source.url) === originalPageKey(photo.source));
+    const labelledFrame = stillLabel.test(wording) || pressLabel.test(wording) || posterLabel.test(wording);
+    if (!fromProduction && !labelledFrame) {
+      return { relevance: 'rejected', matchNote: 'The image record has no documented connection to the named production.' };
+    }
+  }
   if (named) {
     const identifiesWork = (label: string) => [named.title, ...named.aliases].some(name =>
       visualKey(label) === visualKey(name) || contains(visualKey(label), visualKey(name)));

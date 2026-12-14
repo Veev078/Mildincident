@@ -41,7 +41,7 @@ const declinedPhoto = (evidence: PhotoEvidence): AssetWrite => ({
 
 const imageTypes = 'image/jpeg,image/png,image/webp,image/gif';
 type Cover = Omit<PitchedIdea['visuals'], 'note' | 'leads'>;
-type CoverCandidate = { photo: PhotoCandidate; subject: Idea };
+type CoverCandidate = { photo: PhotoCandidate; subject: Idea; supplemental?: boolean };
 type CoverSweep = {
   candidates?: CoverCandidate[]; attempted: Set<string>; unavailable: boolean;
   attempts: number; best?: Cover; downloaded?: Cover; assets: AssetWrite[];
@@ -209,7 +209,9 @@ export class LiveEditorial implements EditorialProvider {
         if (archive) records.push(...await this.sources.originals(archive, plan.identity, true, plan.secondaryNames));
       } catch { unavailable = true; }
     }
-    if (!options() && (report.catalogueLookups || 0) < 3 && idea.commission.items.length === 0) {
+    const catalogueSubject = ['object', 'artwork'].includes(idea.kind);
+    const available = options() + Number(Boolean(seed?.bytes));
+    if ((available === 0 || catalogueSubject && available < 2) && (report.catalogueLookups || 0) < 3 && idea.commission.items.length === 0) {
       report.catalogueLookups = (report.catalogueLookups || 0) + 1;
       try {
         const found = await this.sources.reusableCatalogue(idea, preset.researchLanguages.includes('pt-BR'));
@@ -220,6 +222,7 @@ export class LiveEditorial implements EditorialProvider {
 
     const dedicated = this.sources.dedicated;
     const hints: IndexHint[] = [];
+    const supplemental = new Set<string>();
     const nextIndex = !report.dedicatedCoverOutcome || ['no_additional_sources', 'sources_opened'].includes(report.dedicatedCoverOutcome);
     if (dedicated && nextIndex && (report.dedicatedCoverLookups || 0) < 2 && !seed?.bytes && !options()) {
       report.dedicatedCoverLookups = (report.dedicatedCoverLookups || 0) + 1;
@@ -231,21 +234,29 @@ export class LiveEditorial implements EditorialProvider {
           count => countOutcome(audit.outcomes, 'dedicated-results', count), plan.secondaryNames);
         const checked = await Promise.allSettled(links.filter(url => !pages.some(page => originalPageKey(page) === originalPageKey(url)))
           .slice(0, 2).map(url => this.sources.originals(url, plan.identity, true, plan.secondaryNames)));
-        records.push(...checked.flatMap(row => row.status === 'fulfilled' ? row.value : []));
+        const existingFiles = new Set(records.flatMap(record => record.imageUrl ? [originalPageKey(record.imageUrl)] : []));
+        const additional = checked.flatMap(row => row.status === 'fulfilled' ? row.value : []);
+        for (const record of additional) {
+          if (!record.imageUrl) continue;
+          const key = originalPageKey(record.imageUrl);
+          if (!existingFiles.has(key)) supplemental.add(key);
+        }
+        records.push(...additional);
         countOutcome(audit.outcomes, 'dedicated-source-leads', links.length);
+        countOutcome(audit.outcomes, 'dedicated-new-originals', supplemental.size);
         report.dedicatedCoverOutcome = checked.length ? 'sources_opened' : 'no_additional_sources';
       } catch (error) {
         report.dedicatedCoverOutcome = error instanceof AppError ? error.code : 'image_search_unavailable';
       }
     }
     audit.records += records.length;
-    const matching = new Map<string, ReturnType<LiveEditorial['classifyOriginal']>>();
+    const matching = new Map<string, CoverCandidate>();
     for (const found of records) {
       if (!found.imageUrl) continue;
       const candidate = this.classifyOriginal(idea, found, hints);
       const key = originalPageKey(found.imageUrl);
       if (candidate.photo.relevance === 'rejected' || matching.get(key)?.photo.relevance === 'exact') continue;
-      matching.set(key, candidate);
+      matching.set(key, { ...candidate, supplemental: supplemental.has(key) });
     }
     const ranked = orderPhotoCandidates([...matching.values()]);
     audit.candidates += ranked.length;
@@ -264,7 +275,7 @@ export class LiveEditorial implements EditorialProvider {
     }
     const audit = report.coverAudit!;
     let tries = 0;
-    for (const [position, { photo: record, subject }] of sweep.candidates.entries()) {
+    for (const [position, { photo: record, subject, supplemental }] of sweep.candidates.entries()) {
       if (report.coverAttempts >= fileBudget || tries >= share || sweep.attempts >= 4) break;
       const key = originalPageKey(record.imageUrl!);
       if (sweep.attempted.has(key) || sweep.assets.some(asset => asset.evidence.imageUrl === record.imageUrl)) continue;
@@ -299,6 +310,7 @@ export class LiveEditorial implements EditorialProvider {
           const jpeg = await visionImage(photo.bytes);
           const vision = await this.model.inspect(subject, photo.evidence, jpeg);
           report.coverVision++;
+          if (supplemental) countOutcome(audit.outcomes, 'dedicated-inspected');
           if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum || record.pageContextOnly) {
             countOutcome(audit.outcomes, vision.verdict === 'consistent' ? 'visual-quality' : 'vision-' + vision.verdict);
             return;
@@ -331,7 +343,10 @@ export class LiveEditorial implements EditorialProvider {
           if (previewBytes) audit.previews++;
           countOutcome(audit.outcomes, ready ? 'eligible' : previewBytes ? 'research-preview' : 'preview-withheld');
           const usable = { ...photo, bytes: ready ? photo.bytes : null, preview: previewBytes };
-          if (previewBytes && keep(usable)) sweep.assets.push(usable);
+          if (previewBytes && keep(usable)) {
+            sweep.assets.push(usable);
+            if (supplemental) countOutcome(audit.outcomes, ready ? 'dedicated-eligible' : 'dedicated-research-preview');
+          }
           return { check: ready ? 'ready' : record.verifiedContext ? 'research' : 'exact', strength: ready ? 'strong' : 'promising',
             previewAlt: previewBytes ? photo.evidence.title : undefined, coverCredit: ready ? right.credit : previewBytes ? photo.evidence.creator : undefined,
             coverSource: photo.evidence.source, coverQuality: vision.quality };
@@ -383,7 +398,11 @@ export class LiveEditorial implements EditorialProvider {
       .then(links => {
         countOutcome(outcomes, 'openverse-source-leads', links.length);
         return Promise.all(links.slice(0, 2).map(link => openSource(link.page, link.title)));
-      }).then(rows => rows.flat()).catch(error => {
+      }).then(rows => {
+        const originals = rows.flat();
+        countOutcome(outcomes, 'openverse-originals', originals.length);
+        return originals;
+      }).catch(error => {
         countOutcome(outcomes, 'openverse-' + (error instanceof AppError ? error.code : 'unavailable'));
         return [];
       });
@@ -498,10 +517,12 @@ export class LiveEditorial implements EditorialProvider {
       retainedBytes += size;
       return true;
     };
+    const inspectedFor = (idea: PitchedIdea) => [...idea.visuals.leads, ...idea.sources]
+      .flatMap(source => commissioned.get(originalPageKey(source.url)) || [])
+      .find(asset => identify(idea, asset.evidence).relevance === 'exact' && commissioningAccess(asset.evidence) &&
+        !objectAddressInscription(idea, null, asset.evidence.visualDetail || null));
     const attachCommissioned = (entry: ReviewedIdea) => {
-      const verified = entry.idea.visuals.leads.flatMap(lead => commissioned.get(originalPageKey(lead.url)) || [])
-        .find(asset => identify(entry.idea, asset.evidence).relevance === 'exact' && commissioningAccess(asset.evidence) &&
-          !objectAddressInscription(entry.idea, null, asset.evidence.visualDetail || null));
+      const verified = inspectedFor(entry.idea);
       if (!verified || !retain(verified)) return;
       const match = identify(entry.idea, verified.evidence);
       const proof = entry.idea.commission.items.length
@@ -568,7 +589,8 @@ export class LiveEditorial implements EditorialProvider {
         }) });
       report.developmentMs += Math.round(performance.now() - began);
       report.grounded += pitches.length;
-      const assetLed = (idea: PitchedIdea) => idea.visuals.leads.some(lead => commissioned.has(originalPageKey(lead.url)));
+      const inspected = new Map(pitches.map(idea => [idea, inspectedFor(idea)]));
+      const assetLed = (idea: PitchedIdea) => Boolean(inspected.get(idea));
       if (report.visualIntake) report.visualIntake.pitched += pitches.filter(assetLed).length;
       report.visualLeads += pitches.filter(idea => idea.visuals.leads.length > 0).length;
       const fresh: PitchedIdea[] = [];
@@ -582,7 +604,7 @@ export class LiveEditorial implements EditorialProvider {
 
       const reviewStarted = performance.now();
       const candidates: ReviewCandidate[] = await Promise.all(fresh.map(async (idea, index) => {
-        const photo = idea.visuals.leads.flatMap(lead => commissioned.get(originalPageKey(lead.url))?.evidence || [])[0];
+        const photo = inspected.get(idea)?.evidence;
         return {
           id: index + 1, idea,
           evidence: await Promise.all(idea.commission.sketch.hingeSources.map(async url => ({
@@ -832,7 +854,7 @@ export class LiveEditorial implements EditorialProvider {
         });
       return new Set(clearable.map(photo => originalPageKey(photo.imageUrl!))).size >= 3;
     };
-    const catalogueFirst = subjects.length === 1 && !direction && !example && ['object', 'artwork'].includes(primary.kind);
+    const catalogueFirst = subjects.length === 1 && !direction && (!example || mode === 'prepare') && ['object', 'artwork'].includes(primary.kind);
     const catalogued = catalogueFirst ? this.sources.reusableCatalogue(primary, local, true, trace).catch(() => []) : Promise.resolve([]);
     const seed = !sourceLink && (example?.source || story.idea.visuals.coverSource);
     const neighbours = seed ? this.sources.neighbouringFrames(seed).catch(() => []) : Promise.resolve([]);
@@ -983,7 +1005,8 @@ export class LiveEditorial implements EditorialProvider {
     if (dedicated && !sourceLink && originalChoices() < 3) {
       try {
         const language = local ? 'pt-BR' : story.preset.researchLanguages[0];
-        const links = await lookup(dedicated, { query: plans[0].dedicatedQuery, language, creator: example?.creditRole !== 'courtesy' ? example?.creator : undefined },
+        const creator = mode !== 'prepare' && example?.creditRole !== 'courtesy' ? example?.creator : undefined;
+        const links = await lookup(dedicated, { query: plans[0].dedicatedQuery, language, creator },
           plans[0].identity, plans[0].secondaryNames);
         const alternatives = links.filter(page => opensOriginal(page) && !canonicalPages.has(originalPageKey(page)));
         const additional = alternatives.slice(0, 3);

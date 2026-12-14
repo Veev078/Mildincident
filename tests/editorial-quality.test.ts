@@ -506,6 +506,24 @@ test('Prepare reuses a rich original gallery before searching elsewhere and More
   assert.equal(scout.mock.callCount(), 1);
 });
 
+test('Prepare uses a verified model cover to seek catalogue alternatives before paid research', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const idea = { ...base, kind: 'object' as const, subject: 'Meridian M42 handset', aliases: ['Meridian M42'], date: '', place: '',
+    visuals: { ...base.visuals, coverSource: source, leads: [] } };
+  const cover = { ...fixturePhoto(idea, 0), source, title: 'Meridian M42 front', imageUrl: source + '/front.jpg' };
+  const frames = ['back', 'keypad', 'cradle'].map(view => ({ ...cover, title: 'Meridian M42 ' + view,
+    source: source + '/' + view, imageUrl: source + '/' + view + '.jpg' }));
+  const scout = t.mock.method(live.model, 'leads', async () => []);
+  t.mock.method(live.sources, 'searchArchive', async () => []);
+  t.mock.method(live.sources, 'searchIndex', async () => []);
+  t.mock.method(live.sources, 'originals', async (url: string) => url === source ? [cover] : []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => frames);
+  const found = await live.photos(storyFor(idea), '', cover, { mode: 'prepare', imageLimit: 0, known: [cover.imageUrl] });
+  assert.equal(scout.mock.callCount(), 0);
+  assert.equal(found.feedback.stages?.knownFiles, 1);
+  assert.equal(found.feedback.stages?.catalogueMatches, 3);
+});
+
 test('supplemental search opens documented source pages and keeps a blocked lead for review', async t => {
   const indexed = 'https://culture.example.org/ana-meridian';
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }), { name: 'serpapi',

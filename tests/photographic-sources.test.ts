@@ -153,6 +153,26 @@ test('credited production frames, a poster and the creator portrait retain separ
   assert.equal(identify(subject, { ...frames[4], visualType: undefined, title: 'Come to Brasil fans at a music venue' }).relevance, 'uncertain');
 });
 
+test('an original film page preserves production identity for a pitch about everyday life', () => {
+  const production = 'https://director.example.org/en/films/a-small-thing/';
+  const subject = { ...idea, title: 'The objects we carry on city walks', subject: 'Pocket keepsakes on New York streets',
+    kind: 'place' as const, aliases: ['New York'], sources: [{ url: production, title: 'A Small Thing — Director', evidence: 'A short film about keepsakes.' }] };
+  const phrase = { ...fixturePhoto(subject, 0), title: 'A small thing you can do for your plants',
+    description: 'Dew drops on a houseplant', source: 'https://www.flickr.com/photos/example/0123456/', sourceTitle: 'A small thing you can do for your plants' };
+  assert.equal(visualSearchPlan(subject, false).identity, 'A Small Thing');
+  assert.equal(identify(subject, phrase).relevance, 'rejected');
+
+  const [official] = parseOriginalPage('<meta property="og:image" content="frame.jpg"><main class="film-page"><h1>A Small Thing</h1>' +
+    script({ '@type': 'VideoObject', name: 'A Small Thing', thumbnailUrl: 'frame.jpg' }) + '</main>', production);
+  assert.equal(identify(subject, official).relevance, 'exact');
+  assert.equal(imageRights({ ...official, ...identify(subject, official), vision: true }, true).status, 'research');
+  assert.equal(identify(subject, { ...official, productionTitle: 'A Small Thing Returns' }).relevance, 'rejected');
+
+  const neighborhood = { ...subject, sources: [...subject.sources,
+    { url: 'https://paper.example.org/local', title: 'Street corners', evidence: 'A report from the neighborhood.' }] };
+  assert.notEqual(visualSearchPlan(neighborhood, false).identity, 'A Small Thing');
+});
+
 test('Rijksmuseum obtains the object’s full image and uses only the item copyright field', async t => {
   const museum = 'https://www.rijksmuseum.nl/en/collection/object/An-object--00000000000000000000000000000000';
   const rights = 'https://creativecommons.org/publicdomain/mark/1.0/';
