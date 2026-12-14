@@ -276,6 +276,32 @@ function dateKey(value: string) {
 
 type SubjectMatch = Pick<PhotoEvidence, 'relevance' | 'matchNote' | 'visualRelation'>;
 const genericFrameName = /^(?:(?:untitled|sem titulo|sin titulo|sans titre|unknown|unidentified|teapot|vase|chair|lamp|portrait|photograph|boleira|bule|vaso|cadeira|retrato|lampara|silla|tetera)|(?:dinner|street|fashion|photo|portrait|film|music|studio|dance|lunch|table|jantar|moda|danca) (?:series|series de|session|project|collection|study|serie|sessao|projeto|colecao))(?: \d+)?$/;
+const streetLabel = /\b(street (?:sign|name|address|plate)|road sign|address plaque|placa (?:de|da|na) rua|nome da rua|letrero de (?:la )?calle|plaque de rue)\b/;
+const declaredLocation = /\s@\s|\b(?:location|local|localiza[cç][aã]o):\s/i;
+
+function objectNamedOnlyAsLocation(idea: Idea, photo: PhotoEvidence) {
+  if (idea.kind !== 'object' && idea.kind !== 'collection') return false;
+  const names = subjectNames(idea).map(normalized).filter(name => name.length >= 4);
+  const labelled = [photo.title, photo.description].filter(value => declaredLocation.test(value));
+  const hasName = (record: string) => names.some(name => contains(normalized(record), name));
+  const addresses = labelled.map(record => normalized(record.split(declaredLocation)[1]?.split(/[,;.!|]/)[0] || '')).filter(Boolean);
+  return addresses.some(hasName) && ![photo.title, photo.description].some(record => {
+    const description = ' ' + normalized(record.split(declaredLocation)[0]) + ' ';
+    const remaining = addresses.reduce((text, address) => text.replaceAll(' ' + address + ' ', ' '), description);
+    return hasName(remaining);
+  });
+}
+
+export function objectAddressInscription(idea: Idea, inscription: string | null, observation: string | null) {
+  if ((idea.kind !== 'object' && idea.kind !== 'collection') || !observation) return false;
+  const focalDetail = normalized(observation).split(' ').slice(0, 7).join(' ');
+  if (streetLabel.test(normalized(idea.subject)) || !streetLabel.test(focalDetail)) return false;
+  const text = normalized(inscription || observation);
+  return subjectNames(idea).some(name => {
+    const identity = normalized(name);
+    return identity.length >= 4 && contains(text, identity);
+  });
+}
 
 function documentedWork(idea: Idea, photo: PhotoEvidence): SubjectMatch | undefined {
   if (photo.pageContextOnly) return;
@@ -340,6 +366,9 @@ export function classify(idea: Idea, photo: PhotoEvidence): SubjectMatch {
   if (/\b(reenactment|reenacted|replica of|stock photo|ai generated)\b/.test(wording) ||
       /\b(?:illustration|reproduction|reenactment|tribute) inspired by\b/.test(wording)) {
     return { relevance: 'rejected', matchNote: 'The original record describes a reenactment, derivative or illustrative substitute.' } as const;
+  }
+  if (objectNamedOnlyAsLocation(idea, photo)) {
+    return { relevance: 'rejected', matchNote: 'The record uses this name as a location. It does not identify the pictured object.' } as const;
   }
   const work = documentedWork(idea, photo);
   if (work) return work;
@@ -455,7 +484,7 @@ export function orderPhotoCandidates(entries: { photo: PhotoCandidate; subject: 
 }
 
 export function confirmSparseRecord(subject: Idea, photo: PhotoEvidence, visibleIdentity: string | null) {
-  if (!visibleIdentity || photo.relevance === 'rejected' || photo.pageContextOnly) return false;
+  if (!visibleIdentity || photo.relevance === 'rejected' || photo.pageContextOnly || objectNamedOnlyAsLocation(subject, photo)) return false;
   const names = subjectNames(subject).map(normalized).filter(name => name.length >= 5);
   const record = normalized(photo.title + ' ' + photo.description);
   const visible = normalized(visibleIdentity);

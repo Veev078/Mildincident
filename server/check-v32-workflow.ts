@@ -224,6 +224,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           const active = starter ? store.savePreset(brandId, profile, { id, revision: starter.revision }) : store.savePreset(brandId, profile);
           store.tasteContext = original.tasteContext.bind(original);
           store.creativeGuidance = original.creativeGuidance.bind(original);
+          if (studioProduction && !saved) store.discoveryHistory = original.discoveryHistory.bind(original);
           for (const entry of documentary ? [] : original.list(brandId).slice(0, 35)) {
             if (entry.id !== saved?.id) store.addIdeas(brandId, entry.preset, entry.direction, [{ ...entry.idea, visuals: { ...entry.idea.visuals, preview: undefined } }]);
           }

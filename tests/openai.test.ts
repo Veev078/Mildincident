@@ -67,7 +67,7 @@ test('grounded discovery retains only returned research URLs and original photo 
     assert.equal(body.model, 'test-vision-model');
     assert.equal(body.input[0].content[1].image_url, 'data:image/jpeg;base64,' + jpeg.toString('base64'));
     return Response.json({ status: 'completed', output: [
-      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ verdict: 'consistent', detail: 'The pictured work matches the catalogue.',
+      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ verdict: 'consistent', identityBasis: 'depicted-subject', detail: 'The pictured work matches the catalogue.',
         quality: 9, viewpoint: 'establishing view' }) }] },
     ] });
   });
@@ -323,7 +323,7 @@ test('token-limit responses retry without taking truncated data and an explicit 
     assert.ok(body.max_output_tokens > firstLimit);
     return Response.json({ status: 'completed', output: [
       { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
-        verdict: 'consistent', detail: 'Original image matches the subject.', quality: 8, viewpoint: 'detail', visibleIdentity: null,
+        verdict: 'consistent', identityBasis: 'depicted-subject', detail: 'Original image matches the subject.', quality: 8, viewpoint: 'detail', visibleIdentity: null,
       }) }] },
     ] });
   });
@@ -332,6 +332,25 @@ test('token-limit responses retry without taking truncated data and an explicit 
   refuse = true;
   await assert.rejects(live.inspect(fixture, photo, Buffer.alloc(8)), { code: 'openai_refusal' });
   assert.equal(calls, 3);
+});
+
+test('a visible street label cannot qualify a photograph of a same-named object', async t => {
+  const [fixture] = await new FixtureEditorial().discover({ preset: presets[0], direction: '', previous: [] });
+  const idea = { ...fixture, kind: 'object' as const, subject: 'Travessa de louça', aliases: ['Travessa'] };
+  let visibleDetail = 'A white street sign reading TRAVESSA DA ESTAÇÃO is visible in the upper right.';
+  t.mock.method(globalThis, 'fetch', async (_url: string, opts: RequestInit) => {
+    const body = JSON.parse(String(opts.body));
+    assert.ok(body.text.format.schema.required.includes('identityBasis'));
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+      verdict: 'consistent', identityBasis: 'depicted-subject', detail: 'A compatible image.', visibleIdentity: null, visibleDetail,
+      quality: 8, focus: null, viewpoint: 'detail', visualType: 'photograph', editingNote: null,
+    }) }] }] });
+  });
+  const provider = new OpenAIEditorial('test-key', 'model', 'vision');
+  const photo = fixturePhoto(idea, 0);
+  assert.equal((await provider.inspect(idea, photo, Buffer.alloc(8))).verdict, 'uncertain');
+  visibleDetail = 'A ceramic serving platter with a cobalt-painted rim rests on a table.';
+  assert.equal((await provider.inspect(idea, photo, Buffer.alloc(8))).verdict, 'consistent');
 });
 
 

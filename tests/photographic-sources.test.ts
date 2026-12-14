@@ -924,3 +924,14 @@ test('a named object admits a contemporary view and a historical record through 
   const art = { ...subject, kind: 'artwork' as const, subject: 'The Cedar Portrait', title: 'The Cedar Portrait', angle: 'A portrait on wood.' };
   assert.equal(identify(art, { ...current, title: 'The Cedar Portrait', description: 'A photograph of the original painting on wood.' }).relevance, 'exact');
 });
+
+test('an object name only present in an address cannot establish photographic identity', () => {
+  const dish = { ...idea, kind: 'object' as const, subject: 'Travessa de louça', aliases: ['Travessa'] };
+  const street = { ...fixturePhoto(dish, 0), title: 'Mural @ Travessa da Estação', description: 'Painting on a wall.' };
+  assert.equal(identify(dish, street).relevance, 'rejected');
+  assert.equal(identify(dish, { ...street, description: 'Painting on a wall in Travessa da Estação, Lisbon.' }).relevance, 'rejected');
+  assert.equal(identify(dish, { ...street, title: 'Mural', description: 'Local: Travessa da Estação' }).relevance, 'rejected');
+  assert.equal(identify(dish, { ...street, title: 'Travessa de louça @ Museu de Cerâmica' }).relevance, 'exact');
+  const place = { ...dish, kind: 'place' as const, subject: 'Travessa da Estação', aliases: [] };
+  assert.equal(identify(place, street).relevance, 'exact');
+});
