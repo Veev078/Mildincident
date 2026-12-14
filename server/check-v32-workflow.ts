@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
-import { preparationActive, textSlide, type Preset, type Story, type Workspace } from '../shared/domain.ts';
-import { musicCarouselKey, plannableVisual, sequenceNotes, suggestedSequence, verifiedVisual } from '../shared/production.ts';
+import { preparationActive, textSlide, type DiscoveryPreference, type Media, type Preset, type Story, type Workspace } from '../shared/domain.ts';
+import { distinctVisuals, musicCarouselKey, plannableVisual, rankedPhotoBoard, sequenceNotes, suggestedCovers, suggestedSequence, verifiedVisual, visibleVisual } from '../shared/production.ts';
 import { globalPublication, brazilPublication } from '../shared/publications.ts';
 import { createApp } from './app.ts';
 import { monitorMemory, privateClient } from './check-runtime.ts';
@@ -31,6 +31,7 @@ const studioCases = [
   { name: 'football', match: /futebol de (?:mesa|botao)|button football/, records: 40 },
   { name: 'baile', match: /baile?s? funk|bailes funk/, records: 36 },
   { name: 'documentary', match: /come to brasil/, records: 3 },
+  { name: 'passinho', match: /passinho/, records: 20 },
 ] as const;
 
 async function inspectPublisherPolicy(provider: LiveEditorial, article: string, log: Log) {
@@ -40,13 +41,14 @@ async function inspectPublisherPolicy(provider: LiveEditorial, article: string, 
     const html = response.bytes.toString('utf8');
     const $ = load(html);
     const hostname = new URL(response.url).hostname;
-    const links = $('a[href]').toArray().flatMap(node => {
+    const policyLinks = (page: ReturnType<typeof load>, base: string) => page('a[href]').toArray().flatMap(node => {
       try {
-        const address = new URL($(node).attr('href') || '', response.url);
+        const address = new URL(page(node).attr('href') || '', base);
         return (address.hostname === hostname || address.hostname === 'creativecommons.org') &&
-          policyText.test($(node).text() + ' ' + address.pathname) ? [address.href] : [];
+          (policyText.test(page(node).text() + ' ' + address.pathname) || /termos de uso|quem somos|sobre o jornal/i.test(page(node).text())) ? [address.href] : [];
       } catch { return []; }
     });
+    const links = policyLinks($, response.url);
     const passages = (html: string) => {
       const page = load(html);
       return [...new Set(page('footer p,li,article p,main p').toArray().map(node => page(node).text().replace(/\s+/g, ' ').trim())
@@ -55,8 +57,12 @@ async function inspectPublisherPolicy(provider: LiveEditorial, article: string, 
     log({ stage: 'studio_board_publisher_terms', url: response.url, links: [...new Set(links)].slice(0, 4), passages: passages(html),
       frames: parseOriginalPage(html, response.url).slice(0, 6).map(photo => ({ title: photo.title, credit: photo.creator,
         location: photo.articleFrame?.caption, publishedOn: photo.articleFrame?.publishedOn, type: photo.visualType })) });
-    const policy = links.find(url => new URL(url).hostname === hostname && url !== response.url);
-    if (policy) {
+    const policies = links.filter(url => new URL(url).hostname === hostname && url !== response.url);
+    if (!policies.length) {
+      const homepage = await provider.sources.http.get(new URL('/', response.url).href, 3_200_000, 'text/html').catch(() => null);
+      if (homepage) policies.push(...policyLinks(load(homepage.bytes.toString('utf8')), homepage.url).filter(url => new URL(url).hostname === hostname));
+    }
+    for (const policy of [...new Set(policies)].slice(0, 2)) {
       const terms = await provider.sources.http.get(policy, 1_500_000, 'text/html');
       log({ stage: 'studio_board_publisher_terms', url: terms.url, passages: passages(terms.bytes.toString('utf8')) });
     }
@@ -68,9 +74,10 @@ async function inspectPublisherPolicy(provider: LiveEditorial, article: string, 
 async function checkBoardSelection(call: ReturnType<typeof privateClient>, route: string, workspace: Workspace, name: string,
   copy: Story | undefined, directory: string, log: Log) {
   const { story, assets } = workspace;
-  const relevant = assets.filter(asset => verifiedVisual(asset));
+  const relevant = distinctVisuals(assets.filter(asset => !asset.dismissed && verifiedVisual(asset)));
   const visualOptions = relevant.filter(plannableVisual);
-  const ready = assets.filter(asset => asset.eligibility.status === 'ready' && asset.hasImage);
+  const visible = rankedPhotoBoard(visualOptions, story.idea);
+  const ready = visualOptions.filter(asset => asset.eligibility.status === 'ready' && asset.hasImage);
   const working = suggestedSequence(assets, story.media.frame, story.idea, 'working');
   const cleared = suggestedSequence(assets, story.media.frame, story.idea);
   let persisted = false;
@@ -78,7 +85,7 @@ async function checkBoardSelection(call: ReturnType<typeof privateClient>, route
   let exportBlocked = 0;
   let previewsChecked = 0;
   const rendered: string[] = [];
-  for (const photo of visualOptions.filter(asset => asset.hasPreview).slice(0, 6)) {
+  for (const photo of visible.slice(0, 6)) {
     const jpeg = await call<number>(route + '/assets/' + photo.id + '/thumbnail', 'GET', undefined, 10_000, true);
     if (jpeg > 0) previewsChecked++;
   }
@@ -129,42 +136,68 @@ async function checkBoardSelection(call: ReturnType<typeof privateClient>, route
     story.creative.music.kind !== 'open');
   log({ stage: 'studio_board_result', case: name, pitch: story.idea.title, photoResearch: workspace.photoResearch?.state,
     funnel: workspace.photoResearch?.feedback?.stages, indexes: workspace.photoResearch?.feedback?.indexes,
-    relevant: relevant.length, visible: visualOptions.filter(asset => asset.hasPreview).length, previewsChecked,
-    sourcePlaceholders: visualOptions.filter(asset => !asset.hasPreview).length, ready: ready.length,
+    relevant: relevant.length, visible: visible.length, previewsChecked,
+    sourceLeads: workspace.photoResearch?.feedback?.examined, unique: assets.length,
+    sourceOrigins: new Set(visualOptions.filter(asset => asset.source.startsWith('https://')).map(asset => new URL(asset.source).hostname)).size,
+    sourcePlaceholders: visualOptions.filter(asset => !visibleVisual(asset)).length, ready: ready.length,
+    covers: suggestedCovers(assets, story.media.frame, story.idea, 'working').length,
     workingSlides: working.slides.length, workingSaved: persisted, orderChecked, exportBlocked, captionPreserved, musicPreserved, complete, rendered,
-    caption: !copy && complete ? finalCaption.slice(0, 1000) : undefined,
+    caption: !copy && complete ? finalCaption.slice(0, 1400) : undefined,
+    track: !copy && story.creative.music.kind === 'track' ? { artist: story.creative.music.track.artist,
+      title: story.creative.music.track.title, source: story.creative.music.track.source } : undefined,
     scope: name === 'porto-alegre' ? { subject: story.idea.subject, kind: story.idea.kind, date: story.idea.date, place: story.idea.place,
       originalReports: story.idea.sources.map(source => source.url) } : undefined,
     unconfirmed: name === 'porto-alegre' ? assets.filter(asset => !verifiedVisual(asset)).slice(0, 6).map(asset => ({ title: asset.title,
       credit: asset.creator, caption: asset.articleFrame?.caption, match: asset.relevance, reason: asset.matchNote.slice(0, 300) })) : undefined,
-    examples: visualOptions.slice(0, 12).map(asset => ({ title: asset.title, source: asset.source,
+    examples: [...visible, ...visualOptions.filter(asset => !visibleVisual(asset))].slice(0, 12).map(asset => ({ title: asset.title, source: asset.source,
       creator: asset.creator, width: asset.originalSize?.width || asset.width, height: asset.originalSize?.height || asset.height,
       match: asset.relevance, quality: asset.visualScore, role: asset.viewpoint, preview: asset.hasPreview, rights: asset.eligibility.status,
       license: asset.rights.license, reason: asset.eligibility.reason, observation: asset.visualDetail,
       articleCaption: asset.articleFrame?.caption })), sequence: sequenceNotes(working, assets) });
-  return persisted && (complete || copy) ? 'success' as const : 'partial' as const;
+  return { persisted, complete, selected: production.slides.length, ready: ready.length };
+}
+
+function copiedMedia(original: Store, target: Store, saved: Story, clone: Story): Media {
+  const slides = saved.media.slides.flatMap(slide => {
+    if (textSlide(slide)) return [slide];
+    const photo = original.asset(saved.id, slide.id);
+    if (!plannableVisual(photo)) return [];
+    const { id, width, height, bytes, checksum, perceptualHash, hasImage, hasPreview, eligibility, permissionPendingAt, ...evidence } = photo;
+    const preview = hasPreview ? original.assetThumbnail(saved.id, id) : undefined;
+    const copy = target.addAsset(clone.id, { evidence, width, height, bytes: eligibility.status === 'ready' ? bytes : null,
+      preview: preview?.stored ? preview.bytes : null, checksum, perceptualHash });
+    return copy ? [{ ...slide, id: copy.id }] : [];
+  });
+  return { frame: saved.media.frame, slides };
 }
 
 export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log,
-  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' | 'documentary' | 'studio-board' | 'studio-publisher' = 'v32') {
+  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' | 'documentary' | 'studio-board' | 'studio-publisher' | 'studio-production' = 'v32') {
   const version = mode.startsWith('v35-') ? 'v35' : mode;
   const publisher = mode === 'v35-publisher';
   const targeted = mode === 'v35-regression' || publisher;
   const fresh = mode === 'v35-fresh';
   const documentary = mode === 'documentary';
   const publisherOnly = mode === 'studio-publisher';
-  const board = mode === 'studio-board' || publisherOnly;
+  const studioProduction = mode === 'studio-production';
+  const board = mode === 'studio-board' || publisherOnly || studioProduction;
   const monitor = monitorMemory();
   const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  let verificationUsd = 0;
+  let budgetBlocked = false;
 
   async function verify(name: string, brandId: string, preset: Preset, saved?: NonNullable<ReturnType<typeof founderStory>>,
-    supplied: readonly string[] = []) {
+    supplied: readonly string[] = [], preference: DiscoveryPreference = 'automatic', indexMode?: 'supplemental' | 'baseline') {
+    if (studioProduction && (budgetBlocked || verificationUsd >= 1.25)) {
+      log({ stage: version + '_skipped', case: name, code: budgetBlocked ? 'api_spend_limit' : 'verification_envelope' });
+      return;
+    }
     const deadline = performance.now() + (board && saved ? 125_000 : saved ? 120_000 : 245_000);
     const work = await mkdtemp(join(tmpdir(), 'mi-' + version + '-'));
     let cleanup = true;
     let searchesReserved = 0;
-    const indexConfig = version === 'v34' || version === 'v35' || board && !publisherOnly ? config.imageSearch : undefined;
+    const indexConfig = indexMode !== 'baseline' && (version === 'v34' || version === 'v35' || board && !publisherOnly) ? config.imageSearch : undefined;
     const dedicated = indexConfig && dedicatedImageSearch(indexConfig, () => {
       if (searchesReserved >= 1) throw new AppError(429, 'image_search_quota', 'Verification reached its supplemental index limit.');
       reserveImageSearch(original, indexConfig);
@@ -201,11 +234,12 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           const candidates = saved
             ? store.addIdeas(brandId, active, saved.direction, [{ ...saved.idea, visuals: { ...saved.idea.visuals, preview: undefined,
               leads: [...supplied.map(url => ({ url, note: 'Original source supplied for the founder case.' })), ...saved.idea.visuals.leads] } }])
-            : await call<Story[]>(route + '/discover', 'POST', { presetId: active.id, direction: '', language: active.language, preference: 'automatic' }, 220_000);
-          log({ stage: version + '_shortlist', case: name, ideas: candidates.map(item => ({ title: item.idea.title, visual: item.idea.visuals.check })) });
+            : await call<Story[]>(route + '/discover', 'POST', { presetId: active.id, direction: '', language: active.language, preference }, 220_000);
+          log({ stage: version + '_shortlist', case: name, preference: saved ? undefined : preference, indexMode,
+            ideas: candidates.map(item => ({ title: item.idea.title, visual: item.idea.visuals.check, pillar: item.idea.commission?.sketch?.pillar })) });
           const ready = candidates.filter(item => item.idea.visuals.check === 'ready');
-          const selections = saved || fresh ? (ready.length ? ready : candidates).slice(0, 1)
-            : (ready.length ? ready.slice(0, 2) : candidates.slice(0, 1));
+          const selections = [...ready, ...candidates.filter(candidate => !ready.includes(candidate))]
+            .slice(0, saved || fresh || preference !== 'automatic' || board && !studioProduction ? 1 : 2);
           let complete = 0;
           for (const [index, candidate] of selections.entries()) {
             if (deadline - performance.now() < 20_000) break;
@@ -219,11 +253,41 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
               } while (workspace.photoResearch?.state === 'running' || preparationActive(workspace.story.creative.preparation));
             };
             if (board && saved) {
-              if (saved.caption) store.edit(brandId, workspace.story.id, workspace.story.revision,
-                { caption: saved.caption, captionBasis: saved.creative.captionBasis });
-              store.updateCreative(brandId, workspace.story.id, creative => ({ ...creative, music: saved.creative.music }));
-              await call<Workspace>(route + '/photos', 'POST', { direction: '', background: true });
+              const media = studioProduction && name !== 'football' && !indexMode ? copiedMedia(original, store, saved, workspace.story) : workspace.story.media;
+              let edited = store.edit(brandId, workspace.story.id, workspace.story.revision, { media,
+                ...(saved.caption ? { caption: saved.caption, captionBasis: saved.creative.captionBasis } : {}) });
+              edited = store.updateCreative(brandId, workspace.story.id, creative => ({ ...creative, music: saved.creative.music, tracks: saved.creative.tracks }));
+              const previous = original.photoResearch(saved.id);
+              if (studioProduction && previous) store.savePhotoResearch(edited.id, previous);
+              if (studioProduction) {
+                await call<Workspace>(route + '/prepare', 'POST', { revision: edited.revision, retryPhotos: true });
+              } else await call<Workspace>(route + '/photos', 'POST', { direction: '', background: true });
               await settle();
+              if (JSON.stringify(media) !== JSON.stringify(workspace.story.media) && media.slides.some(slide => !textSlide(slide))) {
+                throw new AppError(500, 'studio_selection_changed', 'The saved selection changed during photographic retry.');
+              }
+              log({ stage: version + '_retry', case: name, indexMode, savedResearch: previous?.state,
+                existingSlides: media.slides.length, newResearch: workspace.photoResearch?.state });
+              if (studioProduction && name === 'documentary' && deadline - performance.now() > 24_000) {
+                const beforeMusic = workspace;
+                const still = workspace.assets.find(asset => asset.visualType === 'film-still' && verifiedVisual(asset) && plannableVisual(asset));
+                try {
+                  if (still && !workspace.story.media.slides.length) await call(route, 'PATCH', { revision: workspace.story.revision,
+                    media: { frame: workspace.story.media.frame, slides: [{ id: still.id, x: 50, y: 50, fit: 'contain' }] } });
+                  const refreshed = await call<Workspace>(route + '/music/suggestions', 'POST', { direction: '' }, 30_000);
+                  log({ stage: version + '_music', case: name, still: still?.title, visible: Boolean(still && visibleVisual(still)),
+                    preserved: JSON.stringify(refreshed.story.creative.music) === JSON.stringify(saved.creative.music),
+                    refreshed: refreshed.story.creative.tracks.map(track => ({ artist: track.artist, title: track.title, direction: track.direction,
+                      year: track.year, catalogue: track.source, url: track.url, rationale: track.rationale })) });
+                } catch (error) {
+                  log({ stage: version + '_music', case: name, code: error instanceof Error && 'code' in error ? error.code : 'music_check_failed' });
+                } finally {
+                  workspace = await call<Workspace>(route);
+                  if (JSON.stringify(workspace.story.media) !== JSON.stringify(beforeMusic.story.media)) {
+                    workspace = await call<Workspace>(route, 'PATCH', { revision: workspace.story.revision, media: beforeMusic.story.media });
+                  }
+                }
+              }
             } else if (targeted || name === 'fidalga' || name === 'documentary') {
               await call<Workspace>(route + '/photos', 'POST', { direction: publisher ? supplied[0] : '', background: true });
               await settle();
@@ -235,7 +299,19 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
               await call<Workspace>(route + '/prepare', 'POST', { revision: workspace.story.revision });
               await settle();
             }
-            if (board) return await checkBoardSelection(call, route, workspace, name, saved, directory, log);
+            if (board) {
+              const label = saved ? [name, indexMode].filter(Boolean).join('-') : name + '-' + (index + 1);
+              const result = await checkBoardSelection(call, route, workspace, label, saved, directory, log);
+              complete += Number(result.complete);
+              if (saved && !studioProduction) return result.persisted ? 'success' as const : 'partial' as const;
+              if (!saved && preset.language === 'pt-BR' && result.complete && index === 0) {
+                const review = await call<{ title: string; pitch: string; caption: string }>(route + '/english-review', 'POST', {}, 20_000);
+                const reopened = await call<Workspace>(route);
+                log({ stage: version + '_english_review', case: label, english: review.caption.slice(0, 300),
+                  preserved: reopened.story.preset.language === 'pt-BR' && reopened.story.caption === workspace.story.caption });
+              }
+              continue;
+            }
             if (documentary && saved) {
               const { story, assets, photoResearch } = workspace;
               const stills = assets.filter(asset => asset.vision && asset.relevance === 'exact' && asset.visualType === 'film-still');
@@ -296,22 +372,30 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           cleanup = isIdle();
           if (cleanup) store.db.close();
         }
-      }, { maxRequests: publisherOnly ? 5 : board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
-        maxUsd: publisherOnly ? .03 : board ? saved ? .06 : .19 : documentary ? .05 : publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
-        providerLimits: { deadline, searchRequests: publisherOnly ? 0 : board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
-        onComplete: cost => log({ ...cost, stage: version + '_cost', case: name, searchesReserved, memory: monitor.end() }) });
+      }, { maxRequests: studioProduction ? saved ? 13 : 33 : publisherOnly ? 5 : board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
+        maxUsd: studioProduction ? Math.min(1.25 - verificationUsd, saved ? .15 : preference === 'automatic' ? .45 : .30)
+          : publisherOnly ? .03 : board ? saved ? .06 : .19 : documentary ? .05 : publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
+        providerLimits: { deadline, searchRequests: studioProduction ? saved ? 2 : 12 : publisherOnly ? 0 : board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
+        onComplete: cost => {
+          verificationUsd += cost.knownUsd;
+          budgetBlocked ||= cost.errorCode === 'api_spend_limit';
+          log({ ...cost, stage: version + '_cost', case: name, indexMode, searchesReserved, memory: monitor.end() });
+        } });
     } catch (error) { log({ stage: version + '_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
     finally { if (cleanup) await rm(work, { recursive: true, force: true }); }
   }
   try {
     if (board) {
       const founder = [brazilPublication, globalPublication].flatMap(publication => original.list(publication)).filter(story => story.status === 'approved');
-      for (const item of publisherOnly ? studioCases.slice(0, 1) : studioCases) {
+      for (const item of publisherOnly ? studioCases.slice(0, 1) : studioProduction ? studioCases : studioCases.slice(0, 5)) {
         if (shutdown?.aborted) break;
         const candidates = founder.filter(story => item.match.test(normalized([story.idea.title, story.idea.subject, ...story.idea.aliases].join(' '))));
         const saved = candidates.find(story => original.photoResearch(story.id)?.feedback?.stages?.records === item.records) ?? candidates[0];
         if (!saved) { log({ stage: 'studio_board_missing', case: item.name }); continue; }
-        await verify(item.name, saved.brandId, saved.preset, saved);
+        if (studioProduction && config.imageSearch && ['copo', 'baile'].includes(item.name)) {
+          await verify(item.name, saved.brandId, saved.preset, saved, [], 'automatic', 'baseline');
+          await verify(item.name, saved.brandId, saved.preset, saved, [], 'automatic', 'supplemental');
+        } else await verify(item.name, saved.brandId, saved.preset, saved);
         if (item.name === 'porto-alegre' && !shutdown?.aborted) {
           const article = [...saved.idea.sources.map(source => source.url), ...saved.idea.visuals.leads.map(lead => lead.url),
             ...original.assetMetadataList(saved.id).map(asset => asset.source)].find(url => /brasildefato\.com\.br\/.*porto-alegre/.test(url));
@@ -357,6 +441,10 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
     for (const [name, brand, preset] of [['global', globalPublication, 'forgotten-pop-culture'], ['brasil', brazilPublication, 'brazil']] as const) {
       if (shutdown?.aborted) break;
       if (!fresh || name === 'brasil') await verify(name, brand, original.preset(brand, preset));
+    }
+    if (studioProduction && !shutdown?.aborted) {
+      await verify('brasil-visual', brazilPublication, original.preset(brazilPublication, 'brazil'), undefined, [], 'visual-first');
+      await verify('global-story', globalPublication, original.preset(globalPublication, 'forgotten-pop-culture'), undefined, [], 'story-first');
     }
   } finally {
     log({ stage: version + '_memory', ...monitor.report() });

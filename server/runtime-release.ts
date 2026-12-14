@@ -12,7 +12,8 @@ export function renderRelease(env: NodeJS.ProcessEnv) {
 
 export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderRelease>>, message: string, path = artifact) {
   const trailers = message.split(/\r?\n/);
-  const visual = trailers.includes('Editorial-Studio-Publisher: ' + release.service) ? 'studio-publisher'
+  const visual = trailers.includes('Editorial-Studio-Production: ' + release.service) ? 'studio-production'
+    : trailers.includes('Editorial-Studio-Publisher: ' + release.service) ? 'studio-publisher'
     : trailers.includes('Editorial-Studio-Board: ' + release.service) ? 'studio-board'
     : trailers.includes('Editorial-Documentary: ' + release.service) ? 'documentary'
     : trailers.includes('Editorial-Working-Drafts: ' + release.service) ? 'working-drafts'
@@ -41,12 +42,12 @@ export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderR
   return true;
 }
 
-export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' | 'organic-global' | 'v32-sources' | 'v32-workflow' | 'v33-research' | 'v33-workflow' | 'v33-source-audit' | 'v34-paired' | 'v34-workflow' | 'visual-origin-audit' | 'visual-regression' | 'visual-fresh' | 'working-drafts' | 'documentary' | 'studio-board' | 'studio-publisher' }) | null {
+export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' | 'organic-global' | 'v32-sources' | 'v32-workflow' | 'v33-research' | 'v33-workflow' | 'v33-source-audit' | 'v34-paired' | 'v34-workflow' | 'visual-origin-audit' | 'visual-regression' | 'visual-fresh' | 'working-drafts' | 'documentary' | 'studio-board' | 'studio-publisher' | 'studio-production' }) | null {
   const release = renderRelease(env);
   if (!release || env.MI_RENDER_STAGING !== '1') return null;
   try {
     const contents = readFileSync(path, 'utf8');
-    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic', 'organic-global', 'v32-sources', 'v32-workflow', 'v33-research', 'v33-workflow', 'v33-source-audit', 'v34-paired', 'v34-workflow', 'visual-origin-audit', 'visual-regression', 'visual-fresh', 'working-drafts', 'documentary', 'studio-board', 'studio-publisher'] as const) {
+    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic', 'organic-global', 'v32-sources', 'v32-workflow', 'v33-research', 'v33-workflow', 'v33-source-audit', 'v34-paired', 'v34-workflow', 'visual-origin-audit', 'visual-regression', 'visual-fresh', 'working-drafts', 'documentary', 'studio-board', 'studio-publisher', 'studio-production'] as const) {
       const visualRelease = { ...release, visual };
       if (contents === JSON.stringify(visualRelease)) return visualRelease;
     }
