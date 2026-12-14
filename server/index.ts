@@ -32,7 +32,7 @@ const server = app.listen(config.port, config.host, () => {
   runtimeTimer = setTimeout(async () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
-      if (release.visual === 'studio-board' || release.visual === 'studio-publisher' || release.visual === 'studio-production') {
+      if (release.visual === 'studio-board' || release.visual === 'studio-publisher' || release.visual === 'studio-production' || release.visual === 'fresh-baseline') {
         if (release.visual === 'studio-production') {
           const { probeVisualLicensePolicies } = await import('./check-visual-regression.ts');
           await probeVisualLicensePolicies(config, log, runtimeShutdown.signal, true);

@@ -56,9 +56,15 @@ export type DiscoveryReport = {
   pathways?: ReturnType<typeof sourcePathways>;
   diversity?: ReturnType<typeof batchDiversity>;
   picturedScoutLeads?: number;
+  coverAudit?: { pages: number; records: number; candidates: number; rankedOut: number; clearedBeyondCutoff: number;
+    previews: number; outcomes: Record<string, number> };
   visualIntake?: { queries: number; records: number; downloads: number; vision: number; usable: number; pitched: number; passed: number; reused: number;
-    documentedOptions?: number; priorFrames?: number; alternateTerritory?: boolean; error?: string };
+    documentedOptions?: number; priorFrames?: number; alternateTerritory?: boolean; error?: string; outcomes?: Record<string, number> };
 };
+
+function countOutcome(outcomes: Record<string, number>, key: string, count = 1) {
+  outcomes[key] = (outcomes[key] || 0) + count;
+}
 
 function scoutingPlans(request: DiscoveryRequest, broad: boolean): ScoutPlan[] {
   const plans: Array<Omit<ScoutPlan, 'sources'>> = broad ? [
@@ -159,25 +165,32 @@ export class LiveEditorial implements EditorialProvider {
   }
 
   private async assessCover(idea: PitchedIdea, preset: Preset, report: DiscoveryReport, fileBudget: number, save?: (asset: AssetWrite) => void): Promise<PitchedIdea> {
+    const audit = report.coverAudit ||= { pages: 0, records: 0, candidates: 0, rankedOut: 0, clearedBeyondCutoff: 0, previews: 0, outcomes: {} };
     const plan = visualSearchPlan(idea, preset.researchLanguages.includes('pt-BR'));
     const itemPages = idea.commission.items.flatMap(item => item.evidenceUrls);
     const pages = [...new Set([...idea.visuals.leads.map(lead => lead.url), ...itemPages, ...idea.commission.sketch.hingeSources])]
       .filter(url => originalHost(url, idea.subject) && !retailImageLead(url)).slice(0, 2);
     const checked = await Promise.allSettled(pages.map(page => this.sources.originals(page, plan.identity, true, plan.secondaryNames)));
     const records = checked.flatMap(result => result.status === 'fulfilled' ? result.value : []);
+    audit.pages += pages.length;
+    countOutcome(audit.outcomes, 'original-page-failed', checked.filter(result => result.status === 'rejected').length);
     let unavailable = checked.some(result => result.status === 'rejected');
     if (report.coverAttempts < fileBudget && (report.visualIndexLookups || 0) < 3 && !records.some(record => identify(idea, record).relevance === 'exact' &&
       imageRights({ ...record, relevance: 'exact' }, true).status === 'ready')) {
       report.visualIndexLookups = (report.visualIndexLookups || 0) + 1;
       try {
-        const alternate = await this.sources.searchIndex(plan.query, plan.identity, undefined, undefined, plan.secondaryNames);
+        const alternate = await this.sources.searchIndex(plan.query, plan.identity, undefined, undefined, plan.secondaryNames, event => {
+          if (event.outcome === 'returned') countOutcome(audit.outcomes, 'openverse-results', Number(event.detail));
+        });
         const index = alternate.find(url => !pages.includes(url));
+        countOutcome(audit.outcomes, 'openverse-source-leads', alternate.length);
         if (index) records.push(...await this.sources.originals(index, plan.identity, true, plan.secondaryNames));
-      } catch { unavailable = true; }
+      } catch (error) { unavailable = true; countOutcome(audit.outcomes, 'openverse-' + (error instanceof AppError ? error.code : 'unavailable')); }
     }
     if (!records.length) {
       try {
         const links = await this.sources.searchArchive(subjectsFor(idea)[0], preset);
+        countOutcome(audit.outcomes, 'archive-source-leads', links.length);
         const archive = links.find(url => !pages.includes(url));
         if (archive) records.push(...await this.sources.originals(archive, plan.identity, true, plan.secondaryNames));
       } catch { unavailable = true; }
@@ -185,8 +198,11 @@ export class LiveEditorial implements EditorialProvider {
     if (report.coverAttempts < fileBudget && (report.catalogueLookups || 0) < 2 && idea.commission.items.length === 0 &&
         !records.some(photo => identify(idea, photo).relevance === 'exact' && imageRights({ ...photo, relevance: 'exact' }, true).status === 'ready')) {
       report.catalogueLookups = (report.catalogueLookups || 0) + 1;
-      try { records.push(...await this.sources.reusableCatalogue(idea, preset.researchLanguages.includes('pt-BR'))); }
-      catch { /* Existing original sources still get considered. */ }
+      try {
+        const found = await this.sources.reusableCatalogue(idea, preset.researchLanguages.includes('pt-BR'));
+        records.push(...found);
+        countOutcome(audit.outcomes, 'catalogue-matches', found.length);
+      } catch (error) { countOutcome(audit.outcomes, 'catalogue-' + (error instanceof AppError ? error.code : 'unavailable')); }
     }
 
     const dedicated = this.sources.dedicated;
@@ -199,15 +215,18 @@ export class LiveEditorial implements EditorialProvider {
       try {
         const local = preset.researchLanguages.includes('pt-BR');
         const links = await this.sources.searchImages(dedicated, { query: plan.dedicatedQuery,
-          language: local ? 'pt-BR' : preset.researchLanguages[0] }, plan.identity, items => hints.push(...items), undefined, plan.secondaryNames);
+          language: local ? 'pt-BR' : preset.researchLanguages[0] }, plan.identity, items => hints.push(...items),
+          count => countOutcome(audit.outcomes, 'dedicated-results', count), plan.secondaryNames);
         const checked = await Promise.allSettled(links.filter(url => !pages.some(page => originalPageKey(page) === originalPageKey(url)))
           .slice(0, 2).map(url => this.sources.originals(url, plan.identity, true, plan.secondaryNames)));
         records.push(...checked.flatMap(row => row.status === 'fulfilled' ? row.value : []));
+        countOutcome(audit.outcomes, 'dedicated-source-leads', links.length);
         report.dedicatedCoverOutcome = checked.length ? 'sources_opened' : 'no_additional_sources';
       } catch (error) {
         report.dedicatedCoverOutcome = error instanceof AppError ? error.code : 'image_search_unavailable';
       }
     }
+    audit.records += records.length;
     const matching = new Map<string, ReturnType<LiveEditorial['classifyOriginal']>>();
     for (const found of records) {
       if (!found.imageUrl) continue;
@@ -216,7 +235,11 @@ export class LiveEditorial implements EditorialProvider {
       if (candidate.photo.relevance === 'rejected' || matching.get(key)?.photo.relevance === 'exact') continue;
       matching.set(key, candidate);
     }
-    const options = orderPhotoCandidates([...matching.values()]).slice(0, 2);
+    const ranked = orderPhotoCandidates([...matching.values()]);
+    const options = ranked.slice(0, 2);
+    audit.candidates += ranked.length;
+    audit.rankedOut += Math.max(0, ranked.length - options.length);
+    audit.clearedBeyondCutoff += ranked.slice(options.length).filter(({ photo }) => imageRights(photo, true).status === 'ready').length;
     let best: Cover | undefined;
     let research: Cover | undefined;
     for (const { photo: record, subject } of options) {
@@ -232,12 +255,21 @@ export class LiveEditorial implements EditorialProvider {
           report.coverFiles++;
           if (!photo.bytes) return;
           research ||= { check: 'research', strength: 'limited', coverSource: record.source };
-          if (record.pageContextOnly || !editorialResolution(photo.width, photo.height) && record.medium !== 'digital-artifact') return;
+          if (record.pageContextOnly || !editorialResolution(photo.width, photo.height) && record.medium !== 'digital-artifact') {
+            countOutcome(audit.outcomes, record.pageContextOnly ? 'page-context-only' : 'undersized');
+            return;
+          }
           const jpeg = await visionImage(photo.bytes);
           const vision = await this.model.inspect(subject, photo.evidence, jpeg);
           report.coverVision++;
-          if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum || record.pageContextOnly) return;
-          if (record.relevance !== 'exact' && !record.verifiedContext && !confirmSparseRecord(subject, record, vision.visibleIdentity)) return;
+          if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum || record.pageContextOnly) {
+            countOutcome(audit.outcomes, vision.verdict === 'consistent' ? 'visual-quality' : 'vision-' + vision.verdict);
+            return;
+          }
+          if (record.relevance !== 'exact' && !record.verifiedContext && !confirmSparseRecord(subject, record, vision.visibleIdentity)) {
+            countOutcome(audit.outcomes, 'unconfirmed-subject');
+            return;
+          }
           photo.evidence.relevance = record.verifiedContext ? 'contextual' : 'exact';
           photo.evidence.vision = true;
           photo.evidence.visualScore = vision.quality;
@@ -255,6 +287,8 @@ export class LiveEditorial implements EditorialProvider {
           const right = imageRights(photo.evidence, true);
           const ready = (resolution || native) && right.status === 'ready';
           const previewBytes = ready || canPreview(photo.evidence) ? await thumbnail(jpeg) : undefined;
+          if (previewBytes) audit.previews++;
+          countOutcome(audit.outcomes, ready ? 'eligible' : previewBytes ? 'research-preview' : 'preview-withheld');
           if (ready && save) save({ ...photo, preview: previewBytes });
           const preview = previewBytes?.toString('base64');
           return { check: ready ? 'ready' : record.verifiedContext ? 'research' : 'exact', strength: ready ? 'strong' : 'promising', preview,
@@ -263,7 +297,7 @@ export class LiveEditorial implements EditorialProvider {
         });
         if (cover?.check === 'ready') { best = cover; break; }
         if (cover && (!best || (cover.coverQuality || 0) > (best.coverQuality || 0))) best = cover;
-      } catch { unavailable = true; }
+      } catch (error) { unavailable = true; countOutcome(audit.outcomes, 'inspection-' + (error instanceof AppError ? error.code : 'failed')); }
     }
     if (best) {
       report.confirmedCovers++;
@@ -274,13 +308,24 @@ export class LiveEditorial implements EditorialProvider {
   }
 
   private async commissionFrames(request: DiscoveryRequest, report: NonNullable<DiscoveryReport['visualIntake']>) {
+    const outcomes = report.outcomes ||= {};
     const territories = visualTerritories(request);
     const queries = territories.slice(0, 2);
     report.queries = queries.length * 2;
     const results = await Promise.all([
-      ...queries.map(query => this.sources.catalogueFrames(query).catch(() => [])),
-      ...queries.map(query => this.sources.searchIndex(query, query).then(links => Promise.all(links.slice(0, 2)
-        .map(link => this.sources.originals(link, query, true).catch(() => [])))).then(rows => rows.flat()).catch(() => [])),
+      ...queries.map(query => this.sources.catalogueFrames(query).then(records => {
+        countOutcome(outcomes, 'commons-records', records.length);
+        return records;
+      }).catch(error => { countOutcome(outcomes, 'commons-' + (error instanceof AppError ? error.code : 'unavailable')); return []; })),
+      ...queries.map(query => this.sources.searchIndex(query, query, undefined, undefined, undefined, event => {
+        if (event.outcome === 'returned') countOutcome(outcomes, 'openverse-results', Number(event.detail));
+      }).then(links => {
+        countOutcome(outcomes, 'openverse-source-leads', links.length);
+        return Promise.all(links.slice(0, 2).map(link => this.sources.originals(link, query, true).catch(() => {
+          countOutcome(outcomes, 'openverse-original-failed');
+          return [];
+        })));
+      }).then(rows => rows.flat()).catch(error => { countOutcome(outcomes, 'openverse-' + (error instanceof AppError ? error.code : 'unavailable')); return []; })),
     ]);
     const prior = new Set((request.history || []).flatMap(item => [item.subject, ...(item.aliases || [])]).map(normalized));
     const usedCovers = new Set((request.history || []).flatMap(item => item.coverSource ? [originalPageKey(item.coverSource)] : []));

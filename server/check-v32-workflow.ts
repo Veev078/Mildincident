@@ -15,7 +15,9 @@ import { monitorMemory, privateClient } from './check-runtime.ts';
 import { founderCases, founderStory } from './check-v32.ts';
 import { LiveEditorial } from './providers/editorial.ts';
 import { normalized, parseOriginalPage } from './providers/sources.ts';
-import { dedicatedImageSearch, reserveImageSearch } from './providers/image-search.ts';
+import { dedicatedImageSearch, imageSearchAllowance, reserveImageSearch } from './providers/image-search.ts';
+import { credentialedJson } from './providers/http.ts';
+import { visualTerritories } from './providers/visual-commission.ts';
 import { AppError } from './errors.ts';
 import { visualRegressionCases, visualRegressionStory } from './check-visual-regression.ts';
 import { documentaryStory } from './check-v33.ts';
@@ -171,8 +173,27 @@ function copiedMedia(original: Store, target: Store, saved: Story, clone: Story)
   return { frame: saved.media.frame, slides };
 }
 
+async function logImageSearchCapacity(config: Configuration, store: Store, log: Log) {
+  const settings = config.imageSearch;
+  if (!settings) { log({ stage: 'image_search_capacity', configured: false }); return; }
+  const allowance = imageSearchAllowance(store, settings);
+  if (settings.provider !== 'serpapi') { log({ stage: 'image_search_capacity', provider: settings.provider, ...allowance }); return; }
+  const account = new URL('https://serpapi.com/account.json');
+  account.searchParams.set('api_key', settings.key);
+  try {
+    const answer = await credentialedJson(account.href, { headers: { Accept: 'application/json' } }, 8000);
+    const usage = answer.ok && answer.body && typeof answer.body === 'object' ? answer.body as Record<string, unknown> : {};
+    const numbers = Object.fromEntries(['searches_per_month', 'this_month_usage', 'plan_searches_left', 'total_searches_left']
+      .flatMap(name => typeof usage[name] === 'number' ? [[name, usage[name]]] : []));
+    log({ stage: 'image_search_capacity', provider: settings.provider, ...allowance, accountStatus: answer.status, account: numbers });
+  } catch (error) {
+    log({ stage: 'image_search_capacity', provider: settings.provider, ...allowance,
+      accountStatus: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'connection-failed' });
+  }
+}
+
 export async function checkV32Workflow(config: Configuration, original: Store, ledger: UsageLedger, log: Log,
-  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' | 'documentary' | 'studio-board' | 'studio-publisher' | 'studio-production' = 'v32') {
+  shutdown?: AbortSignal, mode: 'v32' | 'v33' | 'v34' | 'v35-regression' | 'v35-publisher' | 'v35-fresh' | 'documentary' | 'studio-board' | 'studio-publisher' | 'studio-production' | 'fresh-baseline' = 'v32') {
   const version = mode.startsWith('v35-') ? 'v35' : mode;
   const publisher = mode === 'v35-publisher';
   const targeted = mode === 'v35-regression' || publisher;
@@ -180,7 +201,8 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
   const documentary = mode === 'documentary';
   const publisherOnly = mode === 'studio-publisher';
   const studioProduction = mode === 'studio-production';
-  const board = mode === 'studio-board' || publisherOnly || studioProduction;
+  const baseline = mode === 'fresh-baseline';
+  const board = mode === 'studio-board' || publisherOnly || studioProduction || baseline;
   const monitor = monitorMemory();
   const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -199,7 +221,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
     let searchesReserved = 0;
     const indexConfig = indexMode !== 'baseline' && (version === 'v34' || version === 'v35' || board && !publisherOnly) ? config.imageSearch : undefined;
     const dedicated = indexConfig && dedicatedImageSearch(indexConfig, () => {
-      if (searchesReserved >= 1) throw new AppError(429, 'image_search_quota', 'Verification reached its supplemental index limit.');
+      if (searchesReserved >= 1) throw new AppError(429, 'image_search_verification_quota', 'Verification reached its supplemental index limit.');
       reserveImageSearch(original, indexConfig);
       searchesReserved++;
     });
@@ -212,7 +234,8 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           ...config, databasePath: join(work, 'studio.sqlite'), password, sessionKey: randomBytes(40).toString('hex'),
           allowBuffer: false, bufferToken: undefined, targets: new Map(), imageSearch: undefined,
         }, { ...(indexConfig ? { editorial: new LiveEditorial(config, dedicated) } : {}), observeDiscovery: (_brand, request, report) => {
-          if (report) log({ stage: version + '_discovery_funnel', case: name, preference: request.preference, ...report });
+          if (report) log({ stage: version + '_discovery_funnel', case: name, preference: request.preference,
+            ...(baseline ? { catalogueDirections: visualTerritories(request) } : {}), ...report });
         } });
         const server = createServer(AsyncResource.bind(app));
         const call = privateClient(socketPath, deadline, shutdown);
@@ -224,7 +247,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           const active = starter ? store.savePreset(brandId, profile, { id, revision: starter.revision }) : store.savePreset(brandId, profile);
           store.tasteContext = original.tasteContext.bind(original);
           store.creativeGuidance = original.creativeGuidance.bind(original);
-          if (studioProduction && !saved) store.discoveryHistory = original.discoveryHistory.bind(original);
+          if ((studioProduction || baseline) && !saved) store.discoveryHistory = original.discoveryHistory.bind(original);
           for (const entry of documentary ? [] : original.list(brandId).slice(0, 35)) {
             if (entry.id !== saved?.id) store.addIdeas(brandId, entry.preset, entry.direction, [{ ...entry.idea, visuals: { ...entry.idea.visuals, preview: undefined } }]);
           }
@@ -238,6 +261,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
             : await call<Story[]>(route + '/discover', 'POST', { presetId: active.id, direction: '', language: active.language, preference }, 220_000);
           log({ stage: version + '_shortlist', case: name, preference: saved ? undefined : preference, indexMode,
             ideas: candidates.map(item => ({ title: item.idea.title, visual: item.idea.visuals.check, pillar: item.idea.commission?.sketch?.pillar })) });
+          if (baseline) return candidates.some(item => item.idea.visuals.check === 'ready') ? 'success' as const : 'partial' as const;
           const ready = candidates.filter(item => item.idea.visuals.check === 'ready');
           const selections = [...ready, ...candidates.filter(candidate => !ready.includes(candidate))]
             .slice(0, saved || fresh || preference !== 'automatic' || board && !studioProduction ? 1 : 2);
@@ -373,10 +397,10 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           cleanup = isIdle();
           if (cleanup) store.db.close();
         }
-      }, { maxRequests: studioProduction ? saved ? 13 : 33 : publisherOnly ? 5 : board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
-        maxUsd: studioProduction ? Math.min(1.25 - verificationUsd, saved ? .15 : preference === 'automatic' ? .45 : .30)
+      }, { maxRequests: baseline ? 19 : studioProduction ? saved ? 13 : 33 : publisherOnly ? 5 : board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
+        maxUsd: baseline ? .27 : studioProduction ? Math.min(1.25 - verificationUsd, saved ? .15 : preference === 'automatic' ? .45 : .30)
           : publisherOnly ? .03 : board ? saved ? .06 : .19 : documentary ? .05 : publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
-        providerLimits: { deadline, searchRequests: studioProduction ? saved ? 2 : 12 : publisherOnly ? 0 : board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
+        providerLimits: { deadline, searchRequests: baseline ? 11 : studioProduction ? saved ? 2 : 12 : publisherOnly ? 0 : board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
         onComplete: cost => {
           verificationUsd += cost.knownUsd;
           budgetBlocked ||= cost.errorCode === 'api_spend_limit';
@@ -386,6 +410,11 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
     finally { if (cleanup) await rm(work, { recursive: true, force: true }); }
   }
   try {
+    if (baseline) {
+      await logImageSearchCapacity(config, original, log);
+      if (!shutdown?.aborted) await verify('brasil', brazilPublication, original.preset(brazilPublication, 'brazil'));
+      return;
+    }
     if (board) {
       const founder = [brazilPublication, globalPublication].flatMap(publication => original.list(publication)).filter(story => story.status === 'approved');
       for (const item of publisherOnly ? studioCases.slice(0, 1) : studioProduction ? studioCases : studioCases.slice(0, 5)) {

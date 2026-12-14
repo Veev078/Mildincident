@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Store } from '../server/db.ts';
 import { configuration } from '../server/config.ts';
-import { dedicatedImageSearch, parseImageResults, reserveImageSearch } from '../server/providers/image-search.ts';
+import { dedicatedImageSearch, imageSearchAllowance, parseImageResults, reserveImageSearch } from '../server/providers/image-search.ts';
 import { rankImageResults } from '../server/providers/sources.ts';
 
 const page = 'https://culture.example.org/film/come-to-brasil';
@@ -72,8 +72,10 @@ test('workspace image search quotas are atomic and use Eastern billing days', t 
   t.after(() => store.db.close());
   const config = { provider: 'brave' as const, key: 'test-only', daily: 1, monthly: 2 };
   reserveImageSearch(store, config, Date.parse('2026-12-09T03:00:00Z'));
+  assert.equal(imageSearchAllowance(store, config, Date.parse('2026-12-09T04:59:00Z')).blocked, 'daily');
   assert.throws(() => reserveImageSearch(store, config, Date.parse('2026-12-09T04:59:00Z')), /workspace limit/);
   reserveImageSearch(store, config, Date.parse('2026-12-09T05:01:00Z'));
+  assert.equal(imageSearchAllowance(store, config, Date.parse('2026-12-10T05:01:00Z')).blocked, 'rolling');
   assert.throws(() => reserveImageSearch(store, config, Date.parse('2026-12-10T05:01:00Z')), /workspace limit/);
   assert.throws(() => reserveImageSearch(store, config, Date.parse('2027-01-01T05:01:00Z')), /workspace limit/);
   reserveImageSearch(store, config, Date.parse('2027-01-11T05:01:00Z'));

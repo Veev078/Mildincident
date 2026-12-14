@@ -75,19 +75,26 @@ export type ImageSearchConfig = { provider: DedicatedImageSearch; key: string; d
 
 const usageDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', dateStyle: 'short' });
 
-export function reserveImageSearch(store: Store, config: ImageSearchConfig, now = Date.now()) {
+export function imageSearchAllowance(store: Store, config: Pick<ImageSearchConfig, 'provider' | 'daily' | 'monthly'>, now = Date.now()) {
   const day = usageDay.format(now);
   const start = usageDay.format(now - 31 * 24 * 60 * 60_000);
+  const prefix = 'image-search/' + config.provider + '/';
+  const key = prefix + day;
+  const daily = Number(store.db.prepare('SELECT value FROM workspace_meta WHERE key=?').get(key)?.value || 0);
+  const rolling = Number(store.db.prepare('SELECT COALESCE(SUM(CAST(value AS INTEGER)),0) AS used FROM workspace_meta WHERE key BETWEEN ? AND ?')
+    .get(prefix + start, key)?.used || 0);
+  return { day, daily, rolling, dailyLimit: config.daily, rollingLimit: config.monthly,
+    blocked: daily >= config.daily ? 'daily' as const : rolling >= config.monthly ? 'rolling' as const : null };
+}
+
+export function reserveImageSearch(store: Store, config: ImageSearchConfig, now = Date.now()) {
   return store.transaction(() => {
-    const prefix = 'image-search/' + config.provider + '/';
-    const key = prefix + day;
-    const daily = Number(store.db.prepare('SELECT value FROM workspace_meta WHERE key=?').get(key)?.value || 0);
-    const rolling = Number(store.db.prepare('SELECT COALESCE(SUM(CAST(value AS INTEGER)),0) AS used FROM workspace_meta WHERE key BETWEEN ? AND ?')
-      .get(prefix + start, key)?.used || 0);
-    if (daily >= config.daily || rolling >= config.monthly) {
+    const { day, daily, blocked } = imageSearchAllowance(store, config, now);
+    if (blocked) {
       throw new AppError(429, 'image_search_quota', 'Dedicated image search reached its workspace limit. Other source routes are still available.');
     }
-    store.db.prepare('INSERT INTO workspace_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(daily + 1));
+    store.db.prepare('INSERT INTO workspace_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      .run('image-search/' + config.provider + '/' + day, String(daily + 1));
   });
 }
 
