@@ -153,7 +153,8 @@ export function catalogueNames(idea: Idea) {
   const candidates = subjectNames(idea).map(value => value.replace(/["“”]/g, '').trim())
     .filter(value => value.length >= 5 && value.length <= 100 && !generic.test(value));
   const compact = candidates.filter(value => value.split(/\s+/).filter(word => !noise.test(word)).length <= 3);
-  const ordered = [modelIdentity(idea), ...compact.sort((a, b) => a.length - b.length), ...candidates];
+  const primary = compact.find(name => visualKey(name) === visualKey(idea.subject));
+  const ordered = [modelIdentity(idea), primary, ...compact.sort((a, b) => a.length - b.length), ...candidates];
   const names = new Map<string, string>();
   for (const name of ordered) {
     if (name && !names.has(normalized(name))) names.set(normalized(name), name);
@@ -701,10 +702,14 @@ async function commonsTerminology(idea: Idea, frames: PhotoCandidate[], http: Pu
     const names = ['en', 'pt', 'es', 'fr'].map(language => string(object(labels[language]).value))
       .filter(name => /^[\p{L}\p{N}][\p{L}\p{N} '&().-]{4,99}$/u.test(name));
     if (!names.some(name => brief.has(visualKey(name)))) return [];
-    return [{ id, aliases: names.filter(name => !brief.has(visualKey(name))) }];
+    return [{ id, primary: names.some(name => visualKey(name) === visualKey(idea.subject)),
+      aliases: names.filter(name => !brief.has(visualKey(name))) }];
   });
-  if (matches.length !== 1 || !matches[0].aliases.length) return;
-  return { aliases: matches[0].aliases, categories: new Set(pages.filter(page => page.entity === matches[0].id).map(page => page.category)) };
+  const primary = matches.filter(match => match.primary);
+  const candidates = primary.length ? primary : matches;
+  if (candidates.length !== 1 || !candidates[0].aliases.length) return;
+  const match = candidates[0];
+  return { aliases: match.aliases, categories: new Set(pages.filter(page => page.entity === match.id).map(page => page.category)) };
 }
 
 function commonsFilePage(html: string, address: string, requested: string): PhotoCandidate | null {
@@ -1824,7 +1829,7 @@ export class OriginalSources {
       const query = activity ? term : '"' + term + '"';
       const frames = await this.catalogueFrames(query, trace);
       trace?.({ stage: 'catalogue', provider: 'commons', query, outcome: 'returned', detail: String(frames.length) });
-      if (index === 0 && !activity && ['object', 'artwork'].includes(idea.kind) &&
+      if (index < 2 && !terminology && !activity && ['object', 'artwork'].includes(idea.kind) &&
         frames.filter(photo => imageRights({ ...photo, ...identify(idea, photo) }, true).status === 'ready').length < 2) {
         const unmatched = frames.filter(photo => identify(idea, photo).relevance === 'uncertain');
         terminology = await commonsTerminology(idea, unmatched, this.http).catch(() => undefined);

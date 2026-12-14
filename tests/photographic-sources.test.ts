@@ -672,6 +672,32 @@ test('Commons category item labels bridge languages without admitting other cate
   assert.equal(imageRights({ ...records[0], relevance: 'exact' }, true).status, 'research');
 });
 
+test('a short ambiguous alias does not displace the primary catalogue concept', async t => {
+  const http = new PublicHttp([], 'test-contact');
+  const subject = { ...idea, kind: 'object' as const, subject: 'Jogo de discos', aliases: ['jogo de mesa'] };
+  const photo = (title: string, category: string) => ({ title: 'File:' + title + '.jpg', imageinfo: [{ width: 3000, height: 2000,
+    url: 'https://upload.wikimedia.org/wikipedia/commons/a/a0/' + title.replaceAll(' ', '_') + '.jpg', extmetadata: {
+      Categories: { value: category }, Artist: { value: 'Test photographer' }, LicenseShortName: { value: 'CC BY 2.0' },
+    } }] });
+  const queries: string[] = [];
+  t.mock.method(http, 'json', async (url: URL) => {
+    if (url.searchParams.get('prop') === 'pageprops') return { query: { pages: [
+      { ns: 14, title: 'Category:Disc toss', pageprops: { wikibase_item: 'Q1' } },
+      { ns: 14, title: 'Category:Table games', pageprops: { wikibase_item: 'Q2' } },
+    ] } };
+    if (url.searchParams.get('action') === 'wbgetentities') return { entities: {
+      Q1: { labels: { pt: { value: 'Jogo de discos' }, en: { value: 'Disc toss' } } },
+      Q2: { labels: { pt: { value: 'Jogo de mesa' }, en: { value: 'Table games' } } },
+    } };
+    queries.push(url.searchParams.get('gsrsearch') || '');
+    return { query: { pages: [photo('Disc toss', 'Disc toss'), photo('Table game instructions', 'Table games')] } };
+  });
+  const found = await new OriginalSources(http).reusableCatalogue(subject, true, true);
+  assert.equal(queries[0], '"Jogo de discos"');
+  assert.deepEqual(found.map(photo => photo.title), ['Disc toss']);
+  assert.equal(identify(subject, found[0]).relevance, 'exact');
+});
+
 test('the secondary original index slot uses known resolution instead of result order', () => {
   const page = 'https://commons.wikimedia.org/wiki/File:';
   const hit = (name: string, width: number, height: number) => ({ page: page + name.replaceAll(' ', '_') + '.jpg',
