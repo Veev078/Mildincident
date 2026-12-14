@@ -33,10 +33,6 @@ const server = app.listen(config.port, config.host, () => {
     try {
       if (!claimRuntimeRelease('/var/data', release.commit)) return;
       if (release.visual === 'studio-board' || release.visual === 'studio-publisher' || release.visual === 'studio-production' || release.visual === 'fresh-baseline') {
-        if (release.visual === 'studio-production') {
-          const { probeVisualLicensePolicies } = await import('./check-visual-regression.ts');
-          await probeVisualLicensePolicies(config, log, runtimeShutdown.signal, true);
-        }
         const { checkV32Workflow } = await import('./check-v32-workflow.ts');
         await checkV32Workflow(config, store, usage, log, runtimeShutdown.signal, release.visual);
         return;
