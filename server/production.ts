@@ -236,8 +236,11 @@ export class StudioProduction {
       const openResearch = this.photoJobs.get(story.id);
       const savedResearch = this.store.photoResearch(story.id);
       const legacyShortfall = savedResearch?.engine !== visualResearchVersion && before.filter(asset => asset.eligibility.status === 'ready').length < 2;
+      const scopedItems = current.idea.commission?.items || [];
+      const hasSequence = initial.slides.length >= 2 && scopedItems.every(item => initial.slides.some(slide =>
+        before.some(asset => asset.id === slide.id && asset.itemSubject === item.subject)));
       let interrupted = false;
-      if (openResearch || retryPhotos || savedResearch?.state !== 'complete' || legacyShortfall) {
+      if (openResearch || retryPhotos || !hasSequence && (savedResearch?.state !== 'complete' || legacyShortfall)) {
         const seeded = before.find(asset => asset.eligibility.status === 'ready' &&
           (asset.source === current.idea.visuals.coverSource || current.media.slides.some(slide => slide.id === asset.id)));
         try { await (openResearch || this.photos(current, '', seeded, 'prepare', retryPhotos)); }

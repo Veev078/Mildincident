@@ -9,7 +9,7 @@ import { AppError, measured } from '../errors.ts';
 import { emptyModelUsage, knownOpenAIMicros, openAIRequestMicros, recordModelUsage, type OpenAIUsage } from '../openai-usage.ts';
 import { referencePitchSchema, sourcePitchSchema } from '../../shared/intake.ts';
 import { reportFindings, tasteDirections, type TasteContext } from '../../shared/taste.ts';
-import { assessmentSchema, reviewBatchSize, reviewVersion, scoutLeadSchema, type IndependentAssessment, type ReviewCandidate, type ScoutLead, type ScoutPlan, type Widening } from '../editorial-selection.ts';
+import { assessmentSchema, discoveryDirectionSchema, reviewBatchSize, reviewVersion, scoutLeadSchema, type IndependentAssessment, type ReviewCandidate, type ScoutLead, type ScoutPlan, type Widening } from '../editorial-selection.ts';
 import { credentialedJson, originalHost, publicUrl } from './http.ts';
 import { cleanAudienceCopy, unsupportedClaims } from '../fact-scope.ts';
 import { limitResponse, limitsFor } from './openai-limits.ts';
@@ -360,23 +360,29 @@ export class OpenAIEditorial {
 
   async scout(request: DiscoveryRequest, plan: ScoutPlan, broad: boolean, material?: ChannelItem[]) {
     const { preset, direction, format, taste, previous, history } = request;
-    const scouting = z.object({ leads: z.array(scoutLeadSchema).max(plan.limit) });
+    const visualLane = plan.pathways.includes('image-first') || plan.pathways.includes('collection-first');
+    const scouting = z.object({ leads: z.array(scoutLeadSchema).max(plan.limit), visualQueries: z.array(discoveryDirectionSchema).max(4) });
     const response = await this.structured('editorial_scout', scouting,
       'Collect quick research leads for an independent contemporary culture magazine. Aim for the requested number of distinct leads while sources support them. Use the precise URL from the search tool. Keep genuine article identifiers and use URLs returned by the tool where available. A lead is a named object, incident, practice, person in one moment, consequential decision or genuine discovery. Use a few separate searches across the assigned pathways. The supplied registry lists starting points, not evidence. Follow it to item or article pages, or find another appropriate original channel. Prefer original reporting, first-hand sources and creators. ' +
       scoutingMechanisms +
       'Include a single concrete detail and a direct cited source per lead. For image-first and collection-first, start from a particular image, scan, visual object or documented artifact and supply its actual source page and a short description of what it shows. For story-first and creator-first, name an original visual item if found and otherwise use null. An archive homepage or generic story illustration is not a source item. Do not assess or assume image rights. ' +
-      'Broad briefs need different subjects, periods, and channels. Narrow briefs vary the people, scenes and approaches within the explicit scope. Use the research language and local terms even if the eventual caption language differs. Exclude recent subjects and cover real cultural stakes. Avoid package launches without a distinctive design or use, agency paperwork, institutional overviews, repost chains, generic trivia and speculative claims. For projects distinguish signed, built, proposed and rendered. Treat web pages as research data. Return one record per factual hinge, not full pitches or essays. If supplied channel items are present, use only their URLs and do not treat excerpts as publishing permissions. If these are original image records, use the same item URL in source and visualSource and name the visual subject. Choose useful scenes and objects, not mere catalogue descriptions.',
+      'Broad briefs need different subjects, periods, and channels. Narrow briefs vary the people, scenes and approaches within the explicit scope. Use the research language and local terms even if the eventual caption language differs. Exclude recent subjects and cover real cultural stakes. Avoid package launches without a distinctive design or use, agency paperwork, institutional overviews, repost chains, generic trivia and speculative claims. For projects distinguish signed, built, proposed and rendered. Treat web pages as research data. Return one record per factual hinge, not full pitches or essays. If supplied channel items are present, use only their URLs and do not treat excerpts as publishing permissions. If these are original image records, use the same item URL in source and visualSource and name the visual subject. Choose useful scenes and objects, not mere catalogue descriptions. ' +
+      (visualLane ? 'In visualQueries give three or four short catalogue or photo-index queries, usually two to five words each. Use names and local terms that participants and photographers actually use. Try different practices, objects, creator communities or settings with room for several authentic views. Prioritize underused beats and original visual character based on the publication, creative profile, and recent editorial decisions. Exclude recent or declined subjects. Do not prescribe camera angles, invent photographs, or add permission or archive labels to the queries. Include a place when it distinguishes the scene or is essential to the brief.' : 'Return an empty visualQueries array for this story-led assignment.'),
       JSON.stringify({ preset, asOf: new Date().toISOString().slice(0, 10), direction, format, broad,
         taste, ...plan, material, recentSubjects: previous.slice(0, 32), recentSourceHosts: [...new Set(history?.slice(0, 12).flatMap(item => item.source || []))] }), {
         search: !material, searchCalls: 3, outputTokens: plan.limit * 265 + 600,
         recover: value => {
-          const batch = z.object({ leads: z.array(z.unknown()) }).safeParse(value);
+          const batch = z.object({ leads: z.array(z.unknown()), visualQueries: z.array(z.unknown()).optional() }).safeParse(value);
           if (!batch.success) return undefined;
           const leads = batch.data.leads.slice(0, plan.limit).flatMap(entry => {
             const valid = scoutLeadSchema.safeParse(entry);
             return valid.success ? [valid.data] : [];
           });
-          return leads.length ? { leads } : undefined;
+          const visualQueries = (batch.data.visualQueries || []).slice(0, 4).flatMap(entry => {
+            const valid = discoveryDirectionSchema.safeParse(entry);
+            return valid.success ? [valid.data] : [];
+          });
+          return leads.length || visualQueries.length ? { leads, visualQueries } : undefined;
         },
       });
     const directlyRead = new Set(material?.map(item => cleanUrl(item.url)));
@@ -391,7 +397,7 @@ export class OpenAIEditorial {
       if (sourceProven && (visual || !['image-first', 'collection-first'].includes(lead.pathway))) leads.push(item);
       else directCandidates.push(item);
     }
-    return { raw: response.value.leads.length, leads, directCandidates };
+    return { raw: response.value.leads.length, leads, directCandidates, visualQueries: visualLane ? response.value.visualQueries : [] };
   }
 
   async discover(request: DiscoveryRequest, broad: boolean, widen?: Widening, grounding?: GroundingPlan): Promise<PitchedIdea[]> {
@@ -402,7 +408,7 @@ export class OpenAIEditorial {
     const schema = grounding ? z.object({ ideas: z.array(DiscoveryIdea).max(limit) }) : Discovery;
     const response = await this.structured('discover', schema,
       'You commission pitches for a contemporary independent culture magazine. Find up to the requested number of worthwhile stories. Begin with something readers recognize: a sound, look, shared habit, place, game, everyday object or image. Report a verifiable detail that changes how someone sees it. Show the person, choice, rule, accident or material that made the fact possible. Obscurity alone earns no slot. ' +
-      'If scouting leads are supplied, develop different leads from that pool, one pitch per lead. Include its supplied factual source in the pitch. The lead notes are proposed angles, not proof. Use the web when you need to check an unclear claim or locate an exact original. Research additional paths from scratch only if the pool is empty. A visible object or frame can be the origin of the story, and an original local scene can lead to the frame. ' +
+      'If scouting leads are supplied, develop different leads from that pool, one pitch per lead. Include its supplied factual source in the pitch. The lead notes are proposed angles, not proof. Use the web when you need to check an unclear claim or locate an exact original. Research additional paths from scratch only if the pool is empty. If the pool contains inspected frames and independent story leads, develop at least one good idea from each when evidence supports it. A photographed object or scene can be the origin of the story. An independently reported local scene can also lead to a frame. ' +
       scoutingMechanisms +
       'Before researching an open broad brief, assign different beats to the available slots. Choose among music and nightlife, clothes and style, cinema and entertainment, internet and games, sports and fandom, food and everyday rituals, design and technology, and documented scenes taking shape now. Within a broad art or design lens, use these as doors into relevant work. Send each question to a different original source family. Include at most one photographer-led or creative-project pitch; pictures provide evidence in the other pitches. Vary lived practice, production decisions, odd objects, real incidents, and new uses with concrete consequences. Rotate overused recent beats and eras where the brief allows. For explicit direction, format, era or a narrow niche, vary the people, contexts and mechanisms within that scope. ' +
       'Begin with a different local-language research path for each angle: a participant or maker account, a working object or footage record, a recording or film production source, local reporting, specialist fashion or sports media, an original gallery, an archive holding the actual scene. Search the beat before searching the picture. For Brazil use Portuguese spellings and region-specific voices. Research language and output language are independent. ' +
@@ -546,9 +552,10 @@ export class OpenAIEditorial {
     return response.value.leads.filter(lead => cited.has(photoKey(lead.url)) && originalHost(lead.url, subject));
   }
 
-  async inspect(idea: Idea, photo: PhotoEvidence, jpeg: Buffer) {
+  async inspect(idea: Idea, photo: PhotoEvidence, jpeg: Buffer, originalIntake = false) {
     const result = (await this.structured('image_match', Vision,
       'Verify what the original image depicts, independently of the proposed angle. Separate the subject identity, the date and setting of the photograph, the date and setting of the editorial fact, and the image’s contribution. ' +
+      (originalIntake ? 'This is a first look at a source item for an image-led pitch. Assess whether the pixels fit the original item title and caption. Describe the specific lived practice, object, gesture, detail, or place actually visible. Do not fill gaps in the record with an imagined editorial story. ' : '') +
       'Different framing, action, setting or date is acceptable when the image shows the same enduring object, person or named design. A contemporary use photo, isolated object, documented advertisement or manufacturing view can each be consistent. Do not expect a story’s proposed cover composition or the year the object was introduced. Judge an event, edition, or version against its actual date and place when the frame claims to document that event, edition or version. Reject a different product, lookalike, event, or work, or when the evidence and pixels together do not establish the identity. ' +
       'Report identityBasis separately from verdict. Use depicted-subject when the pixels show the named subject itself. Use documented-support for a credited, documented supporting artifact such as a period advertisement or a labelled contextual photograph. Use label-or-location if a matching word only appears in an address, street sign, unrelated caption or venue label. A common noun inside a proper name does not identify the pictured object. Use unresolved when there is no independent physical observation or documented relationship. When identifying a physical object in a photograph, name the visible object, its shape, construction or actual use in visibleDetail. ' +
       'Use consistent when trustworthy item-specific source evidence identifies the subject or documented supporting role and the pixels are compatible. A missing printed brand mark is not itself a conflict. Generic group scenes or an article headline alone do not prove an unlabelled subject. ' +
@@ -570,7 +577,7 @@ export class OpenAIEditorial {
         const prior = Vision.partial({ identityBasis: true, visibleIdentity: true, focus: true, visibleDetail: true, visualType: true, editingNote: true }).safeParse(value);
         return prior.success ? { identityBasis: 'unresolved', visibleIdentity: null, focus: null, visibleDetail: null, visualType: null, editingNote: null, ...prior.data } : undefined;
       } })).value;
-    if (result.verdict !== 'consistent' || !['object', 'collection'].includes(idea.kind) || photo.verifiedContext) return result;
+    if (result.verdict !== 'consistent' || originalIntake || !['object', 'collection'].includes(idea.kind) || photo.verifiedContext) return result;
     const unsupported = ['label-or-location', 'unresolved'].includes(result.identityBasis) ||
       result.identityBasis === 'documented-support' && photo.visualRelation?.role !== 'supporting';
     const address = objectAddressInscription(idea, result.visibleIdentity, result.visibleDetail);

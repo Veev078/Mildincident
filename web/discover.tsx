@@ -247,7 +247,10 @@ function IdeaCard({ story, brandPath, onEdit, onOpen }: {
       <div className="button-row"><button className="button primary" disabled={saving}>Save idea</button><button className="button" type="button" onClick={() => setEdit(false)}>Cancel</button></div>
     </form> : <><h3>{story.idea.title}</h3><p>{storyPitch(story.idea)}</p>
       <p className="eyebrow">{[story.idea.date, story.idea.place].filter(Boolean).join(' · ')}</p></>}
-    <div className="visual-lead"><Image size={15} /><strong>{story.idea.visuals.check ? photoLabels[story.idea.visuals.check]
+    <div className="visual-lead"><Image size={15} /><strong>{story.idea.visuals.readyCount && story.idea.visuals.readyCount > 1
+      ? `${story.idea.visuals.readyCount} reusable images verified`
+      : story.idea.visuals.hasPreview && story.idea.visuals.check !== 'ready' ? 'Research preview · reuse unconfirmed'
+      : story.idea.visuals.check ? photoLabels[story.idea.visuals.check]
       : story.idea.visuals.strength === 'limited' ? 'Limited photo leads' : 'Photo leads to check'}</strong></div>
     <details className="sources"><summary>Full pitch and visual direction</summary>
       <p>{story.idea.angle}</p>

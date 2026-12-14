@@ -1742,6 +1742,7 @@ export class OriginalSources {
   private readonly channels = new Map<string, { items: ChannelItem[]; until: number }>();
   private readonly excerpts = new Map<string, { value: string; until: number }>();
   private readonly itemCache = new Map<string, { records: PhotoCandidate[]; until: number }>();
+  private readonly indexCache = new Map<string, { hits: ImageSearchHit[]; until: number }>();
   constructor(http: PublicHttp, dedicated?: ImageSearchProvider) {
     this.http = http;
     this.openverse = openverseImageSearch(http);
@@ -1775,11 +1776,49 @@ export class OriginalSources {
     return this.searchImages(this.openverse, { query, creator }, subject, onHints, undefined, aliases, trace);
   }
 
+  async discoveryImageSources(query: string, onResults: (count: number) => void) {
+    const results = await this.imageHits(this.openverse, { query });
+    onResults(results.length);
+    const score = (hit: ImageSearchHit) => Number(Boolean(hit.creator)) + Number(Boolean(hit.file)) +
+      (hit.dimensions ? Math.min(hit.dimensions.width, hit.dimensions.height) >= 600 ? 4 : -3 : 0);
+    const sources: ImageSearchHit[] = [];
+    const known = new Set<string>();
+    const hosts = new Map<string, number>();
+    const creators = new Set<string>();
+    for (const hit of [...results].sort((a, b) => score(b) - score(a))) {
+      const key = originalPageKey(hit.page);
+      const host = new URL(hit.page).hostname;
+      const byline = normalized(hit.creator);
+      if (known.has(key) || (hosts.get(host) || 0) >= 2 || byline && creators.has(byline) || hit.title.trim().length < 5) continue;
+      known.add(key);
+      hosts.set(host, (hosts.get(host) || 0) + 1);
+      if (byline) creators.add(byline);
+      sources.push(hit);
+      if (sources.length >= 3) break;
+    }
+    return sources;
+  }
+
+  private async imageHits(provider: ImageSearchProvider, query: ImageSearchQuery, trace?: PhotoTrace) {
+    const key = JSON.stringify([provider.name, query.query.trim(), query.language, query.creator]);
+    const saved = this.indexCache.get(key);
+    if (saved && saved.until > Date.now()) {
+      trace?.({ stage: 'index', outcome: 'cached', detail: String(saved.hits.length) });
+      return saved.hits;
+    }
+    const hits = await provider.search(query, trace);
+    if (hits.length) {
+      if (this.indexCache.size >= 32) this.indexCache.delete(this.indexCache.keys().next().value!);
+      this.indexCache.set(key, { hits, until: Date.now() + 10 * 60_000 });
+    }
+    return hits;
+  }
+
   async searchImages(provider: ImageSearchProvider, query: ImageSearchQuery, subject: string, onHints?: (hints: IndexHint[]) => void,
     onResults?: (count: number) => void, aliases?: readonly string[], trace?: PhotoTrace) {
     const emit: PhotoTrace | undefined = trace && (event => trace({ ...event, provider: provider.name, query: query.query }));
     let results: ImageSearchHit[];
-    try { results = await provider.search(query, emit); }
+    try { results = await this.imageHits(provider, query, emit); }
     catch (error) {
       emit?.({ stage: 'index', outcome: error instanceof AppError ? error.code : 'request-failed' });
       throw error;

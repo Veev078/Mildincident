@@ -101,7 +101,7 @@ export type Idea = z.infer<typeof ideaSchema> & {
   batch?: string;
   batchRank?: number;
   fromDiscovery?: true;
-  visuals: { check?: z.infer<typeof coverCheck>; preview?: string; hasPreview?: boolean; previewAlt?: string; coverCredit?: string; coverSource?: string; coverQuality?: number };
+  visuals: { check?: z.infer<typeof coverCheck>; preview?: string; hasPreview?: boolean; previewAlt?: string; coverCredit?: string; coverSource?: string; coverQuality?: number; readyCount?: number };
 };
 export type EditorialSketch = z.infer<typeof editorialSketchSchema>;
 export type PitchedIdea = Idea & {

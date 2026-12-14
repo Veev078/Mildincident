@@ -169,7 +169,7 @@ test('a thirty-lead broad intake deduplicates before grounding and independently
   assert.ok(new Set(output.map(idea => idea.commission.sketch.pillar)).size >= 3);
 });
 
-for (const preference of ['automatic', 'visual-first'] as const) test(preference + ' commissions an inspected original before writing and keeps the cleared cover', async t => {
+for (const [preference, previewOnly] of [['automatic', false], ['visual-first', false], ['visual-first', true]] as const) test(preference + (previewOnly ? ' keeps an authorized research frame separate' : ' commissions an inspected original and keeps the cleared cover'), async t => {
   const { default: sharp } = await import('sharp');
   const { fixturePhoto } = await import('../server/providers/fixtures.ts');
   const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
@@ -184,8 +184,13 @@ for (const preference of ['automatic', 'visual-first'] as const) test(preference
     visuals: { ...pitch.visuals, leads: [{ url: original, note: 'The original documented panel seam.' }] } };
   const evidence = { ...fixturePhoto(picked, 0), source: original, imageUrl: file, title: sourceTitle,
     description: 'A portable dance floor with a folding joint', creator: 'Original photographer',
-    rights: { ...fixturePhoto(picked, 0).rights, url: original } };
+    rights: { ...fixturePhoto(picked, 0).rights, url: original,
+      ...(previewOnly ? { license: 'https://creativecommons.org/licenses/by-sa/4.0/' } : {}) } };
   t.mock.method(live.sources, 'searchIndex', async () => []);
+  t.mock.method(live.sources, 'discoveryImageSources', async () => []);
+  t.mock.method(live.sources, 'originals', async () => [evidence]);
+  t.mock.method(live.sources, 'neighbouringFrames', async () => []);
+  t.mock.method(live.sources, 'reusableCatalogue', async () => []);
   t.mock.method(live.sources, 'catalogueFrames', async () => [
     { ...evidence, source: blocked, imageUrl: blocked + '.jpg', rights: { ...evidence.rights, license: '' } }, evidence,
   ]);
@@ -218,10 +223,11 @@ for (const preference of ['automatic', 'visual-first'] as const) test(preference
   let report: DiscoveryReport | undefined;
   const result = await live.discover({ preset: brazil, direction: '', previous: [], preference },
     value => { report = value; }, (_idea, asset) => saved.push(asset));
-  assert.equal(result[0].visuals.check, 'ready');
+  assert.equal(result[0].visuals.check, previewOnly ? 'exact' : 'ready');
   assert.equal(result[0].visuals.coverSource, original);
   assert.equal(saved[0].evidence.visualDetail, 'The seam crosses the dance surface.');
-  assert.ok(saved[0].bytes?.length);
+  assert.equal(Boolean(saved[0].bytes?.length), !previewOnly);
+  assert.ok(saved[0].preview?.length);
   assert.equal(downloads.mock.callCount(), 1);
   assert.equal(scout.mock.callCount(), 2);
   assert.equal(report?.visualIntake?.pitched, 1);

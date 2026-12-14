@@ -115,7 +115,8 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     const file = String(req.params.file);
     const oldProof = /^(?:orelhao-(?:[1-5]|single)|v32-(?:costume-book|global|brasil)-[12]-[1-9]|v3[34]-(?:global|brasil)-[12]-[1-9]|v35-(?:passinho|copo|brasil)-[12]-[1-9]|working-football)\.jpg$/;
     const currentProof = /^board-(?:porto-alegre|football|documentary|passinho|(?:copo|baile)(?:-baseline|-supplemental)?|(?:global(?:-story)?|brasil(?:-visual)?)(?:-[12])?)-[1-9]\.jpg$/;
-    if (process.env.MI_RENDER_STAGING !== '1' || !oldProof.test(file) && !currentProof.test(file)) return res.sendStatus(404);
+    const freshProof = /^fresh-(?:global|brasil)-[12]-[1-9]\.jpg$/;
+    if (process.env.MI_RENDER_STAGING !== '1' || !oldProof.test(file) && !currentProof.test(file) && !freshProof.test(file)) return res.sendStatus(404);
     const path = resolve(dirname(config.databasePath), '.mildincident-v31-photo-proof', file);
     if (!existsSync(path)) return res.sendStatus(404);
     res.sendFile(path);
@@ -279,9 +280,13 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
         format: body.format, preference: body.preference, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id, 'discovery', [preset.niche, body.direction].join(' ')) };
       const observe = overrides.observeDiscovery;
       observe?.(brand, discovery);
-      const covers = new Map<Idea, AssetWrite>();
+      const covers = new Map<Idea, AssetWrite[]>();
       const ideas = editorial instanceof LiveEditorial
-        ? await editorial.discover(discovery, observe && (report => observe(brand, discovery, report)), (idea, asset) => covers.set(idea, asset))
+        ? await editorial.discover(discovery, observe && (report => observe(brand, discovery, report)), (idea, asset) => {
+          const existing = covers.get(idea);
+          if (existing) existing.push(asset);
+          else covers.set(idea, [asset]);
+        })
         : await editorial.discover(discovery);
       return store.addIdeas(brand, preset, body.direction, ideas, undefined, covers);
     }, { onComplete: usageHeader(res) }));

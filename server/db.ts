@@ -324,6 +324,8 @@ export class Store {
         SELECT assets.id FROM assets JOIN stories ON stories.id=assets.story_id
         WHERE stories.brand_id=? AND stories.id=? AND ${verifiedThumbnail}
         ORDER BY (assets.id=json_extract(stories.media, '$.slides[0].id')) DESC,
+          (json_extract(assets.evidence, '$.source')=json_extract(stories.idea, '$.visuals.coverSource')) DESC,
+          (assets.bytes IS NOT NULL) DESC,
           (json_extract(assets.evidence, '$.relevance')='exact') DESC,
           json_extract(assets.evidence, '$.visualScore') DESC, assets.rowid LIMIT 1
       )`).get(brand, id)?.preview;
@@ -454,7 +456,7 @@ export class Store {
     });
   }
 
-  addIdeas(brand: string, preset: Preset, direction: string, ideas: Idea[], openingId?: string, verifiedCovers?: ReadonlyMap<Idea, AssetWrite>) {
+  addIdeas(brand: string, preset: Preset, direction: string, ideas: Idea[], openingId?: string, verifiedCovers?: ReadonlyMap<Idea, readonly AssetWrite[]>) {
     return this.transaction(() => {
       if (openingId) {
         const existing = this.db.prepare('SELECT id FROM stories WHERE brand_id=? AND id=?').get(brand, openingId);
@@ -480,13 +482,16 @@ export class Store {
         const id = openingId || randomUUID();
         const identity = [idea.subject, idea.date, idea.place].map(identityPart).join('|');
         const at = now();
-        const cover = verifiedCovers?.get(idea);
-        const acceptedCover = cover?.bytes && cover.checksum && imageRights(cover.evidence, true).status === 'ready' ? cover : undefined;
+        const accepted = (verifiedCovers?.get(idea) || []).slice(0, 4).flatMap(asset => {
+          if (asset.bytes && asset.checksum && imageRights(asset.evidence, true).status === 'ready') return [asset];
+          return asset.preview && canPreview(asset.evidence) ? [{ ...asset, bytes: null }] : [];
+        });
+        const readyCount = accepted.filter(asset => asset.bytes).length;
         const result = insert.run(id, brand, preset.id, direction, identity, openingId ? 'approved' : 'candidate',
-          JSON.stringify({ ...idea, ...(acceptedCover && { visuals: { ...idea.visuals, preview: undefined } }),
+          JSON.stringify({ ...idea, ...(accepted.length && { visuals: { ...idea.visuals, readyCount, preview: undefined } }),
             batch, batchRank: saved.length, ...(verifiedCovers && { fromDiscovery: true }) }), JSON.stringify(defaultMedia), at, at, JSON.stringify(preset));
         if (result.changes) {
-          if (acceptedCover) this.addAsset(id, acceptedCover);
+          for (const asset of accepted) this.addAsset(id, asset);
           if (openingId) this.db.prepare('INSERT INTO preference_events (story_id,brand_id,event,at) VALUES (?,?,?,?)').run(id, brand, 'approve', at);
           saved.push(this.get(brand, id));
           history.push(idea);

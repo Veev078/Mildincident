@@ -950,7 +950,7 @@ test('a verified Discover cover persists as a selectable Studio asset and appear
   const file = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: 'slateblue' } }).jpeg().toBuffer();
   const cover = await inspectImage(file, { ...fixturePhoto(idea, 0), vision: true, fileState: 'verified' }, true);
   cover.preview = await sharp(file).resize(320).jpeg().toBuffer();
-  const [saved] = store.addIdeas('mildincident', preset, '', [idea], undefined, new Map([[idea, cover]]));
+  const [saved] = store.addIdeas('mildincident', preset, '', [idea], undefined, new Map([[idea, [cover]]]));
   assert.equal(saved.idea.visuals.hasPreview, true);
   assert.equal((await call(brand + '/stories/' + saved.id + '/cover')).status, 200);
   await checked(brand + '/stories/' + saved.id + '/decision', 'POST', { revision: saved.revision, decision: 'approved' });
@@ -973,7 +973,7 @@ test('Prepare expands a seeded photo library and preserves a selected crop and m
   const bytes = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#814f4c' } }).jpeg().toBuffer();
   const cover = await inspectImage(bytes, { ...fixturePhoto(idea, 0), vision: true, fileState: 'verified' }, true);
   idea.visuals = { ...idea.visuals, check: 'ready', coverSource: cover.evidence.source };
-  const [saved] = store.addIdeas('mildincident', preset, '', [idea], undefined, new Map([[idea, cover]]));
+  const [saved] = store.addIdeas('mildincident', preset, '', [idea], undefined, new Map([[idea, [cover]]]));
   const path = brand + '/stories/' + saved.id;
   store.savePhotoResearch(saved.id, { state: 'complete', completed: 1, total: 1, message: 'Previous one-image run.' });
   const opened = await checked<Workspace>(path + '/decision', 'POST', { revision: saved.revision, decision: 'approved' });

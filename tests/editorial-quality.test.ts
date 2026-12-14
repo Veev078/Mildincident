@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import sharp from 'sharp';
-import { emptyCreative, type Idea, type Preset, type Story } from '../shared/domain.ts';
+import { emptyCreative, type Idea, type PhotoEvidence, type Preset, type Story } from '../shared/domain.ts';
 import { suggestedCovers, suggestedSequence, visualLibrarySection } from '../shared/production.ts';
 import { configuration, presets } from '../server/config.ts';
 import { LiveEditorial } from '../server/providers/editorial.ts';
@@ -238,7 +238,39 @@ test('review filters a repeated archive cluster before cover requests and widens
   assert.deepEqual(attempts, [false, true]);
   assert.deepEqual(checked, [source + '/first', secondSource]);
   assert.deepEqual(output.map(idea => idea.subject), [first.subject, fresh.subject]);
-  assert.ok(output.every(idea => idea.visuals.check === 'ready' && idea.visuals.preview));
+  assert.ok(output.every(idea => idea.visuals.check === 'ready' && idea.visuals.readyCount === 1));
+});
+
+test('cover assessment continues past two failed inspections and keeps two distinct verified originals', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  const subject = pitched({ ...base, title: 'The red seams of hand-stitched roller skates',
+    subject: 'Hand-stitched roller skates', aliases: [], kind: 'object',
+    visuals: { ...base.visuals, leads: [{ url: source, note: 'The maker’s original photo sequence.' }] } }, source);
+  t.mock.method(live.model, 'scout', async () => ({ raw: 0, leads: [] }));
+  t.mock.method(live.model, 'discover', async (...[, , widen]: Parameters<OpenAIEditorial['discover']>) => widen ? [] : [subject]);
+  t.mock.method(live.model, 'review', async (items: import('../server/editorial-selection.ts').ReviewCandidate[]) => items.map(item =>
+    assessment(item.id, source, { classification: { pillar: 'sport', era: 'historical', grain: 'object' } })));
+  t.mock.method(live.sources, 'support', async () => 'The original record identifies how the roller skates were hand stitched.');
+  t.mock.method(live.sources, 'originals', async () => [0, 1, 2, 3].map(index => ({
+    ...fixturePhoto(subject, 0), source, imageUrl: source + '/frame-' + index + '.jpg', title: 'Hand-stitched roller skates, frame ' + index,
+  })));
+  const photographs = [
+    await sharp({ create: { width: 800, height: 900, channels: 3, background: '#816344' } }).jpeg().toBuffer(),
+    await sharp(Buffer.from(Array.from({ length: 800 * 900 }, (_, i) => (Math.floor(i / 800) * 17 + i * Math.floor(i / 60)) % 256)),
+      { raw: { width: 800, height: 900, channels: 1 } }).jpeg().toBuffer(),
+  ];
+  t.mock.method(live.sources.http, 'get', async (url: string) => ({ url, bytes: photographs[url.includes('frame-3') ? 1 : 0], contentType: 'image/jpeg' }));
+  const inspect = t.mock.method(live.model, 'inspect', async (_idea: Idea, photo: PhotoEvidence) => ({
+    verdict: /frame-[01]/.test(photo.imageUrl || '') ? 'conflict' : 'consistent',
+    visibleIdentity: null, detail: 'The filed frames show separate angles of the pair.',
+    quality: 8, viewpoint: 'detail',
+  }));
+  const reused: string[] = [];
+  const [result] = await live.discover({ preset: brazil, preference: 'story-first', direction: 'One pair of hand-stitched roller skates', previous: [] },
+    undefined, (_idea, asset) => { if (asset.evidence.imageUrl) reused.push(asset.evidence.imageUrl); });
+  assert.equal(inspect.mock.callCount(), 4);
+  assert.equal(result.visuals.readyCount, 2);
+  assert.deepEqual(reused, [source + '/frame-2.jpg', source + '/frame-3.jpg']);
 });
 
 test('unavailable independent review does not surface unreviewed pitches or fetch cover files', async t => {

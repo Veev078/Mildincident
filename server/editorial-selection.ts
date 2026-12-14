@@ -23,6 +23,8 @@ export const scoutLeadSchema = z.object({
   pillar: z.enum(editorialPillars), era: z.enum(editorialEras), mechanism, pathway: z.enum(scoutingPathways),
 });
 export type ScoutLead = z.infer<typeof scoutLeadSchema>;
+export const discoveryDirectionSchema = z.object({ query: text(100), pillar: z.enum(editorialPillars) });
+export type DiscoveryDirection = z.infer<typeof discoveryDirectionSchema>;
 export type ScoutPlan = {
   pathways: ReadonlyArray<typeof scoutingPathways[number]>; pillars: string[]; limit: number;
   sources: ReturnType<typeof import('./discovery-sources.ts').discoverySources>;
@@ -218,7 +220,8 @@ export function selectIdeas(reviewed: ReviewedIdea[], history: DiscoveryHistory[
   const pool = reviewed.map(entry => {
     const { idea, score } = entry;
     const identity = historyForIdea(idea);
-    const rank = score + (prioritiseFrames && idea.visuals.check === 'ready' ? 8 : 0) + coverage[idea.visuals.check ?? 'limited'] + (idea.visuals.coverQuality || 0) / 5 -
+    const rank = score + (prioritiseFrames && idea.visuals.check === 'ready' ? 8 + Math.min(2, Math.max(0, (idea.visuals.readyCount || 0) - 1)) : 0) +
+      coverage[idea.visuals.check ?? 'limited'] + (idea.visuals.coverQuality || 0) / 5 -
       (identity.source && recent.has(identity.source) ? 2 : 0);
     return { entry, identity, sketch: idea.commission.sketch, format: idea.commission.format, project: projectLed(idea), rank };
   }).sort((a, b) => b.rank - a.rank);
