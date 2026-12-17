@@ -4,7 +4,7 @@ export type ModelUsage = {
   inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningTokens: number;
 };
 
-export type OpenAIUsage = ModelUsage & { models: Record<string, ModelUsage> };
+export type OpenAIUsage = ModelUsage & { blockedBy?: import('../shared/api-usage.ts').SpendingBlock; models: Record<string, ModelUsage> };
 
 export const emptyModelUsage = (): ModelUsage => ({
   requests: 0, responsesWithUsage: 0, rejectedRequests: 0, webSearchCalls: 0, searchRequests: 0, estimatedSearchResponses: 0,

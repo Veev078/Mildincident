@@ -1,3 +1,4 @@
+import { AppError } from '../server/errors.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EditorialSketch } from '../shared/domain.ts';
@@ -233,4 +234,12 @@ for (const [preference, previewOnly] of [['automatic', false], ['visual-first', 
   assert.equal(report?.visualIntake?.pitched, 1);
   assert.equal(report?.visualIntake?.passed, 1);
   assert.equal(report?.visualIntake?.reused, 1);
+});
+
+test('blocked scouts stop before even a free image intake can trigger paid inspections', async t => {
+  const live = new LiveEditorial(configuration({ OPENAI_API_KEY: 'fixture-key' }));
+  t.mock.method(live.model, 'scout', async () => { throw new AppError(429, 'api_spend_limit', 'Limit reached'); });
+  const index = t.mock.method(live.sources, 'discoveryImageSources', async () => []);
+  await assert.rejects(live.discover({ preset: brazil, previous: [], direction: '', preference: 'automatic' }), { code: 'api_spend_limit' });
+  assert.equal(index.mock.callCount(), 0);
 });

@@ -17,10 +17,18 @@ export function costLabel(cost: OperationCost) {
   return 'Est. ' + usd(cost.estimatedUsd);
 }
 
+function blockMessage(cost: OperationCost) {
+  const block = cost.blockedBy;
+  if (!block) return '';
+  const remaining = Math.max(0, block.limitUsd - block.countedUsd);
+  return `The ${block.period} limit had ${usd(remaining)} left. The request needed ${usd(block.requestedUsd)}.`;
+}
+
 export function UsageFeedback({ cost }: { cost?: OperationCost | null }) {
   if (!cost) return null;
   const missing = [
-    cost.outcome === 'partial' && (cost.errorCode === 'api_spend_limit' || cost.errorCode === 'api_pricing_unknown') && 'Some AI work was blocked by the app limit',
+    cost.blockedBy && blockMessage(cost),
+    !cost.blockedBy && cost.outcome === 'partial' && (cost.errorCode === 'api_spend_limit' || cost.errorCode === 'api_pricing_unknown') && 'Some AI work was blocked by the app limit',
     cost.missingUsage > 0 && 'Usage missing on ' + cost.missingUsage + (cost.missingUsage === 1 ? ' request' : ' requests'),
     cost.unknownModels.length > 0 && 'Pricing unavailable for ' + cost.unknownModels.join(', ')].filter(Boolean).join(' · ');
   return <span className="operation-cost">{usageOperations[cost.operation]} · {costLabel(cost)}{missing && ' · ' + missing}</span>;
@@ -33,7 +41,7 @@ function Period({ label, period }: { label: string; period: UsagePeriod }) {
     <p>{period.operations} {period.operations === 1 ? 'operation' : 'operations'}
       {period.averageUsd !== null && ' · ' + usd(period.averageUsd) + ' avg.'}</p>
     {period.incompleteOperations > 0 && <p className="usage-incomplete">{period.incompleteOperations} {period.incompleteOperations === 1 ? 'estimate' : 'estimates'} incomplete</p>}
-    {period.limitUsd !== null && <p>{usd(period.guardedUsd)} counted toward {usd(period.limitUsd)} limit</p>}
+    {period.limitUsd !== null && <p>{usd(period.guardedUsd)} counted toward {usd(period.limitUsd)} limit · {usd(Math.max(0, period.limitUsd - period.guardedUsd))} left</p>}
     {period.warning !== null && <p className="usage-incomplete" role="status">{period.warning === 100 ? 'Spending limit reached' : period.warning + '% spending warning'}</p>}
   </div>;
 }
@@ -133,6 +141,7 @@ export function Insights({ publication }: { publication?: { id: string; name: st
           <h3>Recent activity</h3>
           {summary.recent.length ? <ul className="usage-activity">{summary.recent.map(row => <li key={row.id}>
             <div><strong>{usageOperations[row.operation]}</strong><span>{row.outcome} · {costLabel(row)}</span></div>
+            {row.blockedBy && <p>{blockMessage(row)}</p>}
             <details className="sources">
               <summary>{date.format(new Date(row.startedAt))}{row.presetId ? ' · ' + row.presetId : ''}</summary>
               <p>{row.brandId ? row.brandId + ' · ' : ''}{row.models.join(', ') || 'No model requested'}

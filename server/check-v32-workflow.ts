@@ -219,7 +219,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
 
   async function verify(name: string, brandId: string, preset: Preset, saved?: NonNullable<ReturnType<typeof founderStory>>,
     supplied: readonly string[] = [], preference: DiscoveryPreference = 'automatic') {
-    if (studioProduction && (budgetBlocked || verificationUsd >= 1.25)) {
+    if (studioProduction && (budgetBlocked || verificationUsd >= .70)) {
       log({ stage: version + '_skipped', case: name, code: budgetBlocked ? 'api_spend_limit' : 'verification_envelope' });
       return;
     }
@@ -235,6 +235,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
     });
     try {
       monitor.begin();
+      let commissioning = true;
       await ledger.run({ operation: 'verification', brandId, presetId: preset.id }, async () => {
         const password = randomBytes(24).toString('hex');
         const socketPath = join(work, 'studio.sock');
@@ -267,6 +268,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
             ? store.addIdeas(brandId, active, saved.direction, [{ ...saved.idea, visuals: { ...saved.idea.visuals, preview: undefined,
               leads: [...supplied.map(url => ({ url, note: 'Original source supplied for the founder case.' })), ...saved.idea.visuals.leads] } }])
             : await call<Story[]>(route + '/discover', 'POST', { presetId: active.id, direction: '', language: active.language, preference }, 220_000);
+          commissioning = false;
           log({ stage: version + '_shortlist', case: name, preference: saved ? undefined : preference,
             ideas: candidates.map(item => ({ title: item.idea.title, visual: item.idea.visuals.check, readyCount: item.idea.visuals.readyCount,
               coverSource: item.idea.visuals.coverSource, pillar: item.idea.commission?.sketch?.pillar })) });
@@ -274,7 +276,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           const ready = candidates.filter(item => item.idea.visuals.check === 'ready');
           const ordered = [...ready.sort((left, right) => (right.idea.visuals.readyCount || 0) - (left.idea.visuals.readyCount || 0)),
             ...candidates.filter(candidate => !ready.includes(candidate))];
-          const selections = ordered.slice(0, saved || fresh || preference !== 'automatic' || board && !studioProduction || !ready.length ? 1 : 2);
+          const selections = ordered.slice(0, saved || fresh || preference !== 'automatic' || board || !ready.length ? 1 : 2);
           let complete = 0;
           for (const [index, candidate] of selections.entries()) {
             if (deadline - performance.now() < 20_000) break;
@@ -408,7 +410,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           if (cleanup) store.db.close();
         }
       }, { maxRequests: baseline ? 19 : studioProduction ? saved ? 13 : 33 : publisherOnly ? 5 : board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
-        maxUsd: baseline ? .27 : studioProduction ? Math.min(1.25 - verificationUsd, saved ? .075 : .45)
+        maxUsd: baseline ? .27 : studioProduction ? () => commissioning ? .26 : .35
           : publisherOnly ? .03 : board ? saved ? .06 : .19 : documentary ? .05 : publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
         providerLimits: { deadline, searchRequests: baseline ? 11 : studioProduction ? saved ? 2 : 12 : publisherOnly ? 0 : board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
         onComplete: cost => {
@@ -429,28 +431,34 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
     if (studioProduction) {
       const settings = config.imageSearch;
       if (settings) log({ stage: 'fresh_image_search_allowance', provider: settings.provider, ...imageSearchAllowance(original, settings) });
+      // Two independent envelopes. Leave room for finishing and for estimated billing variance.
+      const { daily, monthly, inFlightUsd } = ledger.dashboard();
+      const allowed = !inFlightUsd && [daily, monthly].every(period =>
+        period.limitUsd === null || period.limitUsd - period.guardedUsd >= .75);
+      log({ stage: 'fresh_budget', daily, monthly, inFlightUsd, perPublication: .35, discoveryCap: .26, allowed });
+      if (!allowed) return;
       for (const [name, brand, preset] of publications) {
         if (shutdown?.aborted) break;
         await verify(name, brand, original.preset(brand, preset));
       }
+      return;
     }
     if (board) {
       const founder = [brazilPublication, globalPublication].flatMap(publication => original.list(publication)).filter(story => story.status === 'approved');
-      const cases = publisherOnly ? studioCases.slice(0, 1) : studioProduction
-        ? ['football', 'copo', 'porto-alegre', 'documentary'].map(name => studioCases.find(item => item.name === name)!) : studioCases.slice(0, 5);
+      const cases = publisherOnly ? studioCases.slice(0, 1) : studioCases.slice(0, 5);
       for (const item of cases) {
         if (shutdown?.aborted) break;
         const candidates = founder.filter(story => item.match.test(normalized([story.idea.title, story.idea.subject, ...story.idea.aliases].join(' '))));
         const saved = candidates.find(story => original.photoResearch(story.id)?.feedback?.stages?.records === item.records) ?? candidates[0];
         if (!saved) { log({ stage: 'studio_board_missing', case: item.name }); continue; }
         await verify(item.name, saved.brandId, saved.preset, saved);
-        if (!studioProduction && item.name === 'porto-alegre' && !shutdown?.aborted) {
+        if (item.name === 'porto-alegre' && !shutdown?.aborted) {
           const article = [...saved.idea.sources.map(source => source.url), ...saved.idea.visuals.leads.map(lead => lead.url),
             ...original.assetMetadataList(saved.id).map(asset => asset.source)].find(url => /brasildefato\.com\.br\/.*porto-alegre/.test(url));
           if (article) await inspectPublisherPolicy(new LiveEditorial(config), article, log);
         }
       }
-      if (publisherOnly || studioProduction) return;
+      if (publisherOnly) return;
     }
     if (documentary) {
       const saved = documentaryStory(original);

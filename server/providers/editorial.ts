@@ -69,6 +69,10 @@ export type DiscoveryReport = {
     eligible?: number; previews?: number };
 };
 
+function spendingBlock(error: unknown) {
+  return error instanceof AppError && ['api_spend_limit', 'api_verification_limit', 'api_pricing_unknown', 'openai_smoke_budget'].includes(error.code);
+}
+
 function countOutcome(outcomes: Record<string, number>, key: string, count = 1) {
   outcomes[key] = (outcomes[key] || 0) + count;
 }
@@ -468,7 +472,11 @@ export class LiveEditorial implements EditorialProvider {
           fileState: 'verified' as const, vision: true, visualScore: inspected.quality, viewpoint: inspected.viewpoint,
           visualFocus: inspected.focus || undefined, visualDetail: inspected.visibleDetail || undefined,
           visualType: file.evidence.visualType || inspected.visualType || undefined, visualEdit: inspected.editingNote || undefined } };
-      }).catch(error => { countOutcome(outcomes, error instanceof AppError ? error.code : 'download-or-inspection-failed'); return null; });
+      }).catch(error => {
+        if (spendingBlock(error)) throw error;
+        countOutcome(outcomes, error instanceof AppError ? error.code : 'download-or-inspection-failed');
+        return null;
+      });
       if (!asset || [...ready.values()].some(prior => prior.checksum === asset.checksum || nearDuplicate(prior.perceptualHash, asset.perceptualHash)) ||
           bytes + (asset.bytes?.length || 0) + (asset.preview?.length || 0) > 6 * 1024 * 1024) continue;
       if (!asset.bytes && ready.size - reusable >= 2) continue;
@@ -619,7 +627,7 @@ export class LiveEditorial implements EditorialProvider {
       try {
         assessments = await this.model.review(candidates, { ...request, history: seen }, broad);
       } catch (error) {
-        if (error instanceof AppError && error.code === 'openai_smoke_budget') throw error;
+        if (spendingBlock(error)) throw error;
         const detail = error instanceof AppError ? ' ' + error.message : '';
         throw new AppError(502, 'editorial_review_unavailable', 'Independent editorial review is unavailable.' + detail);
       } finally {
@@ -674,9 +682,14 @@ export class LiveEditorial implements EditorialProvider {
       const visualScout = plans.findIndex(plan => plan.pathways.includes('image-first'));
       const [intake, frames] = await Promise.all([
         Promise.allSettled(searches),
-        visual ? searches[visualScout].catch(() => undefined).then(scouting => this.commissionFrames({ ...request, history }, visual, scouting))
+        visual ? searches[visualScout].then(
+          scouting => this.commissionFrames({ ...request, history }, visual, scouting),
+          error => spendingBlock(error) ? new Map<string, AssetWrite>() : this.commissionFrames({ ...request, history }, visual),
+        )
           : Promise.resolve(new Map<string, AssetWrite>()),
       ]);
+      const blockedScout = intake.find(result => result.status === 'rejected' && spendingBlock(result.reason));
+      if (blockedScout?.status === 'rejected' && intake.every(result => result.status === 'rejected')) throw blockedScout.reason;
       commissioned = frames;
       // Already inspected originals go straight to commissioning. A scouting call
       // shouldn't have to rediscover their URLs or give up another research pathway.

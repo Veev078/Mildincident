@@ -1,6 +1,33 @@
 import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+const visualChecks = [
+  ['Fresh-Baseline', 'fresh-baseline'],
+  ['Studio-Production', 'studio-production'],
+  ['Studio-Publisher', 'studio-publisher'],
+  ['Studio-Board', 'studio-board'],
+  ['Documentary', 'documentary'],
+  ['Working-Drafts', 'working-drafts'],
+  ['Visual-Regression', 'visual-regression'],
+  ['Visual-Fresh', 'visual-fresh'],
+  ['Visual-Origin-Audit', 'visual-origin-audit'],
+  ['V34-Workflow', 'v34-workflow'],
+  ['V34-Paired', 'v34-paired'],
+  ['V33-Source-Audit', 'v33-source-audit'],
+  ['V33-Workflow', 'v33-workflow'],
+  ['V33-Research', 'v33-research'],
+  ['V32-Workflow', 'v32-workflow'],
+  ['V32-Sources', 'v32-sources'],
+  ['Organic-Global', 'organic-global'],
+  ['Organic', 'organic'],
+  ['V31', 'v31'],
+  ['Credits', 'credited'],
+  ['Publications', 'publications'],
+  ['Brazil', 'brazil'],
+  ['Originals', 'originals'],
+  ['Photography', 'both'],
+] as const;
+
 const artifact = '.local/render-runtime.json';
 
 export function renderRelease(env: NodeJS.ProcessEnv) {
@@ -12,30 +39,7 @@ export function renderRelease(env: NodeJS.ProcessEnv) {
 
 export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderRelease>>, message: string, path = artifact) {
   const trailers = message.split(/\r?\n/);
-  const visual = trailers.includes('Editorial-Fresh-Baseline: ' + release.service) ? 'fresh-baseline'
-    : trailers.includes('Editorial-Studio-Production: ' + release.service) ? 'studio-production'
-    : trailers.includes('Editorial-Studio-Publisher: ' + release.service) ? 'studio-publisher'
-    : trailers.includes('Editorial-Studio-Board: ' + release.service) ? 'studio-board'
-    : trailers.includes('Editorial-Documentary: ' + release.service) ? 'documentary'
-    : trailers.includes('Editorial-Working-Drafts: ' + release.service) ? 'working-drafts'
-    : trailers.includes('Editorial-Visual-Regression: ' + release.service) ? 'visual-regression'
-    : trailers.includes('Editorial-Visual-Fresh: ' + release.service) ? 'visual-fresh'
-    : trailers.includes('Editorial-Visual-Origin-Audit: ' + release.service) ? 'visual-origin-audit'
-    : trailers.includes('Editorial-V34-Workflow: ' + release.service) ? 'v34-workflow'
-    : trailers.includes('Editorial-V34-Paired: ' + release.service) ? 'v34-paired'
-    : trailers.includes('Editorial-V33-Source-Audit: ' + release.service) ? 'v33-source-audit'
-    : trailers.includes('Editorial-V33-Workflow: ' + release.service) ? 'v33-workflow'
-    : trailers.includes('Editorial-V33-Research: ' + release.service) ? 'v33-research'
-    : trailers.includes('Editorial-V32-Workflow: ' + release.service) ? 'v32-workflow'
-    : trailers.includes('Editorial-V32-Sources: ' + release.service) ? 'v32-sources'
-    : trailers.includes('Editorial-Organic-Global: ' + release.service) ? 'organic-global'
-    : trailers.includes('Editorial-Organic: ' + release.service) ? 'organic'
-    : trailers.includes('Editorial-V31: ' + release.service) ? 'v31'
-    : trailers.includes('Editorial-Credits: ' + release.service) ? 'credited'
-    : trailers.includes('Editorial-Publications: ' + release.service) ? 'publications'
-    : trailers.includes('Editorial-Brazil: ' + release.service) ? 'brazil'
-    : trailers.includes('Editorial-Originals: ' + release.service) ? 'originals'
-    : trailers.includes('Editorial-Photography: ' + release.service) ? 'both' : undefined;
+  const visual = visualChecks.find(([name]) => trailers.includes('Editorial-' + name + ': ' + release.service))?.[1];
   const usage = trailers.includes('Editorial-Usage: ' + release.service);
   if (!visual && !usage && !trailers.includes('Editorial-Runtime: ' + release.service)) return false;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -43,12 +47,12 @@ export function armRuntimeRelease(release: NonNullable<ReturnType<typeof renderR
   return true;
 }
 
-export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: 'both' | 'originals' | 'brazil' | 'publications' | 'credited' | 'v31' | 'organic' | 'organic-global' | 'v32-sources' | 'v32-workflow' | 'v33-research' | 'v33-workflow' | 'v33-source-audit' | 'v34-paired' | 'v34-workflow' | 'visual-origin-audit' | 'visual-regression' | 'visual-fresh' | 'working-drafts' | 'documentary' | 'studio-board' | 'studio-publisher' | 'studio-production' | 'fresh-baseline' }) | null {
+export function runtimeRelease(env: NodeJS.ProcessEnv, path = artifact): (NonNullable<ReturnType<typeof renderRelease>> & { usage?: true; visual?: typeof visualChecks[number][1] }) | null {
   const release = renderRelease(env);
   if (!release || env.MI_RENDER_STAGING !== '1') return null;
   try {
     const contents = readFileSync(path, 'utf8');
-    for (const visual of ['both', 'originals', 'brazil', 'publications', 'credited', 'v31', 'organic', 'organic-global', 'v32-sources', 'v32-workflow', 'v33-research', 'v33-workflow', 'v33-source-audit', 'v34-paired', 'v34-workflow', 'visual-origin-audit', 'visual-regression', 'visual-fresh', 'working-drafts', 'documentary', 'studio-board', 'studio-publisher', 'studio-production', 'fresh-baseline'] as const) {
+    for (const [, visual] of visualChecks) {
       const visualRelease = { ...release, visual };
       if (contents === JSON.stringify(visualRelease)) return visualRelease;
     }

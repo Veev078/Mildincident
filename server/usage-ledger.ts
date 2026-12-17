@@ -8,7 +8,7 @@ import { currentOpenAIUsage, hasOpenAIAudit, measureOpenAI, type UsageAudit, typ
 
 type Context = { operation: UsageOperation; brandId?: string; presetId?: string; storyId?: string };
 type Observation<T> = {
-  maxRequests?: number; providerLimits?: UsageLimits; maxUsd?: number;
+  maxRequests?: number; providerLimits?: UsageLimits; maxUsd?: number | (() => number);
   outcome?: (value: T) => 'success' | 'partial' | 'failed';
   onComplete?: (cost: OperationCost) => void;
 };
@@ -47,7 +47,7 @@ export function usageHeader(res: Response) {
 
 function operationCost(row: Row, usage = JSON.parse(row.usage) as OpenAIUsage): OperationCost {
   const cost = estimatedOpenAICost(usage);
-  return { operation: row.operation, outcome: row.outcome, errorCode: row.error_code, requests: usage.requests, rejectedRequests: usage.rejectedRequests,
+  return { operation: row.operation, blockedBy: usage.blockedBy, outcome: row.outcome, errorCode: row.error_code, requests: usage.requests, rejectedRequests: usage.rejectedRequests,
     estimatedUsd: row.complete ? row.known_micros / microsPerDollar : null,
     knownUsd: row.known_micros / microsPerDollar, missingUsage: cost.responsesMissingTokenUsage,
     unknownModels: cost.unknownPricingModels };
@@ -93,7 +93,7 @@ export class UsageLedger {
     return Number(this.db.prepare("SELECT COALESCE(SUM(reserved_micros),0) AS total FROM api_usage WHERE outcome='running'").get()?.total);
   }
 
-  private guard(now: number, micros: number | null) {
+  private guard(now: number, micros: number | null, usage: OpenAIUsage) {
     const limits = this.limits();
     if (limits.dailyUsd === null && limits.monthlyUsd === null) return;
     if (micros === null) throw new AppError(429, 'api_pricing_unknown', 'The app spending limit cannot cover this model because its price is unknown.');
@@ -105,7 +105,10 @@ export class UsageLedger {
       const row = this.db.prepare('SELECT COALESCE(SUM(known_micros + unconfirmed_micros),0) AS spent FROM api_usage WHERE day BETWEEN ? AND ?').get(start, day);
       const priorRunning = this.db.prepare(`SELECT COALESCE(SUM(known_micros + unconfirmed_micros),0) AS spent
         FROM api_usage WHERE outcome='running' AND day < ?`).get(start);
-      if (Number(row?.spent) + Number(priorRunning?.spent) + inFlight + micros > Math.round(cap * microsPerDollar)) {
+      const counted = Number(row?.spent) + Number(priorRunning?.spent) + inFlight;
+      if (counted + micros > Math.round(cap * microsPerDollar)) {
+        usage.blockedBy = { period: label, limitUsd: cap, countedUsd: counted / microsPerDollar,
+          inFlightUsd: inFlight / microsPerDollar, requestedUsd: micros / microsPerDollar };
         throw new AppError(429, 'api_spend_limit', 'The next AI request would exceed the ' + label + ' app limit. Check API Usage in Insights.');
       }
     }
@@ -141,11 +144,15 @@ export class UsageLedger {
         const amount = micros ?? 0;
         this.store.transaction(() => {
           try {
-            if (options.maxUsd !== undefined && (micros === null ||
-              knownOpenAIMicros(usage) + reserved + unconfirmed + amount > Math.round(options.maxUsd * microsPerDollar))) {
+            const ceiling = typeof options.maxUsd === 'function' ? options.maxUsd() : options.maxUsd;
+            if (ceiling !== undefined && (micros === null ||
+              knownOpenAIMicros(usage) + reserved + unconfirmed + amount > Math.round(ceiling * microsPerDollar))) {
+              if (micros !== null) usage.blockedBy = { period: 'verification', limitUsd: ceiling,
+                countedUsd: (knownOpenAIMicros(usage) + reserved + unconfirmed) / microsPerDollar,
+                inFlightUsd: reserved / microsPerDollar, requestedUsd: micros / microsPerDollar };
               throw new AppError(429, 'api_verification_limit', 'This verification reached its own spending allowance.');
             }
-            this.guard(this.clock(), micros);
+            this.guard(this.clock(), micros, usage);
           }
           catch (error) { if (error instanceof AppError) blocked = error; throw error; }
           pending++;

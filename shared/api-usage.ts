@@ -17,7 +17,16 @@ export type UsageOperation = keyof typeof usageOperations;
 export type UsageOutcome = 'running' | 'success' | 'partial' | 'failed' | 'interrupted';
 export type SpendingLimits = { dailyUsd: number | null; monthlyUsd: number | null };
 
+export type SpendingBlock = {
+  period: 'daily' | 'monthly' | 'verification';
+  limitUsd: number;
+  countedUsd: number;
+  inFlightUsd: number;
+  requestedUsd: number;
+};
+
 export type OperationCost = {
+  blockedBy?: SpendingBlock;
   operation: UsageOperation;
   outcome: UsageOutcome;
   errorCode: string | null;

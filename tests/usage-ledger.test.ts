@@ -53,12 +53,19 @@ test('spending guard persists reservations across connections, warns at 50% and 
   assert.equal(ledger.dashboard().daily.knownUsd, 0.012);
   assert.equal(ledger.dashboard().recent[0].requests, 0);
 
+  assert.equal(ledger.dashboard().recent[0].blockedBy?.period, 'daily');
   clock += 120_000;
   assert.equal(ledger.dashboard().daily.knownUsd, 0);
   assert.equal(ledger.dashboard().monthly.knownUsd, 0.012);
   await ledger.run({ operation: 'verification' }, () => provider.checkAccess());
   assert.equal(ledger.dashboard().monthly.warning, 80);
   assert.equal(ledger.dashboard().monthly.averageUsd, 0.0045);
+  ledger.saveLimits({ dailyUsd: null, monthlyUsd: .01 });
+  await assert.rejects(ledger.run({ operation: 'verification' }, () => provider.checkAccess()), { code: 'api_spend_limit' });
+  assert.equal(ledger.dashboard().recent[0].blockedBy?.period, 'monthly');
+  await assert.rejects(ledger.run({ operation: 'verification' }, () => provider.checkAccess(), { maxUsd: .000001 }), { code: 'api_verification_limit' });
+  assert.equal(ledger.dashboard().recent[0].blockedBy?.period, 'verification');
+  assert.equal(calls.mock.callCount(), 3);
 });
 
 test('lookahead reservation blocks simultaneous search spending and preserves uncertain in-flight cost across interruption', async t => {
