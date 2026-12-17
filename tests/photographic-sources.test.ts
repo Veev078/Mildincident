@@ -955,3 +955,18 @@ test('an object name only present in an address cannot establish photographic id
   const place = { ...dish, kind: 'place' as const, subject: 'Travessa da Estação', aliases: [] };
   assert.equal(identify(place, street).relevance, 'exact');
 });
+
+test('a busy search backend in a successful API envelope rests while collection metadata remains available', async t => {
+  const http = new PublicHttp(['commons.wikimedia.org'], 'test');
+  const sources = new OriginalSources(http);
+  const generators: string[] = [];
+  t.mock.method(http, 'json', async (url: URL) => {
+    const generator = url.searchParams.get('generator')!;
+    generators.push(generator);
+    if (generator === 'search') return { error: { code: 'cirrussearch-too-busy-error' } };
+    return { query: { pages: [{ title: 'File:A.jpg', imageinfo: [{ url: 'https://upload.wikimedia.org/a/A.jpg' }] }] } };
+  });
+  assert.equal((await sources.catalogueFrames('Local dance')).length, 1);
+  await sources.catalogueFrames('Another dance');
+  assert.deepEqual(generators, ['search', 'categorymembers', 'categorymembers']);
+});

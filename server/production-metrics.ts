@@ -1,5 +1,6 @@
 import type { ProductionMetrics } from '../shared/production-metrics.ts';
 import { textSlide } from '../shared/domain.ts';
+import { prepareCaption, slideCredit } from './rights.ts';
 import type { Store } from './db.ts';
 
 export function publicationMetrics(store: Store, brand: string): ProductionMetrics {
@@ -22,9 +23,18 @@ export function publicationMetrics(store: Store, brand: string): ProductionMetri
     if (story.status !== 'approved') continue;
     selected++;
     const photoSlides = story.media.slides.filter(slide => !textSlide(slide));
-    const ready = photoSlides.length > 0 && photoSlides.every(slide => inSequence.get(slide.id)?.eligibility.status === 'ready');
+    const ready = photoSlides.length > 0 && photoSlides.every(slide => {
+      const asset = inSequence.get(slide.id);
+      return asset?.hasImage && asset.eligibility.status === 'ready';
+    }) && story.idea.commission?.items.every(item => photoSlides.some(slide =>
+      inSequence.get(slide.id)?.itemSubject === item.subject)) !== false;
+    if (story.creative.captionBasis === 'provisional') continue;
     if (!ready || !story.caption.trim() || story.creative.music.kind === 'open') continue;
-    completed++;
+    const credits = photoSlides.map(slide => {
+      const asset = inSequence.get(slide.id)!;
+      return slideCredit(asset.eligibility.credit, Boolean(slide.composition), asset.fileState === 'native', slide.fit === 'contain');
+    });
+    if ([...prepareCaption(story.caption, credits, story.preset.language)].length <= 2200) completed++;
   }
   const started = stories.filter(story => story.idea.fromDiscovery).sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]?.createdAt;
   const sums = new Map(store.db.prepare(`SELECT operation, COALESCE(SUM(known_micros),0) AS micros

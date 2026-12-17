@@ -118,6 +118,7 @@ export type CreativeGuidance = Pick<CreativeReference, 'revision' | 'audience' |
 export const discoveryPreferences = ['automatic', 'visual-first', 'story-first'] as const;
 export type DiscoveryPreference = typeof discoveryPreferences[number];
 export type DiscoveryRequest = {
+  brandId?: string;
   preset: Preset; direction: string; previous: string[]; format?: StoryFormat; guidance?: CreativeGuidance;
   referenceGuidance?: CreativeGuidance[];
   preference?: DiscoveryPreference;
@@ -315,7 +316,7 @@ export type ResearchFeedback = {
   reused?: number;
   shots?: string[];
   indexes?: Array<{ provider: string; results: number; pages: number; ms: number; outcome: string;
-    originals?: number; matched?: number; previews?: number; eligible?: number }>;
+    originals?: number; strong?: number; downloaded?: number; matched?: number; previews?: number; eligible?: number }>;
   stages?: { pageFailures: number; records: number; downloaded: number; imageFailures: number; undersized: number;
     visionChecks: number; visionFailures: number; exact: number; ready: number; previews?: number; busy?: number;
     contextual?: number; reuseBlocked?: number; rejected?: number; visualIndexMatches?: number; variantFetches?: number;

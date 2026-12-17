@@ -85,7 +85,8 @@ export class StudioProduction {
         return 'duplicate';
       }
       if (duplicate) return 'duplicate';
-      if (existing.length >= 48) return 'limit';
+      // Keep the library bounded without letting rejected URLs crowd out actual photos.
+      if (existing.length >= 48 && (!photo.bytes && !photo.preview || existing.filter(item => item.hasImage || item.hasPreview).length >= 48)) return 'limit';
       return this.store.addAsset(story.id, photo) ? 'added' : 'duplicate';
     });
   }
@@ -113,7 +114,7 @@ export class StudioProduction {
       if (!direct && !example) for (const asset of this.store.rememberedPhotos(story)) {
         if (this.savePhoto(story, asset) === 'added') reused++;
       }
-      const previousAssets = this.store.assetList(story.id);
+      const previousAssets = this.store.assetMetadataList(story.id);
       const known = previousAssets.flatMap(asset => {
         const recentlyChecked = !direct && !(retry && asset.permissionPendingAt) && previous?.engine === visualResearchVersion && asset.vision && (asset.relevance === 'exact' || Boolean(asset.verifiedContext)) &&
           (asset.hasPreview || !canPreview(asset)) &&
@@ -129,7 +130,10 @@ export class StudioProduction {
       };
       try {
         const result = await this.editorial.photos(story, direction, example, {
-          mode, known, onAsset, prior: previousAssets.filter(asset => !asset.dismissed && verifiedVisual(asset)).slice(0, 12),
+          mode, known, onAsset,
+          fingerprints: previousAssets.filter(asset => asset.eligibility.status === 'ready')
+            .map(({ checksum, perceptualHash, imageUrl }) => ({ checksum, perceptualHash, imageUrl })),
+          prior: previousAssets.filter(asset => !asset.dismissed && verifiedVisual(asset)).slice(0, 12).map(publicAsset),
           taste: this.store.tasteContext(story.brandId, story.presetId, 'photography', story.idea.subject + ' ' + direction),
           onProgress: (completed, total) => record({ completed, total, message: 'Checking original images.' }),
         });
@@ -261,13 +265,17 @@ export class StudioProduction {
         const working = suggestedSequence(library, latest.media.frame, latest.idea, 'working');
         if (working.slides.some(slide => library.some(asset => asset.id === slide.id && asset.hasPreview))) {
           const slides = [...working.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
-          this.store.edit(story.brandId, story.id, latest.revision, { media: { ...working, slides } });
+          this.store.edit(story.brandId, story.id, latest.revision, { learnedCover: false, media: { ...working, slides } });
           return { status: 'failed', message: 'A working carousel is saved. Clear the selected photos before exporting.' };
         }
         return { status: 'failed', message: working.slides.length
           ? 'A working sequence is available. Review clearance before exporting.'
           : 'No cleared original surfaced. Review the source links or add a credited image.' };
       }
+      const missing = scopedItems.filter(item => !cleared.slides.some(slide =>
+        library.some(asset => asset.id === slide.id && asset.itemSubject === item.subject)));
+      if (missing.length) return { status: 'failed', message: 'Missing cleared images for ' +
+        missing.map(item => item.subject).join(', ') + '. The other photographs are saved.' };
       if (cleared.slides.length === 1) {
         const lead = library.find(photo => photo.id === cleared.slides[0].id);
         if (!lead || lead.visualScore < 8 || ['Briefing', 'Object study'].includes(visualRole(lead))) {
@@ -275,7 +283,7 @@ export class StudioProduction {
         }
       }
       const slides = [...cleared.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
-      this.store.edit(story.brandId, story.id, latest.revision, { media: { ...cleared, slides } });
+      this.store.edit(story.brandId, story.id, latest.revision, { learnedCover: false, media: { ...cleared, slides } });
       return { status: 'ready', message: cleared.slides.length === 1 ? 'A strong lead can carry a single-image post. ' + options : cleared.slides.length + ' images sequenced. ' + options };
     });
     if (retryPhotos) return;

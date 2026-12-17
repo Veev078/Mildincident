@@ -192,11 +192,19 @@ for (const [preference, previewOnly] of [['automatic', false], ['visual-first', 
   t.mock.method(live.sources, 'originals', async () => [evidence]);
   t.mock.method(live.sources, 'neighbouringFrames', async () => []);
   t.mock.method(live.sources, 'reusableCatalogue', async () => []);
+  const gallery = preference === 'automatic';
+  const companion = file.replace('.jpg', '-second.jpg');
   t.mock.method(live.sources, 'catalogueFrames', async () => [
+    ...(gallery ? [{ ...evidence, imageUrl: file + '-unavailable' }] : []),
     { ...evidence, source: blocked, imageUrl: blocked + '.jpg', rights: { ...evidence.rights, license: '' } }, evidence,
+    ...(gallery ? [{ ...evidence, imageUrl: companion }] : []),
   ]);
   const jpeg = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: 'teal' } }).jpeg().toBuffer();
   const downloads = t.mock.method(live.sources.http, 'get', async (url: string) => {
+    if (url.endsWith('-unavailable')) throw new Error('Unavailable file');
+    if (url === companion) return { url, contentType: 'image/jpeg',
+      bytes: await sharp({ create: { width: 1080, height: 1350, channels: 3, background: 'white' } })
+        .composite([{ input: Buffer.from('<svg width="1080" height="1350"><circle cx="510" cy="600" r="490" fill="black"/></svg>') }]).jpeg().toBuffer() };
     assert.equal(url, file);
     return { url, bytes: jpeg, contentType: 'image/jpeg' };
   });
@@ -222,18 +230,28 @@ for (const [preference, previewOnly] of [['automatic', false], ['visual-first', 
     assessment(item.id, original, { classification: { pillar: 'design', era: 'evergreen', grain: 'object' } })));
   const saved: import('../server/db.ts').AssetWrite[] = [];
   let report: DiscoveryReport | undefined;
-  const result = await live.discover({ preset: brazil, direction: '', previous: [], preference },
+  const brief = { brandId: 'test-publication', preset: brazil, direction: '', previous: [], preference };
+  if (gallery) {
+    t.mock.method(live.model, 'review', async () => { throw new Error('interruption'); }, { times: 1 });
+    await assert.rejects(live.discover(brief), { code: 'editorial_review_unavailable' });
+  }
+  const result = await live.discover(brief,
     value => { report = value; }, (_idea, asset) => saved.push(asset));
   assert.equal(result[0].visuals.check, previewOnly ? 'exact' : 'ready');
   assert.equal(result[0].visuals.coverSource, original);
   assert.equal(saved[0].evidence.visualDetail, 'The seam crosses the dance surface.');
   assert.equal(Boolean(saved[0].bytes?.length), !previewOnly);
   assert.ok(saved[0].preview?.length);
-  assert.equal(downloads.mock.callCount(), 1);
-  assert.equal(scout.mock.callCount(), 2);
+  assert.equal(downloads.mock.callCount(), gallery ? 3 : 1);
+  if (gallery) {
+    assert.equal(saved.length, 2);
+    assert.equal(report?.resumedFrames, 2);
+    assert.equal(result[0].visuals.readyCount, 2);
+  }
+  assert.equal(scout.mock.callCount(), gallery ? 4 : 2);
   assert.equal(report?.visualIntake?.pitched, 1);
   assert.equal(report?.visualIntake?.passed, 1);
-  assert.equal(report?.visualIntake?.reused, 1);
+  assert.equal(report?.visualIntake?.reused, gallery ? 2 : 1);
 });
 
 test('blocked scouts stop before even a free image intake can trigger paid inspections', async t => {

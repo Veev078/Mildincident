@@ -17,6 +17,7 @@ export type PhotoRunOptions = {
   mode?: 'prepare' | 'research';
   known?: readonly string[];
   prior?: readonly PhotoEvidence[];
+  fingerprints?: ReadonlyArray<Pick<AssetWrite, 'checksum' | 'perceptualHash'> & { imageUrl: string | null }>;
   onAsset?: (asset: AssetWrite) => void;
   onProgress?: (completed: number, total: number) => void;
   taste?: TasteContext;

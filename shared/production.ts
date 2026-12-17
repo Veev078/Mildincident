@@ -34,9 +34,13 @@ function suggestedCrop(asset: Asset, frame: Media['frame']) {
     return { x: 50, y: 50, fit: 'contain' as const };
   }
   const focus = asset.vision && asset.medium !== 'digital-artifact' ? asset.visualFocus : undefined;
-  if (!focus || !asset.width || !asset.height) return { x: 50, y: 50 };
+  if (!asset.width || !asset.height) return { x: 50, y: 50 };
   const target = frame === 'square' ? 1 : frame === 'landscape' ? 1080 / 566 : 4 / 5;
   const ratio = asset.width / asset.height;
+  // A point of focus cannot recover the rest of a wide street scene.
+  if (asset.viewpoint !== 'detail' && asset.viewpoint !== 'portrait' && Math.min(target / ratio, ratio / target) < .55)
+    return { x: 50, y: 50, fit: 'contain' as const };
+  if (!focus) return { x: 50, y: 50 };
   const offset = (value: number, retained: number) =>
     retained >= 0.99 ? 50 : Math.round(Math.max(0, Math.min(100, (value - 50 * retained) / (1 - retained))));
   return ratio > target ? { x: offset(focus.x, target / ratio), y: 50 } : { x: 50, y: offset(focus.y, ratio / target) };
@@ -90,7 +94,7 @@ export function distinctVisuals(assets: Asset[]) {
 
 function photoPool(assets: Asset[], idea: Idea | undefined, kind: SequenceKind) {
   const shortlisted = assets.filter(asset => asset.visualRelation?.role !== 'reference' && !asset.dismissed &&
-    (kind === 'ready' ? asset.eligibility.status === 'ready' && asset.hasImage :
+    (kind === 'ready' ? asset.eligibility.status === 'ready' && asset.hasImage && (!asset.vision || asset.visualScore >= 5) :
       visibleVisual(asset) && plannableVisual(asset) && verifiedVisual(asset) && asset.visualScore >= 5) &&
     (asset.relevance === 'exact' || (kind === 'working' || Boolean(asset.verifiedContext)) && !idea?.commission?.items.length));
   shortlisted.sort((a, b) => editorialScore(b, idea) - editorialScore(a, idea));
@@ -118,6 +122,14 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
   const cover = ranked.find(photo => photo.id === lead?.id);
   if (!cover) return { frame, slides: [] };
   const sequence = [cover];
+  const addsDetail = (photo: Asset) => {
+    const words = (value: Asset) => new Set((value.visualDetail || '').toLowerCase().match(/[\p{L}\p{N}]{4,}/gu));
+    const candidate = words(photo);
+    return candidate.size >= 4 && sequence.every(existing => {
+      const seen = words(existing);
+      return [...candidate].filter(word => !seen.has(word)).length >= 3;
+    });
+  };
   const items = idea?.commission?.items || [];
   for (const item of items) {
     if (sequence.some(photo => photo.itemSubject === item.subject)) continue;
@@ -149,7 +161,10 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
   }
   if (sequence.length === 1 && ranked.length > 1) {
     const alternate = ranked.find(photo => photo.id !== cover.id && photo.visualScore >= 6 &&
-      (visualRole(photo) !== visualRole(cover) || photo.viewpoint !== cover.viewpoint || photo.documentedCollection === cover.documentedCollection &&
+      (visualRole(photo) !== visualRole(cover) || photo.viewpoint !== cover.viewpoint ||
+        photo.visualScore >= 7 && addsDetail(photo) && photo.visualFocus && cover.visualFocus &&
+          Math.hypot(photo.visualFocus.x - cover.visualFocus.x, photo.visualFocus.y - cover.visualFocus.y) > 25 ||
+        photo.documentedCollection === cover.documentedCollection &&
         Boolean(photo.catalogueItem && cover.catalogueItem && photo.catalogueItem !== cover.catalogueItem)));
     if (alternate) sequence.push(alternate);
   }

@@ -488,7 +488,9 @@ export class Store {
         });
         const readyCount = accepted.filter(asset => asset.bytes).length;
         const result = insert.run(id, brand, preset.id, direction, identity, openingId ? 'approved' : 'candidate',
-          JSON.stringify({ ...idea, ...(accepted.length && { visuals: { ...idea.visuals, readyCount, preview: undefined } }),
+          JSON.stringify({ ...idea, ...(verifiedCovers && { visuals: { ...idea.visuals, readyCount, ...(accepted.length && { preview: undefined }),
+              ...(!readyCount && idea.visuals.check === 'ready' && { check: 'research', strength: 'limited', coverCredit: undefined }),
+              ...(!accepted.length && !idea.visuals.preview && { previewAlt: undefined }) } }),
             batch, batchRank: saved.length, ...(verifiedCovers && { fromDiscovery: true }) }), JSON.stringify(defaultMedia), at, at, JSON.stringify(preset));
         if (result.changes) {
           for (const asset of accepted) this.addAsset(id, asset);
@@ -514,7 +516,7 @@ export class Store {
 
   edit(brand: string, id: string, revision: number, edit: {
     title?: string; angle?: string; caption?: string; captionBasis?: CaptionBasis; media?: Media; decision?: 'approved' | 'declined';
-    savedForLater?: boolean; skipReason?: string; music?: MusicChoice; learnedMusic?: boolean;
+    savedForLater?: boolean; skipReason?: string; music?: MusicChoice; learnedMusic?: boolean; learnedCover?: boolean;
   }) {
     return this.transaction(() => {
       const story = this.get(brand, id);
@@ -558,7 +560,7 @@ export class Store {
       const event = edit.decision === 'approved' ? 'approve' : edit.decision === 'declined' ? 'decline' : 'edit';
       this.db.prepare('INSERT INTO preference_events (story_id, brand_id, event, at) VALUES (?, ?, ?, ?)').run(id, brand, event, at);
       const after = this.get(brand, id);
-      const first = edit.media?.slides.find(slide => !textSlide(slide))?.id;
+      const first = edit.learnedCover !== false && edit.media?.slides.find(slide => !textSlide(slide))?.id;
       const cover = first && first !== story.media.slides.find(slide => !textSlide(slide))?.id ? this.asset(id, first, false).viewpoint : undefined;
       this.taste.observe(story, after, cover, Boolean(edit.music && edit.learnedMusic !== false));
       return after;

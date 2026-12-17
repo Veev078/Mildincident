@@ -276,7 +276,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     const ideas = await production.once(brand + '/discovery', () => usage.run({ operation: 'discovery', brandId: brand, presetId: preset.id }, async () => {
       const history = store.discoveryHistory(brand);
       const previous = history.map(story => story.subject);
-      const discovery = { preset, direction: body.direction, previous, history,
+      const discovery = { brandId: brand, preset, direction: body.direction, previous, history,
         format: body.format, preference: body.preference, guidance: store.creativeGuidance(brand), taste: store.tasteContext(brand, preset.id, 'discovery', [preset.niche, body.direction].join(' ')) };
       const observe = overrides.observeDiscovery;
       observe?.(brand, discovery);

@@ -634,7 +634,7 @@ async function encyclopediaOriginals(page: URL, http: PublicHttp, aliases: reado
   return verified.flatMap(record => record.status === 'fulfilled' && record.value ? [record.value] : []);
 }
 
-async function commonsCollection(url: URL, http: PublicHttp) {
+async function commonsCollection(url: URL, http: PublicHttp, metadataOnly = false) {
   const category = decodeURIComponent(url.pathname.slice('/wiki/'.length)).replaceAll('_', ' ');
   const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
   endpoint.search = new URLSearchParams({ action: 'query', generator: 'categorymembers', gcmtitle: category, gcmtype: 'file',
@@ -649,7 +649,7 @@ async function commonsCollection(url: URL, http: PublicHttp) {
     const record = address && commonsRecord(new URL(address), item);
     return record ? [record] : [];
   });
-  if (records.length) return records;
+  if (records.length || metadataOnly) return records;
   const reply = await http.get(url.href, 1_500_000, 'text/html');
   if (!/html/i.test(reply.contentType) || !commonsCategory(new URL(reply.url))) return [];
   const $ = load(reply.bytes.toString('utf8'));
@@ -1862,17 +1862,37 @@ export class OriginalSources {
     return pages;
   }
 
-  async catalogueFrames(words: string, trace?: PhotoTrace) {
+  private searchBusyUntil = 0;
+
+  async catalogueFrames(words: string, trace?: PhotoTrace): Promise<PhotoCandidate[]> {
     const search = new URL('https://commons.wikimedia.org/w/api.php');
     search.search = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: words,
       gsrnamespace: '6', gsrlimit: '12', ...commonsPhotoFields }).toString();
     return measured('commons', 'usable_image_item_search', async () => {
       const observe = (outcome: string, detail?: string) => trace?.({ stage: 'catalogue', provider: 'commons', query: words, outcome, detail });
+      // Cirrus can return a busy error inside an HTTP 200. Rest that search
+      // backend and try one exact catalogue category, without crawling its HTML.
+      const category = async () => {
+        const term = words.trim();
+        if (!/^[\p{L}\p{M}0-9 '()_-]{3,90}$/u.test(term)) return [];
+        const page = new URL('/wiki/Category:' + encodeURIComponent(term[0].toUpperCase() + term.slice(1)), search);
+        const rows = await commonsCollection(page, this.http, true);
+        observe('category-members', String(rows.length));
+        return rows;
+      };
+      if (Date.now() < this.searchBusyUntil) return category();
       const reply = await this.http.json(search).catch(error => {
         observe('api-failure', error instanceof AppError ? error.code : undefined);
         if (error instanceof AppError && error.code === 'source_rate_limited') throw error;
         return null;
       });
+      const code = string(object(object(reply).error).code);
+      if (code) {
+        observe('catalogue-error', code);
+        if (code !== 'cirrussearch-too-busy-error') return [];
+        this.searchBusyUntil = Date.now() + 90_000;
+        return category();
+      }
       const records = array(object(object(reply).query).pages).flatMap(entry => {
         const record = object(entry);
         const source = clean('/wiki/' + encodeURI(string(record.title).replace(/ /g, '_')), search.href);
