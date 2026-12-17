@@ -546,3 +546,11 @@ button:disabled:not(.quiet) { opacity: .55; }
 .metric-strip div { display: grid; gap: 2px; }
 .metric-strip strong { font-size: 1.25rem; }
 .metric-strip span { font-size: .75rem; color: var(--muted); }
+
+.sequence-proof { display: flex; gap: 4px; max-width: 100%; overflow-x: auto; }
+.sequence-proof button { position: relative; padding: 0; border: none; border-radius: 3px; cursor: zoom-in; overflow: hidden; flex: 0 0 46px; background: #302e27; }
+.sequence-proof img { width: 46px; height: 56px; display: block; object-fit: contain; }
+.sequence-proof span { position: absolute; bottom: 0; left: 0; padding: 1px 4px; font-size: .68rem; background: #14130fd9; color: white; }
+.sequence-proof button:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
+.board-recommendation small { width: 100%; font-size: .74rem; }
+.discover-results .button[aria-pressed=true] { background: var(--ink); color: white; }

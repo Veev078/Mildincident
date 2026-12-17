@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
 import { textSlide, preparationActive, type CaptionOptions, type Media, type PhotoEvidence, type PhotoResearchProgress, type Preparation, type StepName, type StepState, type Story } from '../shared/domain.ts';
-import { musicCarouselKey, plannableVisual, suggestedSequence, verifiedVisual, visibleVisual, visualRole } from '../shared/production.ts';
+import { initialLayout, musicCarouselKey, plannableVisual, suggestedSequence, verifiedVisual, visibleVisual, visualRole } from '../shared/production.ts';
 import { now, publicAsset, Store, type AssetWrite } from './db.ts';
 import { AppError } from './errors.ts';
 import { nearDuplicate } from './images.ts';
@@ -255,14 +255,14 @@ export class StudioProduction {
       }
       const latest = this.current(story);
       const library = this.store.assetList(story.id);
-      const cleared = suggestedSequence(library, latest.media.frame, latest.idea);
+      const cleared = initialLayout(library, latest.media, latest.idea);
       const ready = library.filter(asset => asset.hasImage && asset.eligibility.status === 'ready').length;
       const options = interrupted ? 'Photo research paused. Saved options remain available.' : ready === 1
         ? 'One cleared image. Find better photos or add a credited original for more options.'
         : ready > 1 ? ready + ' cleared options on the photo board.' : 'See the photo board for original sources and permission options.';
       if (picked || !sameSelection(current, latest)) return { status: 'kept', message: 'Kept your carousel. ' + options };
       if (!cleared.slides.length) {
-        const working = suggestedSequence(library, latest.media.frame, latest.idea, 'working');
+        const working = initialLayout(library, latest.media, latest.idea, 'working');
         if (working.slides.some(slide => library.some(asset => asset.id === slide.id && asset.hasPreview))) {
           const slides = [...working.slides, ...latest.media.slides.filter(textSlide)].slice(0, 10);
           this.store.edit(story.brandId, story.id, latest.revision, { learnedCover: false, media: { ...working, slides } });

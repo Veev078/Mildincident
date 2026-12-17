@@ -32,6 +32,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
   const [editor, setEditor] = useState<'new' | Preset | null>(null);
   const [briefs, setBriefs] = useState(() => readBriefs(brand));
   const [savedOnly, setSavedOnly] = useState(false);
+  const [withPhotos, setWithPhotos] = useState(false);
   const [limit, setLimit] = useState(9);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
@@ -49,8 +50,10 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     batch.push(story);
     batches.set(key, batch);
   }
+  const clearedCount = candidates.filter(story => story.idea.visuals.readyCount).length;
   const ideas = [...batches.values()].flatMap(batch => batch.sort((a, b) => (a.idea.batchRank ?? 0) - (b.idea.batchRank ?? 0)))
-    .filter(story => !savedOnly || story.creative.savedForLater);
+    .filter(story => (!savedOnly || story.creative.savedForLater) &&
+      (!withPhotos || !clearedCount || story.idea.visuals.readyCount));
   const target = ideas.find(story => story.id === reviewing);
   const featured = target && !ideas.slice(0, limit).includes(target)
     ? [target, ...ideas.filter(story => story.id !== reviewing).slice(0, limit - 1)]
@@ -59,7 +62,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     if (!reviewPreset) return;
     localStorage.setItem('mi-discover-preset:' + brand, reviewPreset);
     setPreset(reviewPreset);
-    setSavedOnly(false);
+    setSavedOnly(false); setWithPhotos(false);
   }, [brand, reviewing, reviewPreset]);
   useEffect(() => {
     if (reviewPreset !== preset.id || !target) return;
@@ -80,7 +83,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     return () => { active = false; };
   }, [presetsEndpoint]);
 
-  function pick(preset: Preset) { localStorage.setItem('mi-discover-preset:' + brand, preset.id); setPreset(preset.id); setSavedOnly(false); setLimit(9); setError(''); setNotice(''); setUsage(null); }
+  function pick(preset: Preset) { localStorage.setItem('mi-discover-preset:' + brand, preset.id); setPreset(preset.id); setSavedOnly(false); setWithPhotos(false); setLimit(9); setError(''); setNotice(''); setUsage(null); }
   function savedPreset(saved: Preset) {
     setPresets(items => items.some(item => item.id === saved.id)
       ? items.map(item => item.id === saved.id ? saved : item) : [...items, saved]);
@@ -98,7 +101,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     try {
       const results = await api<Story[]>(query + '/discover', { method: 'POST', onUsage: setUsage, body: { presetId: preset.id, direction, language: language || preset.language, preference, ...(format ? { format } : {}) } });
       onIdeas(results);
-      if (results.length) { setSavedOnly(false); setLimit(9); }
+      if (results.length) { setSavedOnly(false); setWithPhotos(false); setLimit(9); }
       setNotice(results.length ? results.length + (results.length === 1 ? ' idea added.' : ' ideas added.') : 'No new ideas for this brief. Try a more specific direction.');
     } catch (error) { setError(message(error)); } finally { setWorking(false); }
   }
@@ -142,7 +145,11 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     {usage && <p className="usage-feedback" role="status"><UsageFeedback cost={usage} /></p>}
     <section className="discover-results" aria-labelledby="ideas-heading">
       <div className="section-line"><div><h2 id="ideas-heading">Story ideas</h2><span>{preset.name}</span>{notice && <span role="status">{notice}</span>}</div>
-        {candidates.some(story => story.creative.savedForLater) && <button className="button quiet" aria-pressed={savedOnly} onClick={() => setSavedOnly(!savedOnly)}><Bookmark size={14} /> {savedOnly ? 'Show all ideas' : 'Saved for later'}</button>}</div>
+        <div className="button-row">
+        {clearedCount > 0 && <button type="button" className="button quiet" aria-pressed={withPhotos}
+          onClick={() => { setWithPhotos(!withPhotos); setSavedOnly(false); setLimit(9); }}>
+          <Image size={14} /> {withPhotos ? 'Show all ideas' : 'With cleared photos (' + clearedCount + ')'}</button>}
+        {candidates.some(story => story.creative.savedForLater) && <button className="button quiet" aria-pressed={savedOnly} onClick={() => { setSavedOnly(!savedOnly); setWithPhotos(false); }}><Bookmark size={14} /> {savedOnly ? 'Show all ideas' : 'Saved for later'}</button>}</div></div>
       {ideas.length === 0 ? <div className="empty discover-empty"><BookOpen size={23} /><div><h3>{working ? 'Researching and reviewing pitches' : 'Your brief is ready'}</h3><p>{working ? 'Ideas appear as soon as this research run finishes.' : 'Find stories to start a new editorial selection.'}</p></div></div>
         : <div className="idea-grid">{featured.map(story => <IdeaCard key={story.id} story={story} brandPath={query} onEdit={onUpdate} onOpen={onOpen} />)}</div>}
       {ideas.length > limit && <button className="button quiet more-ideas" onClick={() => setLimit(limit + 9)}>Show earlier ideas ({ideas.length - limit})</button>}

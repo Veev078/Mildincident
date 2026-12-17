@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import sharp from 'sharp';
 import { emptyCreative, type Idea, type PhotoEvidence, type Preset, type Story } from '../shared/domain.ts';
-import { suggestedCovers, suggestedSequence, visualLibrarySection } from '../shared/production.ts';
+import { initialLayout, suggestedCovers, suggestedSequence, visualLibrarySection } from '../shared/production.ts';
 import { configuration, presets } from '../server/config.ts';
 import { LiveEditorial } from '../server/providers/editorial.ts';
 import { isBroadBrief, repeatedStory, reviewResult, selectIdeas, wideningFor } from '../server/editorial-selection.ts';
@@ -118,6 +118,10 @@ test('sequence leads with the exact work, keeps poster edges and offers a comple
   const options = [asset('poster', 9, 'print', 'document', true), asset('opening frame', 8, 'film-still', 'establishing view'),
     asset('close-up frame', 7, 'film-still', 'detail'), asset('blurry frame', 3, 'film-still', 'other')];
   const sequence = suggestedSequence(options, 'portrait');
+  const wide = options.map(asset => ({ ...asset, width: 1800, height: 1000 }));
+  assert.equal(initialLayout(wide, { frame: 'portrait', slides: [] }).frame, 'landscape');
+  assert.equal(initialLayout(wide, sequence).frame, 'portrait');
+  assert.equal(initialLayout(wide, { frame: 'square', slides: [] }).frame, 'square');
   assert.equal(sequence.slides[0].id, 'opening frame');
   assert.equal(sequence.slides.find(slide => slide.id === 'poster')?.fit, 'contain');
   assert.deepEqual(suggestedCovers(options, 'portrait').map(slide => slide.id), ['opening frame', 'poster', 'close-up frame']);

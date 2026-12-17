@@ -188,3 +188,21 @@ test('private activity survives story purge and Discover, Studio and PDF expose 
   assert.ok(!JSON.stringify(dashboard).includes(story.id));
   assert.ok(!JSON.stringify(dashboard).includes('Private editorial direction'));
 });
+
+test('a hosted automatic check needs headroom for both publications before starting either', async t => {
+  const { checkV32Workflow } = await import('../server/check-v32-workflow.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'mi-preflight-'));
+  const config = configuration({ MI_DB_PATH: join(dir, 'temporary.sqlite') });
+  const store = new Store(config.databasePath, false, config.brands);
+  t.after(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
+  const ledger = new UsageLedger(store);
+  const calls = t.mock.method(ledger, 'run', async () => { throw new Error('no dispatch permitted'); });
+  for (const limits of [{ dailyUsd: .74, monthlyUsd: null }, { dailyUsd: null, monthlyUsd: .74 }]) {
+    ledger.saveLimits(limits);
+    const events: Record<string, unknown>[] = [];
+    await checkV32Workflow(config, store, ledger, event => events.push(event), undefined, 'studio-production');
+    assert.equal(events.find(event => event.stage === 'fresh_budget')?.allowed, false);
+    assert.equal(calls.mock.callCount(), 0);
+    assert.deepEqual(ledger.dashboard().limits, limits);
+  }
+});

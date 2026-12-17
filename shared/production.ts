@@ -38,7 +38,7 @@ function suggestedCrop(asset: Asset, frame: Media['frame']) {
   const target = frame === 'square' ? 1 : frame === 'landscape' ? 1080 / 566 : 4 / 5;
   const ratio = asset.width / asset.height;
   // A point of focus cannot recover the rest of a wide street scene.
-  if (asset.viewpoint !== 'detail' && asset.viewpoint !== 'portrait' && Math.min(target / ratio, ratio / target) < .55)
+  if (asset.viewpoint !== 'detail' && asset.viewpoint !== 'portrait' && Math.min(target / ratio, ratio / target) < (asset.viewpoint === 'establishing view' ? .70 : .55))
     return { x: 50, y: 50, fit: 'contain' as const };
   if (!focus) return { x: 50, y: 50 };
   const offset = (value: number, retained: number) =>
@@ -174,6 +174,25 @@ export function suggestedSequence(assets: Asset[], frame: Media['frame'], idea?:
   const close = paced.findLastIndex((asset, index) => index > 1 && asset.viewpoint === 'detail' && editorialScore(asset, idea) >= 6);
   if (close > 1 && close < paced.length - 1) paced.push(...paced.splice(close, 1));
   return { frame, slides: paced.map(asset => ({ id: asset.id, ...suggestedCrop(asset, frame) })) };
+}
+
+// Choose an initial canvas from the actual sequence, not from unused search hits.
+// Preserve an existing design, including a deliberately chosen empty non-default frame.
+export function initialLayout(assets: Asset[], media: Media, idea?: Idea, kind: SequenceKind = 'ready'): Media {
+  const proposed = suggestedSequence(assets, media.frame, idea, kind);
+  if (media.slides.length || media.frame !== 'portrait' || !proposed.slides.length) return proposed;
+  const photos = proposed.slides.map(slide => assets.find(item => item.id === slide.id)!);
+  if (photos.some(photo => !photo.width || !photo.height || photo.fileState === 'native')) return proposed;
+  // Favor taller layouts when similar. Count the lead twice and protect the
+  // worst crop so a single panoramic image cannot dominate a portrait essay.
+  const score = (ratio: number) => {
+    const fits = photos.map(({ width, height }) => Math.min(width / height / ratio, ratio * height / width));
+    return (fits.reduce((a, b) => a + b, 0) + fits[0] + Math.min(...fits)) / (fits.length + 2);
+  };
+  const square = score(1);
+  const landscape = score(1080 / 566) - .09;
+  if (Math.max(square, landscape) < score(.8) + .05) return proposed;
+  return suggestedSequence(assets, landscape > square ? 'landscape' : 'square', idea, kind);
 }
 
 export function sequenceNotes(media: Media, assets: Asset[]) {

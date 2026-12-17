@@ -1,4 +1,5 @@
 import type { ProductionMetrics } from '../shared/production-metrics.ts';
+import { musicCarouselKey } from '../shared/production.ts';
 import { textSlide } from '../shared/domain.ts';
 import { prepareCaption, slideCredit } from './rights.ts';
 import type { Store } from './db.ts';
@@ -28,7 +29,8 @@ export function publicationMetrics(store: Store, brand: string): ProductionMetri
       return asset?.hasImage && asset.eligibility.status === 'ready';
     }) && story.idea.commission?.items.every(item => photoSlides.some(slide =>
       inSequence.get(slide.id)?.itemSubject === item.subject)) !== false;
-    if (story.creative.captionBasis === 'provisional') continue;
+    if (story.creative.captionBasis === 'provisional' || story.creative.captionForCarousel &&
+        story.creative.captionForCarousel !== musicCarouselKey(story.media)) continue;
     if (!ready || !story.caption.trim() || story.creative.music.kind === 'open') continue;
     const credits = photoSlides.map(slide => {
       const asset = inSequence.get(slide.id)!;

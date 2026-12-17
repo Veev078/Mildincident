@@ -28,7 +28,7 @@ export function Feedback({ story, onSaved }: { story: Story; onSaved: (story: St
       {saved && <span className="note" role="status">Feedback saved</span>}
     </div>
     <details className="sources"><summary>Add a note</summary>
-      <label>Creative feedback note<textarea maxLength={360} rows={2} value={note} onChange={event => setNote(event.target.value)} /></label>
+      <label>Creative feedback note<textarea placeholder="What worked or fell short? Try the cover, angle, caption or music." maxLength={360} rows={2} value={note} onChange={event => setNote(event.target.value)} /></label>
       <button className="button quiet" disabled={busy || note === (story.feedback?.note || '')} onClick={() => save(story.feedback?.reaction || null)}>Save feedback</button>
     </details>
     {error && <p className="error" role="alert">{error}</p>}

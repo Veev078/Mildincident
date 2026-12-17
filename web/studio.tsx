@@ -5,7 +5,7 @@ import {
   LoaderCircle, Music2, Plus, RefreshCw, Scan, Send, Sparkles, Undo2, Upload, X,
 } from 'lucide-react';
 import { textSlide, contentLanguages, preparationActive, preparationBlocksHandoff, type Asset, type Bootstrap, type Brand, type Composition, type CaptionBasis, type CaptionOptions, type Media, type PermissionInput, type PrivatePermissionInput, type StepName, type Story, type Workspace } from '../shared/domain.ts';
-import { distinctVisuals, musicCarouselKey, plannableVisual, rankedPhotoBoard, sequenceNotes, suggestedCovers, suggestedSequence, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
+import { distinctVisuals, musicCarouselKey, plannableVisual, rankedPhotoBoard, sequenceNotes, suggestedCovers, initialLayout, visualLibrarySection, type VisualLibrarySection } from '../shared/production.ts';
 import { prepareCaption, slideCredit } from '../server/rights.ts';
 import { api, brandPath, message, RequestError } from './api.ts';
 import type { OperationCost, UsageOperation } from '../shared/api-usage.ts';
@@ -162,12 +162,14 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
     return () => clearTimeout(timeout);
   }, [stageUrl, cropOpen]);
   const blocker = chosen.find(asset => !asset.hasImage || asset.eligibility.status !== 'ready');
-  const sequence = suggestedSequence(assets, media.frame, bundle?.story.idea);
-  const working = suggestedSequence(assets, media.frame, bundle?.story.idea, 'working');
+  const sequence = initialLayout(assets, media, bundle?.story.idea);
+  const working = initialLayout(assets, media, bundle?.story.idea, 'working');
   const useWorkingGuide = (tab === 'permission' || tab !== 'ready' && !sequence.slides.length) &&
     working.slides.some(slide => !ready.some(asset => asset.id === slide.id));
   const guide = useWorkingGuide ? working : sequence;
   const recommended = sequenceNotes(guide, assets);
+  const changesOrder = guide.slides.map(slide => slide.id).join('/') !== chosen.map(asset => asset.id).join('/');
+  const sequenceFits = guide.slides.length + media.slides.filter(textSlide).length <= 10;
   const coverOptions = suggestedCovers(assets, media.frame, bundle?.story.idea, useWorkingGuide ? 'working' : 'ready');
   const replacement = sequence.slides.flatMap(slide => ready.find(asset => asset.id === slide.id) || [])
     .concat(ready).find(asset => !chosen.some(item => item.id === asset.id));
@@ -302,8 +304,8 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
     setCaption(revised, range ? captionEdit?.basis ?? bundle?.story.creative.captionBasis ?? 'manual' : suggestion.basis);
     setSuggestion(null);
   }
-  function changeSlides(slides: Media['slides'], focus: number) {
-    const next = { ...media, slides };
+  function changeSlides(slides: Media['slides'], focus: number, frame = media.frame) {
+    const next = { frame, slides };
     if (sameMedia(media, next)) return;
     setHistory(current => [...current, { media, focus: activeIndex }].slice(-12));
     setMedia(next);
@@ -312,7 +314,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   function undoSelection() {
     const prior = history.at(-1);
     if (!prior) return;
-    setMedia({ ...media, slides: prior.media.slides.map(slide => media.slides.find(current => current.id === slide.id) || slide) });
+    setMedia({ ...prior.media, slides: prior.media.slides.map(slide => media.slides.find(current => current.id === slide.id) || slide) });
     setFocusOn(prior.focus);
     setHistory(current => current.slice(0, -1));
     setReplacing(undefined);
@@ -347,9 +349,10 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
     changeSlides([photoSlide(asset), ...media.slides.filter(slide => slide.id !== asset.id)], 0);
   }
   function applySequence(next: Media) {
+    if (!sequenceFits) return;
     const slides = next.slides.map(item => media.slides.find(slide => slide.id === item.id && !textSlide(slide)) || item);
     for (const [index, slide] of media.slides.entries()) if (textSlide(slide)) slides.splice(index, 0, slide);
-    changeSlides(slides.slice(0, 10), 0);
+    changeSlides(slides, 0, next.frame);
     setReplacing(undefined);
   }
   function addTextSlide() {
@@ -588,9 +591,20 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           {replacing && <div className="replace-prompt" role="status"><span>Choose a replacement from the photo board.</span>
             <button type="button" className="button quiet" onClick={() => setReplacing(undefined)}>Cancel</button></div>}
           {recommended.length > 0 && <div className="board-recommendation">
-            <span>{useWorkingGuide ? 'Working sequence' : 'Recommended sequence'} · {guide.slides.length} {guide.slides.length === 1 ? 'slide' : 'slides'}</span>
-            {!locked && guide.slides.map(slide => slide.id).join('/') !== chosen.map(asset => asset.id).join('/') &&
-              <button type="button" className="button primary" onClick={() => applySequence(guide)}>{guide.slides.length === 1 ? 'Use as single-image post' : 'Apply recommended sequence'}</button>}
+            <span>{useWorkingGuide ? 'Working sequence' : 'Recommended sequence'} · {guide.slides.length} {guide.slides.length === 1 ? 'slide' : 'slides'} · {guide.frame}</span>
+            {changesOrder && <div className="sequence-proof" aria-label="Proposed slide order">
+              {recommended.map(({ id, role, title }, index) => {
+                const photo = assets.find(item => item.id === id)!;
+                return <button type="button" key={id} title={role + ' · ' + title} onClick={() => setInspection(id)}
+                  aria-label={'View proposed slide ' + (index + 1) + ', ' + title}>
+                  <AssetImage src={photoPath(endpoint, photo)} alt="" /><span>{index + 1}</span>
+                </button>;
+              })}
+            </div>}
+            {!locked && changesOrder && (sequenceFits
+              ? <button type="button" className="button primary" onClick={() => applySequence(guide)}>{guide.slides.length === 1 ? 'Use as single-image post' : 'Apply recommended sequence'}</button>
+              : <span>Keep up to ten slides. Remove a text slide or choose fewer photos.</span>)}
+            {useWorkingGuide && <small>Private previews only. Clearance needed for export.</small>}
           </div>}
           {libraryAssets.length > 0 ? <>
             <div className="photo-grid">{libraryAssets.slice(0, visibleLimit).map(asset => {
@@ -610,7 +624,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
           {recommended.length > 0 && <details className="research-details sequence-guide">
             <summary>Sequence notes{coverOptions.length > 1 && ' and alternative covers'}</summary>
             {useWorkingGuide && <p>This sequence uses research previews. Confirm reuse before exporting the selected images.</p>}
-            {recommended.length === 1 && <p>One strong frame is available. Look for another perspective if the story needs it.</p>}
+            {recommended.length === 1 && <p>One frame qualifies for the sequence. Inspect it at full size or look for another perspective.</p>}
             <ol>{recommended.map(({ id, title, role, reason, treatment, observation, edit }) => <li key={id}>
               <strong>{role} · {title}</strong><p>{reason} {observation} {edit || treatment}</p>
             </li>)}</ol>

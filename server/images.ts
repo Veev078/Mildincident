@@ -184,8 +184,9 @@ export function renderSlide(bytes: Buffer | null, frame: Frame,
     const photoTop = split && panelTop === 0 ? panelHeight : 0;
     const layers: OverlayOptions[] = [];
     if (bytes && style !== 'text' && contain) {
+      const fullPhoto = !native && !composition;
       const tile = await sharp(bytes, imageOptions)
-        .resize({ width: Math.floor(width * .82), height: Math.floor(photoHeight * .8), fit: 'inside', withoutEnlargement: true })
+        .resize({ width: fullPhoto ? width : Math.floor(width * .82), height: fullPhoto ? photoHeight : Math.floor(photoHeight * .8), fit: 'inside', withoutEnlargement: true })
         .png().toBuffer({ resolveWithObject: true });
       let center = photoHeight / 2 + photoTop;
       if (style === 'overlay' || style === 'cover' && !split) {

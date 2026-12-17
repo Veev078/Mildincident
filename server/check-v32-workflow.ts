@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
-import { preparationActive, textSlide, type DiscoveryPreference, type Media, type Preset, type Story, type Workspace } from '../shared/domain.ts';
+import { preparationActive, textSlide, type DiscoveryPreference, type Preset, type Story, type Workspace } from '../shared/domain.ts';
 import { distinctVisuals, musicCarouselKey, plannableVisual, rankedPhotoBoard, sequenceNotes, suggestedCovers, suggestedSequence, verifiedVisual, visibleVisual } from '../shared/production.ts';
 import { globalPublication, brazilPublication } from '../shared/publications.ts';
 import { createApp } from './app.ts';
@@ -167,20 +167,6 @@ async function checkBoardSelection(call: ReturnType<typeof privateClient>, route
   return { persisted, complete, selected: production.slides.length, ready: ready.length };
 }
 
-function copiedMedia(original: Store, target: Store, saved: Story, clone: Story): Media {
-  const slides = saved.media.slides.flatMap(slide => {
-    if (textSlide(slide)) return [slide];
-    const photo = original.asset(saved.id, slide.id);
-    if (!plannableVisual(photo)) return [];
-    const { id, width, height, bytes, checksum, perceptualHash, hasImage, hasPreview, eligibility, permissionPendingAt, ...evidence } = photo;
-    const preview = hasPreview ? original.assetThumbnail(saved.id, id) : undefined;
-    const copy = target.addAsset(clone.id, { evidence, width, height, bytes: eligibility.status === 'ready' ? bytes : null,
-      preview: preview?.stored ? preview.bytes : null, checksum, perceptualHash });
-    return copy ? [{ ...slide, id: copy.id }] : [];
-  });
-  return { frame: saved.media.frame, slides };
-}
-
 async function logImageSearchCapacity(config: Configuration, store: Store, log: Log) {
   const settings = config.imageSearch;
   if (!settings) { log({ stage: 'image_search_capacity', configured: false }); return; }
@@ -212,7 +198,8 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
   const baseline = mode === 'fresh-baseline';
   const board = mode === 'studio-board' || publisherOnly || studioProduction || baseline;
   const monitor = monitorMemory();
-  const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof');
+  const directory = join(dirname(config.databasePath), '.mildincident-v31-photo-proof',
+    studioProduction ? 'fresh-' + new Date().toISOString().replace(/[:.]/g, '-') : '');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   let verificationUsd = 0;
   let budgetBlocked = false;
@@ -220,7 +207,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
   async function verify(name: string, brandId: string, preset: Preset, saved?: NonNullable<ReturnType<typeof founderStory>>,
     supplied: readonly string[] = [], preference: DiscoveryPreference = 'automatic') {
     if (studioProduction && (budgetBlocked || verificationUsd >= .70)) {
-      log({ stage: version + '_skipped', case: name, code: budgetBlocked ? 'api_spend_limit' : 'verification_envelope' });
+      log({ stage: version + '_skipped', case: name, code: budgetBlocked ? 'spend_or_missing_receipt' : 'verification_envelope' });
       return;
     }
     const deadline = performance.now() + (board && saved ? 125_000 : saved ? 120_000 : studioProduction ? 325_000 : 245_000);
@@ -290,41 +277,11 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
               } while (workspace.photoResearch?.state === 'running' || preparationActive(workspace.story.creative.preparation));
             };
             if (board && saved) {
-              const media = studioProduction && name !== 'football' ? copiedMedia(original, store, saved, workspace.story) : workspace.story.media;
-              let edited = store.edit(brandId, workspace.story.id, workspace.story.revision, { media,
-                ...(saved.caption ? { caption: saved.caption, captionBasis: saved.creative.captionBasis } : {}) });
-              edited = store.updateCreative(brandId, workspace.story.id, creative => ({ ...creative, music: saved.creative.music, tracks: saved.creative.tracks }));
-              const previous = original.photoResearch(saved.id);
-              if (studioProduction && previous) store.savePhotoResearch(edited.id, previous);
-              if (studioProduction) {
-                await call<Workspace>(route + '/prepare', 'POST', { revision: edited.revision, retryPhotos: true });
-              } else await call<Workspace>(route + '/photos', 'POST', { direction: '', background: true });
+              if (saved.caption) store.edit(brandId, workspace.story.id, workspace.story.revision,
+                { caption: saved.caption, captionBasis: saved.creative.captionBasis });
+              store.updateCreative(brandId, workspace.story.id, creative => ({ ...creative, music: saved.creative.music, tracks: saved.creative.tracks }));
+              await call<Workspace>(route + '/photos', 'POST', { direction: '', background: true });
               await settle();
-              if (JSON.stringify(media) !== JSON.stringify(workspace.story.media) && media.slides.some(slide => !textSlide(slide))) {
-                throw new AppError(500, 'studio_selection_changed', 'The saved selection changed during photographic retry.');
-              }
-              log({ stage: version + '_retry', case: name, savedResearch: previous?.state,
-                existingSlides: media.slides.length, newResearch: workspace.photoResearch?.state });
-              if (studioProduction && name === 'documentary' && deadline - performance.now() > 24_000) {
-                const beforeMusic = workspace;
-                const still = workspace.assets.find(asset => asset.visualType === 'film-still' && verifiedVisual(asset) && plannableVisual(asset));
-                try {
-                  if (still && !workspace.story.media.slides.length) await call(route, 'PATCH', { revision: workspace.story.revision,
-                    media: { frame: workspace.story.media.frame, slides: [{ id: still.id, x: 50, y: 50, fit: 'contain' }] } });
-                  const refreshed = await call<Workspace>(route + '/music/suggestions', 'POST', { direction: '' }, 30_000);
-                  log({ stage: version + '_music', case: name, still: still?.title, visible: Boolean(still && visibleVisual(still)),
-                    preserved: JSON.stringify(refreshed.story.creative.music) === JSON.stringify(saved.creative.music),
-                    refreshed: refreshed.story.creative.tracks.map(track => ({ artist: track.artist, title: track.title, direction: track.direction,
-                      year: track.year, catalogue: track.source, url: track.url, rationale: track.rationale })) });
-                } catch (error) {
-                  log({ stage: version + '_music', case: name, code: error instanceof Error && 'code' in error ? error.code : 'music_check_failed' });
-                } finally {
-                  workspace = await call<Workspace>(route);
-                  if (JSON.stringify(workspace.story.media) !== JSON.stringify(beforeMusic.story.media)) {
-                    workspace = await call<Workspace>(route, 'PATCH', { revision: workspace.story.revision, media: beforeMusic.story.media });
-                  }
-                }
-              }
             } else if (targeted || name === 'fidalga' || name === 'documentary') {
               await call<Workspace>(route + '/photos', 'POST', { direction: publisher ? supplied[0] : '', background: true });
               await settle();
@@ -340,7 +297,7 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
               const label = saved ? name : name + '-' + (index + 1);
               const result = await checkBoardSelection(call, route, workspace, label, saved, directory, log, studioProduction && !saved);
               complete += Number(result.complete);
-              if (saved && !studioProduction) return result.persisted ? 'success' as const : 'partial' as const;
+              if (saved) return result.persisted ? 'success' as const : 'partial' as const;
               if (!studioProduction && !saved && preset.language === 'pt-BR' && result.complete && index === 0) {
                 const review = await call<{ title: string; pitch: string; caption: string }>(route + '/english-review', 'POST', {}, 20_000);
                 const reopened = await call<Workspace>(route);
@@ -409,13 +366,13 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
           cleanup = isIdle();
           if (cleanup) store.db.close();
         }
-      }, { maxRequests: baseline ? 19 : studioProduction ? saved ? 13 : 33 : publisherOnly ? 5 : board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
+      }, { maxRequests: baseline ? 19 : studioProduction ? 33 : publisherOnly ? 5 : board ? saved ? 8 : 20 : documentary ? 5 : publisher ? 4 : targeted ? 10 : saved ? 12 : fresh ? 23 : 28,
         maxUsd: baseline ? .27 : studioProduction ? () => commissioning ? .26 : .35
           : publisherOnly ? .03 : board ? saved ? .06 : .19 : documentary ? .05 : publisher ? .04 : saved ? .14 : fresh ? .34 : .44,
-        providerLimits: { deadline, searchRequests: baseline ? 11 : studioProduction ? saved ? 2 : 12 : publisherOnly ? 0 : board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
+        providerLimits: { deadline, searchRequests: baseline ? 11 : studioProduction ? 12 : publisherOnly ? 0 : board ? saved ? 1 : 8 : documentary ? 0 : saved ? 2 : fresh ? 10 : 15 }, outcome: value => value,
         onComplete: cost => {
           verificationUsd += cost.knownUsd;
-          budgetBlocked ||= cost.errorCode === 'api_spend_limit';
+          budgetBlocked ||= cost.errorCode === 'api_spend_limit' || cost.missingUsage > 0 || cost.unknownModels.length > 0;
           log({ ...cost, stage: version + '_cost', case: name, searchesReserved, memory: monitor.end() });
         } });
     } catch (error) { log({ stage: version + '_failure', case: name, code: error instanceof Error && 'code' in error ? error.code : 'verification_failed' }); }
@@ -432,10 +389,11 @@ export async function checkV32Workflow(config: Configuration, original: Store, l
       const settings = config.imageSearch;
       if (settings) log({ stage: 'fresh_image_search_allowance', provider: settings.provider, ...imageSearchAllowance(original, settings) });
       // Two independent envelopes. Leave room for finishing and for estimated billing variance.
-      const { daily, monthly, inFlightUsd } = ledger.dashboard();
+      const { daily, monthly, inFlightUsd, breakdown } = ledger.dashboard();
       const allowed = !inFlightUsd && [daily, monthly].every(period =>
         period.limitUsd === null || period.limitUsd - period.guardedUsd >= .75);
-      log({ stage: 'fresh_budget', daily, monthly, inFlightUsd, perPublication: .35, discoveryCap: .26, allowed });
+      const verification = breakdown.find(row => row.operation === 'verification');
+      log({ stage: 'fresh_budget', daily, monthly, inFlightUsd, verification, perPublication: .35, discoveryCap: .26, allowed });
       if (!allowed) return;
       for (const [name, brand, preset] of publications) {
         if (shutdown?.aborted) break;
