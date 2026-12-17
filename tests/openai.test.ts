@@ -195,6 +195,32 @@ test('scouting requires a cited original and promotion can retain the validated 
   assert.deepEqual(idea.visuals.leads.map(item => item.url), [visualSource]);
 });
 
+test('scout recovery retains full factual qualifiers on overlong leads without accepting unverified sources', async t => {
+  const model = new OpenAIEditorial('fixture-key', 'model', 'vision');
+  const detail = 'A neighborhood group designed its own parade flag. '.repeat(6) + 'Only the second version appeared in the procession.';
+  const leads: ScoutLead[] = Array.from({ length: 10 }, (_, i) => ({
+    subject: 'Bandeira ' + i, family: 'local parade', detail, source: 'https://archive.example.org/page/' + i,
+    visualSource: null, visual: null, pillar: 'design', era: 'contemporary', mechanism: 'creative-decision', pathway: 'story-first',
+  }));
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return Response.json({ status: 'completed', output: [
+      { type: 'web_search_call', action: { sources: leads.slice(0, 9).map(item => ({ url: item.source })) } },
+      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+        leads: [...leads, { ...leads[0], detail: detail.repeat(4) }, { ...leads[1], source: 'http://archive.example.org/page/1' }],
+        visualQueries: [],
+      }) }] },
+    ] });
+  });
+  const result = await model.scout({ preset: presets[0], direction: '', previous: [] },
+    { pathways: ['story-first'], pillars: ['design'], limit: 12, sources: [] }, true);
+  assert.equal(calls, 1);
+  assert.equal(result.raw, 10);
+  assert.deepEqual(result.leads, leads.slice(0, 9));
+  assert.deepEqual(result.directCandidates, leads.slice(9));
+});
+
 test('a reusable-cover widening pass admits one independently sourced visual alongside untried seeds', async t => {
   const request = { preset: presets[0], direction: '', previous: [] };
   const [fixture] = await new FixtureEditorial().discover(request);
@@ -239,6 +265,28 @@ test('JSON extraction handles fenced research, trailing citations and quoted bra
   assert.ok(jsonCandidates(raw.slice(0, -1)).every(candidate => {
     try { JSON.parse(candidate); return false; } catch { return true; }
   }));
+});
+
+test('long optional context does not discard grounded pitches or trigger a second paid request', async t => {
+  const request = { preset: presets[0], direction: '', previous: [] };
+  const [fixture] = await new FixtureEditorial().discover(request);
+  const source = 'https://gallery.example.org/object/print';
+  const proposal = proposed(pitched({ ...fixture,
+    sources: [{ title: 'Catalogue', url: source, evidence: 'Signed by the printer.' }],
+  }, source));
+  const context = ['Recife', 'A caption supplied by the archive illustrates the view. '.repeat(4), 'Olinda'];
+  const calls = t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed', output: [
+    { type: 'web_search_call', action: { sources: [{ url: source }] } },
+    { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ ideas: [
+      { ...proposal, context }, { ...proposal, context, sources: [] },
+      { ...proposal, context, sources: [{ ...proposal.sources[0], url: 'https://uncited.example.org/item' }] },
+    ] }) }] },
+  ] }));
+  const result = await new OpenAIEditorial('fixture-key', 'model', 'vision').discover(request, true);
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(result.length, 1);
+  assert.deepEqual(result[0].context, ['Recife', 'Olinda']);
+  assert.deepEqual(result[0].commission.sketch?.hingeSources, [source]);
 });
 
 test('malformed discovery retries once and preserves only the retry response source evidence', async t => {
