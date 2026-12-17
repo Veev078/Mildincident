@@ -30,7 +30,7 @@ export type ReportDraft = Omit<TasteRevision, 'savedAt'> & { duplicates?: string
 export type TasteRevision = { revision: number; active: boolean; directions: TasteDirections; references: string[]; reports?: ReportSummary[]; savedAt: string };
 export type TasteSignals = {
   likes: number; passes: number; prefer: string[]; avoid: string[]; references: number;
-  craft: string[]; mechanisms: string[];
+  craft: string[]; mechanisms: string[]; adjustments?: string[];
 };
 export type TasteContext = {
   publication?: { audience: string; identity: string; music?: string };

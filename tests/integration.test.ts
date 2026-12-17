@@ -719,6 +719,12 @@ test('explicit feedback and cumulative scoped guidance change provider context w
   await checked<Story>(path + '/feedback', 'PUT', { reaction: 'pass', note: '' });
   assert.equal(store.tasteContext('mildincident', 'brazil').observed.passes, 1);
   assert.equal(store.tasteContext('mildincident', 'brazil').observed.likes, 0);
+  await checked<Story>(path + '/feedback', 'PUT', { reaction: 'pass', note: 'No usable photos. Private note.' });
+  const signals = store.tasteContext('mildincident', 'brazil').observed;
+  assert.deepEqual(signals.avoid, []);
+  assert.match(signals.adjustments![0], /distinctive original/);
+  assert.doesNotMatch(JSON.stringify(signals), /Private note/);
+  assert.deepEqual(store.tasteContext('separate', 'brazil').observed.adjustments, []);
 });
 
 test('return and reversible trash preserve edits and duplicate protection', async t => {

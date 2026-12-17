@@ -276,7 +276,7 @@ export class LiveEditorial implements EditorialProvider {
   }
 
   private async assessCover(idea: PitchedIdea, preset: Preset, report: DiscoveryReport, fileBudget: number, share: number,
-    sweep: CoverSweep, keep: (asset: AssetWrite) => boolean): Promise<PitchedIdea> {
+    sweep: CoverSweep, keep: (asset: AssetWrite) => boolean, taste?: TasteContext): Promise<PitchedIdea> {
     if (report.inspectionPaused || report.coverAttempts >= fileBudget) return idea;
     if (!sweep.candidates) {
       const { ranked, unavailable } = await this.coverCandidates(idea, preset, report, sweep.assets.find(asset => asset.bytes));
@@ -318,7 +318,7 @@ export class LiveEditorial implements EditorialProvider {
             return;
           }
           const jpeg = await visionImage(photo.bytes);
-          const vision = await this.model.inspect(subject, photo.evidence, jpeg);
+          const vision = await this.model.inspect(subject, photo.evidence, jpeg, false, taste);
           report.coverVision++;
           if (supplemental) countOutcome(audit.outcomes, 'dedicated-inspected');
           if (vision.verdict !== 'consistent' || vision.quality < coverQualityMinimum || record.pageContextOnly) {
@@ -492,7 +492,7 @@ export class LiveEditorial implements EditorialProvider {
           return null;
         }
         const jpeg = await visionImage(file.bytes);
-        const inspected = await this.model.inspect(frameSubject(candidate), file.evidence, jpeg, true);
+        const inspected = await this.model.inspect(frameSubject(candidate), file.evidence, jpeg, true, request.taste);
         report.vision++;
         if (inspected.verdict !== 'consistent' || inspected.quality < coverQualityMinimum) {
           countOutcome(outcomes, inspected.verdict === 'consistent' ? 'low-quality' : 'vision-' + inspected.verdict);
@@ -612,7 +612,7 @@ export class LiveEditorial implements EditorialProvider {
         await Promise.all(pending.slice(index, index + 2).map(async entry => {
           const state = coverSweep(entry);
           if (!state.candidates) report.originalsChecked++;
-          entry.idea = await this.assessCover(entry.idea, preset, report, budget, share, state, retain);
+          entry.idea = await this.assessCover(entry.idea, preset, report, budget, share, state, retain, request.taste);
         }));
       }
       report.feasibilityMs += Math.round(performance.now() - phaseStarted);
@@ -1169,7 +1169,7 @@ export class LiveEditorial implements EditorialProvider {
         if (this.vision && image.bytes && (!small || photo.medium === 'digital-artifact' || concernsDigitalArtifact(subject) || photo.previewAllowed || photo.rights.preview || studySize(photo, image.width, image.height) || imageRights(photo, true).status === 'ready')) {
           try {
             const jpeg = await visionImage(image.bytes);
-            const result = await this.model.inspect(subject, image.evidence, jpeg);
+            const result = await this.model.inspect(subject, image.evidence, jpeg, false, taste);
             trace?.({ stage: 'vision', outcome: result.verdict, source: photo.source, file: image.evidence.imageUrl || undefined,
               detail: String(result.quality) + ' · ' + result.detail });
             stages.visionChecks++;

@@ -15,6 +15,19 @@ const mechanisms: Array<[RegExp, string]> = [
   [/instrument|sound|mood|ambience|ritmo|rhythm|tempo|trilha/i, 'Match the soundtrack to atmosphere and visual rhythm.'],
 ];
 
+// Only distilled craft decisions cross the model boundary. A pass on the
+// soundtrack or an empty board is weak evidence about the idea itself.
+const corrections: Array<[RegExp, string]> = [
+  [/no (?:usable |good )?(?:photos?|images?)|sem (?:fotos?|imagens?)|poor (?:photos?|images?)|weak (?:photos?|cover)|capa fraca/i,
+    'Check the availability of a distinctive original and a complementary view before developing the pitch.'],
+  [/too (?:long|wordy)|caption.{0,24}(?:long|generic)|legenda.{0,24}(?:longa|genérica)|muito texto/i,
+    'Start with the specific detail and cut explanatory setup.'],
+  [/(music|song|soundtrack|track|trilha|música).{0,26}(?:literal|obvious|predictable|óbvi|previsível)/i,
+    'Test a less obvious recording against the rhythm of the selected images.'],
+  [/stereotyp|estere[oó]tipo|tourist|gringo/i,
+    'Test the premise against local language and the participants’ own account.'],
+];
+
 export class TasteStore {
   readonly db: DatabaseSync;
   constructor(db: DatabaseSync) { this.db = db; }
@@ -105,13 +118,17 @@ export class TasteStore {
       WHERE brand_id=? AND feedback IS NOT NULL AND (? IS NULL OR preset_id=?)`).all(brand, presetId, presetId, brand, presetId, presetId);
     const formats = new Map<string, number>();
     const advisory = new Map<string, number>();
+    const adjustments = new Map<string, number>();
     const add = (map: Map<string, number>, key: string, amount: number) => map.set(key, (map.get(key) || 0) + amount);
     let likes = 0;
     let passes = 0;
     for (const row of history) {
+      const specific = corrections.filter(([pattern]) => pattern.test(String(row.note)));
+      for (const [, action] of specific) add(adjustments, action, 1);
       if (row.reaction !== 'like' && row.reaction !== 'pass') continue;
       const sign = row.reaction === 'like' ? 1 : -1;
       if (sign > 0) likes++; else passes++;
+      if (specific.length && sign < 0) continue;
       for (const key of [row.format, row.grain]) if (typeof key === 'string') add(formats, key, sign);
       for (const [pattern, mechanism] of mechanisms) if (pattern.test(String(row.note))) add(advisory, mechanism, sign);
     }
@@ -130,7 +147,7 @@ export class TasteStore {
       .filter(([, score]) => score * sign > 0).sort((a, b) => sign * (b[1] - a[1]) || a[0].localeCompare(b[0]))
       .slice(0, count).map(([key]) => key);
     return { likes, passes, references: references.length, prefer: top(formats), avoid: top(formats, -1),
-      mechanisms: top(advisory), craft: top(patterns) };
+      mechanisms: top(advisory), adjustments: top(adjustments), craft: top(patterns) };
   }
 
   context(brand: string, presetId: string, refs: ReferenceEntry[]): TasteContext {
