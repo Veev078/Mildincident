@@ -4,6 +4,7 @@ test('Portuguese copy stays intact while English review is toggled and reused', 
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   await page.getByRole('combobox', { name: 'Publication', exact: true }).selectOption('mildincident-brasil');
   await page.getByLabel('Discovery preference').selectOption('visual-first');
   await page.getByRole('button', { name: 'Find stories' }).click();

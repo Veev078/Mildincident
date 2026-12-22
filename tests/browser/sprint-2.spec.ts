@@ -19,6 +19,7 @@ test('Brazil research in Portuguese with independent writing language and one co
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   await page.getByRole('button', { name: 'Brazil', exact: true }).click();
   await expect(page.getByLabel('Writing language', { exact: true })).toHaveValue('en');
   await expect(page.getByText('Research in Português (Brasil)', { exact: true })).toBeVisible();

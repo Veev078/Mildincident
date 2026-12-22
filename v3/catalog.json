@@ -88,7 +88,11 @@
    "Onde termina o dia e começa a noite na cidade?"
   ],
   "shoot": "Ana Frango Elétrico",
-  "state": "new"
+  "state": "new",
+  "hook": "Por que o Circo Voador ficou tão vermelho?",
+  "beat": "sound",
+  "priority": 6,
+  "brief": "Localize o show de Ana Frango Elétrico no Circo Voador em janeiro de 2024. Compare a luz vermelha com outro momento do show e procure a ficha técnica da iluminação."
  },
  {
   "topic": "Os óculos do vovô",
@@ -346,7 +350,11 @@
    "Como a roupa muda o jeito de se mover?"
   ],
   "shoot": "Prefeitura de Olinda / Maracatu",
-  "state": "new"
+  "state": "new",
+  "hook": "Uma coroa vista de perto",
+  "beat": "sound",
+  "priority": 10,
+  "brief": "Identifique a nação e a pessoa retratada no Dia Estadual do Maracatu. Procure o artesão da coroa e um registro do preparo. Não confunda Recife e Olinda."
  },
  {
   "topic": "Porto Alegre",
@@ -433,7 +441,11 @@
    "Quem desenha a cidade depois que o arquiteto vai embora?"
   ],
   "shoot": "Boaventuravinicius / Avenida Paulista",
-  "state": "new"
+  "state": "new",
+  "hook": "A Paulista vista pelas sacadas",
+  "beat": "design",
+  "priority": 9,
+  "brief": "Identifique os edifícios na fotografia da Avenida Paulista. Compare a fachada com um registro de dentro da varanda. Confirme datas e endereços."
  },
  {
   "topic": "Funk carioca",
@@ -451,7 +463,11 @@
    "Como se reconhece uma equipe antes do jogo?"
   ],
   "shoot": "Alvoradaking / Funk carioca",
-  "state": "new"
+  "state": "new",
+  "hook": "Quando o figurino vira parte do passinho",
+  "beat": "style",
+  "priority": 8,
+  "brief": "Investigue o encontro do Bonde das Maravilhas com Preta Queen B em 2025. Compare a pose com um passo em vídeo e procure quem escolheu o figurino."
  },
  {
   "topic": "Pelourinho",
@@ -647,7 +663,11 @@
    "Como se reconhece uma equipe antes do jogo?"
   ],
   "shoot": "Rodrigo S. Maior / Street art in Brazil",
-  "state": "new"
+  "state": "new",
+  "hook": "Quem pintou o Fluminense debaixo do viaduto?",
+  "beat": "street",
+  "priority": 11,
+  "brief": "Localize o viaduto e identifique os retratos do mural do Fluminense. Busque o autor e um registro da pintura em andamento antes de nomear jogadores."
  },
  {
   "topic": "Estilo",
@@ -773,7 +793,11 @@
    "What comes before the first beat?"
   ],
   "shoot": "Carnival of Souls",
-  "state": "new"
+  "state": "new",
+  "hook": "When your own hands start looking strange",
+  "beat": "screen",
+  "priority": 1,
+  "brief": "In Carnival of Souls, locate the shot of Mary examining her hands. Compare the shots immediately before and after it. Check how the soundtrack changes and verify the sequence against the film before describing it."
  },
  {
   "topic": "Buenos Aires pillow fight",
@@ -850,7 +874,11 @@
    "What do we wear when we want to be seen?"
   ],
   "shoot": "His Girl Friday",
-  "state": "new"
+  "state": "new",
+  "hook": "Who dressed Hildy for the newsroom?",
+  "beat": "screen",
+  "priority": 9,
+  "brief": "Find the costume credit for His Girl Friday. Compare Hildy’s suit in the newsroom with a second scene and verify how the costume was constructed."
  },
  {
   "topic": "Pillow fight heats · 1943",
@@ -941,7 +969,11 @@
    "What comes before the first beat?"
   ],
   "shoot": "cogdogblog / Vinyl records",
-  "state": "new"
+  "state": "new",
+  "hook": "Who writes the dividers in a record bin?",
+  "beat": "sound",
+  "priority": 11,
+  "brief": "Identify the shop in the Dig It photograph. Find record store staff who invent categories for secondhand records and photograph the handwritten dividers. Confirm shop and year."
  },
  {
   "id": "e207b3fa27ae1050a574ded405c74e7c826b064818348e0dde0971a20113e5c1",
@@ -976,7 +1008,11 @@
    "Who gets to design the street after dark?"
   ],
   "shoot": "CGP Grey / Neon signs in Las Vegas",
-  "state": "new"
+  "state": "new",
+  "hook": "What did Vegas eat at 3 a.m.?",
+  "beat": "design",
+  "priority": 10,
+  "brief": "Trace the Fatburger neon sign photographed in Las Vegas in 2006. Check the opening hours at that date and find a night worker’s account before making any claim about services."
  },
  {
   "topic": "Roller derby",
@@ -1048,7 +1084,11 @@
    "What changes when a crowd becomes the backdrop?"
   ],
   "shoot": "Marco / Disc jockeys",
-  "state": "new"
+  "state": "new",
+  "hook": "What does the DJ see from up there?",
+  "beat": "sound",
+  "priority": 7,
+  "brief": "Trace the figure against the screen in Dias-85 to the venue and event. Compare the performer’s view with a photograph taken from the room. Verify artist credit before naming the performer."
  },
  {
   "topic": "Lucha libre",
@@ -1244,7 +1284,11 @@
    "When does a machine become a self-portrait?"
   ],
   "shoot": "Joe Shlabotnik / Skateboarding",
-  "state": "new"
+  "state": "new",
+  "hook": "Where does a skateboard actually snap?",
+  "beat": "design",
+  "priority": 6,
+  "brief": "Start with the two halves of Joe Shlabotnik’s broken skateboard. Locate the break against the truck holes. Ask a deck maker what can be inferred from the fracture and what cannot."
  },
  {
   "topic": "Las Vegas",
@@ -1298,7 +1342,11 @@
    "What changes when a crowd becomes the backdrop?"
   ],
   "shoot": "Cristiano Betta / Notting Hill",
-  "state": "new"
+  "state": "new",
+  "hook": "Why is the dress so wide?",
+  "beat": "style",
+  "priority": 8,
+  "brief": "Find a participant describing the Dame Lorraine costume at Notting Hill Carnival. Trace one detail back to its Trinidadian context and check what changed in London."
  },
  {
   "topic": "Beach sport",
@@ -1333,5 +1381,269 @@
   ],
   "shoot": "StarFury / Roller derby",
   "state": "new"
+ },
+ {
+  "topic": "Harajuku · 1985",
+  "name": "Sunday at Harajuku park, Tokyo 1985 photo 22.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Sunday_at_Harajuku_park,_Tokyo_1985_photo_22.jpg",
+  "artist": "Marie-Sophie Mejan",
+  "license": "CC BY 4.0",
+  "terms": "https://creativecommons.org/licenses/by/4.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0b/Sunday_at_Harajuku_park%2C_Tokyo_1985_photo_22.jpg/960px-Sunday_at_Harajuku_park%2C_Tokyo_1985_photo_22.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "6e1a0203aeabb7f2e2fc86f2a9e9a5d213e5d65f767121bf7913b8b45972971d",
+  "edition": "Global",
+  "state": "new",
+  "kind": "Photography",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Sunday_at_Harajuku_park,_Tokyo_1985_photo_22.jpg",
+  "angles": [
+   "Who chose the uniform?"
+  ],
+  "hook": "Two red outfits, one Sunday in Harajuku",
+  "beat": "style",
+  "priority": 0,
+  "brief": "Trace the two red outfits in Marie-Sophie Mejan’s 1985 Sunday photographs in Harajuku. Find the adjacent frames and a participant account. Check what the group called itself before naming any subculture."
+ },
+ {
+  "topic": "The Soul Partners",
+  "name": "The Soul Partners - Oval Ball Club, Wilkinson St, Leigh, Lancs.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:The_Soul_Partners_-_Oval_Ball_Club,_Wilkinson_St,_Leigh,_Lancs.jpg",
+  "artist": "John Harwood",
+  "license": "CC BY 2.0",
+  "terms": "https://creativecommons.org/licenses/by/2.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/72/The_Soul_Partners_-_Oval_Ball_Club%2C_Wilkinson_St%2C_Leigh%2C_Lancs.jpg/960px-The_Soul_Partners_-_Oval_Ball_Club%2C_Wilkinson_St%2C_Leigh%2C_Lancs.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "9bb708074cd1349ef3008ea48d41d9838c60f078b16b10867de9099f15b7e075",
+  "edition": "Global",
+  "state": "new",
+  "kind": "Photography",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:The_Soul_Partners_-_Oval_Ball_Club,_Wilkinson_St,_Leigh,_Lancs.jpg",
+  "angles": [
+   "Where does the dance floor begin?"
+  ],
+  "hook": "How much gear did a soul night need?",
+  "beat": "sound",
+  "priority": 2,
+  "brief": "Research the Soul Partners at the Oval Ball Club in Leigh. Check the turntables and record setup against the original print. Look for a flyer and a DJ account of a record played there. Confirm the date and gear before naming either."
+ },
+ {
+  "topic": "Meriken Park",
+  "name": "Decorated truck at Meriken Park.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Decorated_truck_at_Meriken_Park.jpg",
+  "artist": "Masahiko OHKUBO",
+  "license": "CC BY 2.0",
+  "terms": "https://creativecommons.org/licenses/by/2.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/98/Decorated_truck_at_Meriken_Park.jpg/960px-Decorated_truck_at_Meriken_Park.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "60216e161e901d1142fa84f1ba2d7236b008984e62329e56bef6960386cce343",
+  "edition": "Global",
+  "state": "new",
+  "kind": "Photography",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Decorated_truck_at_Meriken_Park.jpg",
+  "angles": [
+   "What makes a working object personal?"
+  ],
+  "hook": "Who gets to design the front of a truck?",
+  "beat": "design",
+  "priority": 3,
+  "brief": "Start with the illuminated truck at Meriken Park. Trace one sign or lamp to a dekotora builder. Look for its daylight counterpart and verify which details belong to this vehicle."
+ },
+ {
+  "topic": "Osaka · 2007",
+  "name": "August 2007, Purikura post-editing in Osaka.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:August_2007,_Purikura_post-editing_in_Osaka.jpg",
+  "artist": "Syced",
+  "license": "CC0",
+  "terms": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d0/August_2007%2C_Purikura_post-editing_in_Osaka.jpg/960px-August_2007%2C_Purikura_post-editing_in_Osaka.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "a7e1a775a97d2d08562a565632e1e055949c45b7bc1ed08f820f04e90f8ca635",
+  "edition": "Global",
+  "state": "new",
+  "kind": "Photography",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:August_2007,_Purikura_post-editing_in_Osaka.jpg",
+  "angles": [
+   "Who gets the last edit?"
+  ],
+  "hook": "The edit happened inside the photo booth",
+  "beat": "screen",
+  "priority": 4,
+  "brief": "Reconstruct the editing step in an Osaka purikura booth in August 2007. Pair the stylus with a finished sticker sheet from the same era. Check the machine model before claiming which tools it offered."
+ },
+ {
+  "topic": "Roller disco",
+  "name": "Roller Disco (8755439524).jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Roller_Disco_(8755439524).jpg",
+  "artist": "Tom Hilton",
+  "license": "CC BY 2.0",
+  "terms": "https://creativecommons.org/licenses/by/2.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Roller_Disco_%288755439524%29.jpg/960px-Roller_Disco_%288755439524%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "cec29861c750e39c4f17a7c8a93d030a9122632492d3bda125e8e044d7ec20bc",
+  "edition": "Global",
+  "state": "new",
+  "kind": "Photography",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Roller_Disco_(8755439524).jpg",
+  "angles": [
+   "Who chose the uniform?"
+  ],
+  "hook": "Who wears leg warmers on wheels?",
+  "beat": "style",
+  "priority": 5,
+  "brief": "Trace the white leg warmers in Tom Hilton’s roller disco photographs. Check where this was and look for another skater who adapted dance clothes for the rink."
+ },
+ {
+  "topic": "Caetano Veloso",
+  "name": "Caetano Veloso - Singer Composer (212714988).jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Caetano_Veloso_-_Singer_Composer_(212714988).jpg",
+  "artist": "Carlos Ebert from São Paulo, BrazilGRU",
+  "license": "CC BY 2.0",
+  "terms": "https://creativecommons.org/licenses/by/2.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/da/Caetano_Veloso_-_Singer_Composer_%28212714988%29.jpg/960px-Caetano_Veloso_-_Singer_Composer_%28212714988%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "caf10922f3ec25100b86d54ea7da5ed6163a5ed66c07095486c85a0576ba9b39",
+  "edition": "Brasil",
+  "state": "new",
+  "kind": "Fotografia",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Caetano_Veloso_-_Singer_Composer_(212714988).jpg",
+  "angles": [
+   "Quem veste o artista?"
+  ],
+  "hook": "De branco, encostado no carro",
+  "beat": "style",
+  "priority": 0,
+  "brief": "Investigue o retrato de Caetano Veloso feito por Carlos Ebert. Procure a sequência de fotos, a data e o lugar. Descubra o que o fotógrafo contou sobre o figurino antes de interpretar a roupa."
+ },
+ {
+  "topic": "Itajubá",
+  "name": "Abandoned payphone - Itajubá Brazil.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Abandoned_payphone_-_Itajub%C3%A1_Brazil.jpg",
+  "artist": "Py4nf",
+  "license": "CC BY 4.0",
+  "terms": "https://creativecommons.org/licenses/by/4.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/10/Abandoned_payphone_-_Itajub%C3%A1_Brazil.jpg/960px-Abandoned_payphone_-_Itajub%C3%A1_Brazil.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "64b21330f22cdb90ba6f2799dbb160354bf4e831bb9ef6ca9e080a3bd905b6af",
+  "edition": "Brasil",
+  "state": "new",
+  "kind": "Fotografia",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Abandoned_payphone_-_Itajub%C3%A1_Brazil.jpg",
+  "angles": [
+   "Como o desenho muda a rua?"
+  ],
+  "hook": "Como cabia uma conversa dentro do orelhão?",
+  "beat": "design",
+  "priority": 1,
+  "brief": "Parta da concha azul em Itajubá. Consulte o acervo de Chu Ming Silveira sobre a forma e a acústica do orelhão. Compare o desenho original com a instalação na calçada. Confira a data de cada imagem."
+ },
+ {
+  "topic": "Olodum · 2010",
+  "name": "Saida do Olodum (Carnaval de 2010).jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Saida_do_Olodum_(Carnaval_de_2010).jpg",
+  "artist": "Roberto Viana/AGECOM",
+  "license": "CC BY 2.0",
+  "terms": "https://creativecommons.org/licenses/by/2.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5d/Saida_do_Olodum_%28Carnaval_de_2010%29.jpg/960px-Saida_do_Olodum_%28Carnaval_de_2010%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "4904ef606276827f94f38285e2f81739f58a4f30f1b75f76f4d5b989d138ad66",
+  "edition": "Brasil",
+  "state": "new",
+  "kind": "Fotografia",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Saida_do_Olodum_(Carnaval_de_2010).jpg",
+  "angles": [
+   "Quem dá o sinal para começar?"
+  ],
+  "hook": "A hora em que os tambores saem do chão",
+  "beat": "sound",
+  "priority": 2,
+  "brief": "Localize a saída do Olodum no Carnaval de 2010. Compare os tambores erguidos com o instante anterior. Procure um percussionista que explique o gesto sem presumir o motivo."
+ },
+ {
+  "topic": "Skate na marquise",
+  "name": "Skateboard na Marquise - panoramio.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Skateboard_na_Marquise_-_panoramio.jpg",
+  "artist": "RicardoSAPO©",
+  "license": "CC BY 3.0",
+  "terms": "https://creativecommons.org/licenses/by/3.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fd/Skateboard_na_Marquise_-_panoramio.jpg/960px-Skateboard_na_Marquise_-_panoramio.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "955ec9b08f4435eb151e43cb86a58b28819737961ec142f62ce3f26e1afb123c",
+  "edition": "Brasil",
+  "state": "new",
+  "kind": "Fotografia",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Skateboard_na_Marquise_-_panoramio.jpg",
+  "angles": [
+   "Quem escolhe o palco na cidade?"
+  ],
+  "hook": "Quem escolheu essa marquise como pista?",
+  "beat": "street",
+  "priority": 3,
+  "brief": "Identifique a marquise e a data no registro de Ricardo Sapo. Encontre depoimentos de skatistas sobre o piso e a chuva. Não atribua a foto ao Ibirapuera sem confirmar."
+ },
+ {
+  "topic": "Carmen Miranda",
+  "name": "Museo ferragamo, modello per calzature su misura di carmen miranda.JPG",
+  "source": "https://commons.wikimedia.org/wiki/File:Museo_ferragamo,_modello_per_calzature_su_misura_di_carmen_miranda.JPG",
+  "artist": "Sailko",
+  "license": "CC BY 3.0",
+  "terms": "https://creativecommons.org/licenses/by/3.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fd/Museo_ferragamo%2C_modello_per_calzature_su_misura_di_carmen_miranda.JPG/960px-Museo_ferragamo%2C_modello_per_calzature_su_misura_di_carmen_miranda.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "00532c1987c42c56ac49fc1955622a4966391ee51c93d9a77784a30538f30362",
+  "edition": "Brasil",
+  "state": "new",
+  "kind": "Fotografia",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Museo_ferragamo,_modello_per_calzature_su_misura_di_carmen_miranda.JPG",
+  "angles": [
+   "Quem veste o artista?"
+  ],
+  "hook": "O pé de Carmen na oficina de Ferragamo",
+  "beat": "style",
+  "priority": 4,
+  "brief": "Investigue a forma de sapato de Carmen Miranda no Museo Ferragamo. Localize um modelo documentado e compare com uma foto de palco. Não atribua o figurino ao ateliê sem prova."
+ },
+ {
+  "topic": "Copan",
+  "name": "COPAN (9278196775).jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:COPAN_(9278196775).jpg",
+  "artist": "Luiz Pantoja from São Paulo",
+  "license": "CC BY 2.0",
+  "terms": "https://creativecommons.org/licenses/by/2.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/40/COPAN_%289278196775%29.jpg/960px-COPAN_%289278196775%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "99a6cbc8deca0b9a7c57fe3f407144518f8237957db01b5b17f11f7022d5ee34",
+  "edition": "Brasil",
+  "state": "new",
+  "kind": "Fotografia",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:COPAN_(9278196775).jpg",
+  "angles": [
+   "Como o desenho muda a rua?"
+  ],
+  "hook": "Como se limpa uma fachada que faz curva?",
+  "beat": "design",
+  "priority": 5,
+  "brief": "Parta das linhas da fachada do Copan. Procure um relato de quem faz a manutenção dos brises e uma imagem do andaime. Verifique qual trecho do prédio aparece na foto."
+ },
+ {
+  "topic": "Rua da Aurora",
+  "name": "Caranguejo da Rua da Aurora - Recife-PE - Brasil.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Caranguejo_da_Rua_da_Aurora_-_Recife-PE_-_Brasil.jpg",
+  "artist": "marcusrg",
+  "license": "CC BY 2.0",
+  "terms": "https://creativecommons.org/licenses/by/2.0",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e4/Caranguejo_da_Rua_da_Aurora_-_Recife-PE_-_Brasil.jpg/960px-Caranguejo_da_Rua_da_Aurora_-_Recife-PE_-_Brasil.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+  "id": "7f7297b757a81148815c21c6720d45b9c3ee31b16b1dc3e0746782bcb9fcfe65",
+  "edition": "Brasil",
+  "state": "new",
+  "kind": "Fotografia",
+  "addition": true,
+  "shoot": "https://commons.wikimedia.org/wiki/File:Caranguejo_da_Rua_da_Aurora_-_Recife-PE_-_Brasil.jpg",
+  "angles": [
+   "Quem escolhe o palco na cidade?"
+  ],
+  "hook": "O que faz um caranguejo no centro do Recife?",
+  "beat": "street",
+  "priority": 7,
+  "brief": "Identifique a escultura da Rua da Aurora, a autoria e o ano. Investigue a ligação documentada com o manguebeat e procure a imagem de um encarte para comparação."
  }
 ]

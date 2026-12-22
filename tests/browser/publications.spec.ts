@@ -6,6 +6,7 @@ test('switches to a Portuguese-first publication and creates an independent edit
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   const picker = page.getByRole('combobox', { name: 'Publication', exact: true });
   await expect(picker).toHaveValue('mildincident');
   await picker.selectOption('mildincident-brasil');

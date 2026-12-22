@@ -77,7 +77,7 @@ article{padding:12px 0;border-bottom:1px solid #ccc9bd;line-height:1.5}article b
 // A weak prior limits how much a single strong reaction can shift the queue.
 function rank(items,events,history=[]){
  const stats=photoStats([...history,...items])
- const remaining=items.filter(i=>i.state==='new')
+ const remaining=items.filter(i=>i.state==='new'&&!i.retired)
  const counts=new Map(), byId=new Map(items.map(i=>[i.id,i]))
  for(const i of [...history,...items]){
   if(i.state==='new'||!i.topic)continue
@@ -108,7 +108,7 @@ function rank(items,events,history=[]){
   if(!exposed.has(i.topic))return 0
   return recent.at(-1)===i.topic?2:1
  }
- return remaining.sort((a,b)=>tier(a)-tier(b)||score(b)-score(a))
+ return remaining.sort((a,b)=>tier(a)-tier(b)||score(b)-score(a)||(a.priority??0)-(b.priority??0))
 }
 
 
@@ -207,10 +207,19 @@ async function readCloud(){
   if(!r.ok)return stopped(r.status)
   const result=await r.json();revision=result.revision;
   ({items,events,prior=[],refs=[],signals=[],drafts=[]}=result.data||{items:pack.filter(i=>i.edition===edition).map(i=>({...i})),events:[]});
-  for(const i of items)if(catalog.has(i.id))i.src=catalog.get(i.id).url;
+  for(const i of pack.filter(i=>i.edition===edition&&i.addition)){
+   if(items.length<60&&!items.some(x=>x.id===i.id)&&!prior.some(x=>x.id===i.id))items.push({...i})
+  }
+  for(const i of items)if(catalog.has(i.id)){
+   const current=catalog.get(i.id)
+   i.src=current.url
+   i.priority=current.priority
+   i.hook=current.hook
+   i.retired=!current.hook
+  }
   const params=new URLSearchParams(location.search);
   $('form').reset();tab=({saved:1,ideas:2})[params.get('view')]||0;
-  focused=items.find(i=>i.state==='new'&&i.id===params.get('photo'))?.id||null;
+  focused=items.find(i=>i.state!=='pass'&&i.id===params.get('photo'))?.id||null;
   localStorage.setItem('mi-brand',edition==='Global'?'mildincident':'mildincident-brasil');
   history.replaceState(null,'','/vault?edition='+edition);
   $('#sync').textContent='Synced';lock(false);render()
@@ -446,6 +455,9 @@ function render(){
   }));
   $('figure').after(warn)
   img.onerror=()=>{warn.hidden=false;img.style.height='75px'}
+ }
+ if(hosted&&x.hook){
+  const note=document.createElement('p');note.textContent=x.hook;note.style.cssText='font:20px Georgia;margin:10px 0';$('.actions').after(note)
  }
  if(x.kind){
   const meta=document.createElement('div');meta.className='kind';meta.textContent=x.kind;

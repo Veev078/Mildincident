@@ -4,6 +4,7 @@ test('the discovery controls stay separate and usable at desktop and mobile widt
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   const preference = page.getByLabel('Discovery preference');
   const language = page.getByLabel('Writing language');
   for (const width of [1440, 760, 393]) {
@@ -24,6 +25,7 @@ test('Discover submits Visual-first and Story-first from the same controls', asy
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   await page.getByRole('link', { name: 'Intelligence' }).click();
   await page.getByRole('button', { name: 'New publication' }).click();
   await page.getByLabel('Workspace name').fill('Discovery preference fixture');

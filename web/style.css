@@ -566,12 +566,6 @@ button:disabled:not(.quiet) { opacity: .55; }
 .shelf-actions a { display: inline-flex; align-items: center; min-height: 44px; }
 .shelf-actions a:not(.primary):hover { color: var(--red); }
 .shelf-actions span { font: .76rem var(--mono); }
-.shelf-strip,.research-controls,.photo-shelf > p { grid-column: 1/-1; min-width: 0; }
-.shelf-strip { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
-.shelf-strip a { position: relative; background: #35332d; color: white; border-radius: 5px; overflow: hidden; aspect-ratio: 1.43; }
-.shelf-strip img { width: 100%; height: 100%; object-fit: cover; }
-.shelf-strip span { position: absolute; inset: auto 0 0; padding: 40px 14px 12px; background: linear-gradient(transparent,#000c); display:flex; align-items:center; justify-content:space-between; font-size:.88rem; font-weight:550; }
-.shelf-strip a:hover span { text-decoration: underline; }
 .research-controls { border-block: 1px solid var(--line); padding: 0 0 2px; }
 .research-controls summary { cursor:pointer; font: 1.65rem var(--serif); padding: 10px 0; }
 .research-controls summary::marker { font-size: .78rem; color:var(--red); }
@@ -581,16 +575,37 @@ button:disabled:not(.quiet) { opacity: .55; }
   .discover-hero:has(.photo-shelf) { grid-template-columns:minmax(0,1fr); gap: 10px; }
   .shelf-actions { grid-column:1; grid-row:auto; gap:10px; justify-content:space-between; font-size:.78rem; flex-wrap:wrap; }
   .shelf-actions .button { padding-inline:10px; font-size:.78rem; }
-  .shelf-strip { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
-  .shelf-strip a { aspect-ratio:1.25; }
-  .shelf-strip span { font-size:.73rem; padding:26px 8px 8px; }
 }
 /* Keep the first pitch visible once research returns. */
-.discover-hero:has(.shelf-actions):not(:has(.shelf-strip)) { gap: 6px; padding-block: 0; }
-.discover-hero:not(:has(.shelf-strip)) .research-controls summary { font: 600 .82rem/1.3 Inter, sans-serif; padding: 8px 0; }
-.discover-hero:not(:has(.shelf-strip)) .research-controls .brief { margin-bottom: 0; }
 @media (max-width: 490px) {
   .workspace-tools .fixture-label { position:absolute; left:15px; top:1px; font-size:9px; line-height:10px; padding:0 3px; }
   .topbar nav a svg { display:none; }
   .topbar nav a { font-size:.7rem; padding:0 4px; }
+}
+
+.edit-board,.research-controls,.photo-shelf > p { grid-column:1/-1; min-width:0 }
+.edit-tools,.edit-frame>div {display:flex;align-items:center;gap:14px}
+.edit-tools {border-top:1px solid var(--line);margin:4px 0 10px;padding-top:6px}
+.edit-tools h2 {font:1.65rem var(--serif);margin-right:auto}
+.edit-board button,.edit-frame>div a {border:0;background:none;color:var(--red);font-size:.79rem;font-weight:600;min-height:44px;padding:0;display:inline-flex;align-items:center;gap:4px}
+.edit-frame>div a {color:var(--muted);font-weight:450}
+.edit-board button:hover,.edit-frame a:hover strong{text-decoration:underline}
+.edit-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}
+.edit-frame {display:flex;flex-direction:column;justify-content:space-between;min-width:0}
+.edit-frame>div {justify-content:space-between;gap:4px}
+.edit-frame img {display:block;width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:4px;background:var(--line)}
+.edit-frame .eyebrow {display:block;margin:12px 0 5px;color:var(--red);overflow-wrap:anywhere}
+.edit-frame strong {display:block;font:400 clamp(1.4rem,2.1vw,2rem)/1.04 var(--serif);letter-spacing:-.02em;text-wrap:balance}
+.discover-hero:not(:has(.edit-board)) {gap:6px;padding-block:0}
+.discover-hero:not(:has(.edit-board)) .research-controls summary {font:600 .82rem/1.3 Inter,sans-serif;padding:8px 0}
+.discover-hero:not(:has(.edit-board)) .brief {margin-bottom:0}
+.discover-hero:has(.edit-board) .brief #direction {grid-row:4;max-height:160px}
+@media(max-width:840px) {
+ .edit-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .edit-frame .eyebrow{font-size:.62rem;letter-spacing:.03em}
+ .edit-frame strong{font-size:1.35rem}
+ .edit-frame>div button,.edit-frame>div a{font-size:.73rem}
+ .edit-frame>div a svg{display:none}
+ .edit-tools{gap:10px}
+ .edit-tools h2{font-size:1.4rem}
 }

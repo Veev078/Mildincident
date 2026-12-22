@@ -16,6 +16,7 @@ test('use the editorial UI to approve and independently verify an unscheduled fi
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   await expect(page.getByText('Fixture mode', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Brazil', exact: true }).click();
   await page.getByLabel(/Custom direction/).fill('Recife exhibition archives');

@@ -25,6 +25,10 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
   reviewing: string | null;
   onIdeas: (stories: Story[]) => void; onUpdate: (story: Story) => void; onOpen: (id: string) => void;
 }) {
+  const [custom,setCustom] = useState(()=>sessionStorage.getItem('mi-custom-open')==='yes');
+  function toggleBrief(open:boolean) {
+    setCustom(open);sessionStorage.setItem('mi-custom-open',open?'yes':'no');
+  }
   const [presetId, setPreset] = useState(() => localStorage.getItem('mi-discover-preset:' + brand) || data.presets[0].id);
   const [presets, setPresets] = useState(() => {
     if (brand !== 'mildincident-brasil') return data.presets;
@@ -96,6 +100,15 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     catch (error) { setError(message(error)); } finally { setWorking(false); }
   }
 
+  function useAngle(brief:string) {
+    if(direction.trim()&&direction!==brief&&!window.confirm('Replace the current research direction with this angle?'))return;
+    changeBrief({direction:brief,preference:'visual-first'});
+    toggleBrief(true);
+    requestAnimationFrame(()=>{
+      const input=document.querySelector<HTMLTextAreaElement>('#direction');
+      if(input){input.focus();input.scrollIntoView({block:'center'});}
+    });
+  }
   async function discover(event: FormEvent) {
     event.preventDefault();
     setWorking(true); setError(''); setNotice(''); setUsage(null);
@@ -110,8 +123,8 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     <section className="discover-hero">
       <div className="hero-text">{publication && <p className="eyebrow publication-title">{publication.name}</p>}<h1><Compass size={20} /> Discover<em>.</em></h1></div>
       {(brand === 'mildincident' || brand === 'mildincident-brasil') &&
-        <PhotoShelf compact={candidates.length > 0} edition={brand === 'mildincident' ? 'Global' : 'Brasil'} />}
-      <details className="research-controls" open><summary>Story research</summary>
+        <PhotoShelf choose={useAngle} busy={working} compact={candidates.length > 0} edition={brand === 'mildincident' ? 'Global' : 'Brasil'} />}
+      <details className="research-controls" open={custom} onToggle={event=>toggleBrief(event.currentTarget.open)}><summary>Custom research brief</summary>
       <form className="brief" onSubmit={discover} aria-label="Research brief">
         <fieldset disabled={working}><legend>Editorial preset</legend><div className="presets">
           {presets.map(item => <button key={item.id} type="button" className={'preset ' + (preset.id === item.id ? 'selected' : '')}
@@ -137,7 +150,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
           <p className="note">Research in {preset.researchLanguages.map(code => contentLanguages[code]).join(', ') || 'languages appropriate to the subject'}</p>
         </div>
         <label htmlFor="direction">Custom direction <span>optional</span></label>
-        <textarea id="direction" placeholder="A place, an era, a scene…" value={direction} maxLength={500} onChange={event => changeBrief({ direction: event.target.value })} rows={1} />
+        <textarea id="direction" placeholder="What detail should we investigate? A look, a gesture, a rumor to verify…" value={direction} maxLength={500} onChange={event => changeBrief({ direction: event.target.value })} rows={direction.length>90?4:1} />
         <button className="button primary" disabled={working}>{working ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
           {working ? 'Researching stories' : ideas.length ? 'Generate more ideas' : 'Find stories'} <ArrowRight size={17} className="trailing" /></button>
       </form></details>

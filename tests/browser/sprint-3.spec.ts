@@ -13,6 +13,7 @@ test('compact Discover retains a custom Portuguese brief and prepares a photo-aw
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   await page.getByRole('button', { name: 'Brazil', exact: true }).click();
   await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Brazil copy' })).toHaveAttribute('aria-pressed', 'true');

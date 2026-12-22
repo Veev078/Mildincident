@@ -6,6 +6,7 @@ test('Discover and Studio show operation feedback and Insights persists limits',
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   await page.getByRole('button', { name: 'Art & Design', exact: true }).click();
   await page.getByRole('button', { name: /^(Find stories|Generate more ideas)$/ }).click();
   await expect(page.getByText('Story discovery · No OpenAI requests', { exact: true })).toBeVisible();

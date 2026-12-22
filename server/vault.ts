@@ -26,15 +26,36 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
     const edition=req.params.edition;
     if(edition!=='Global' && edition!=='Brasil'){res.sendStatus(404);return}
     const path=join(dir,edition+'.json');
-    type Frame={id:string;state:string;topic:string;url:string;edition:string;artist:string};
+    type Frame={id:string;state:string;topic:string;url:string;edition:string;artist:string;
+      source:string;hook?:string;brief:string;beat:string;priority:number;addition?:boolean};
     const catalog:Frame[]=JSON.parse(file('catalog.json')).filter((x:Frame)=>x.edition===edition);
     const saved=existsSync(path)?JSON.parse(readFileSync(path,'utf8')).data:null;
-    const items:Frame[]=saved?.items??catalog;
-    const fresh=new Set(items.filter(i=>i.state==='new').map(i=>i.id));
-    const order=edition==='Global'?[0,5,1,15]:[4,1,8,12];
-    const picks=[...new Set([...order.map(n=>catalog[n]),...catalog])].filter(i=>i&&fresh.has(i.id));
-    res.json({remaining:fresh.size,kept:items.filter(i=>['keep','lead'].includes(i.state)).length,
-      drafts:saved?.drafts.length??0,photos:picks.slice(0,8).map(({id,topic,url,artist})=>({id,topic,url,artist}))});
+    const items:Frame[] = saved?.items??catalog;
+    const states=new Map(items.map(i=>[i.id,i.state]));
+    const known=new Set(catalog.map(i=>i.id));
+    const history=new Set<string>(saved?.prior?.map((i:Frame)=>i.id));
+    // Only commissioned frames can lead. Keep a saved original available for research.
+    const additionsAllowed=catalog.filter(i=>i.hook&&i.addition&&!states.has(i.id)&&!history.has(i.id)).slice(0,Math.max(0,60-items.length));
+    const eligible=catalog.filter(i=>i.hook&&states.has(i.id)).concat(additionsAllowed);
+    const votes=new Map<string,number>();
+    for(const i of eligible){
+      const state=states.get(i.id);
+      const value=state==='lead'?2:state==='keep'?1:state==='pass'?-0.25:0;
+      votes.set(i.beat,(votes.get(i.beat)||0)+value);
+    }
+    const score=(i:Frame)=>i.priority-Math.min(2,votes.get(i.beat)||0);
+    const pool=eligible.filter(i=>states.get(i.id)!=='pass').sort((a,b)=>score(a)-score(b));
+    const picks:Frame[]=[];
+    while(pool.length){
+      const index=pool.findIndex(i=>!picks.slice(-3).some(other=>other.beat===i.beat||other.artist===i.artist));
+      picks.push(pool.splice(index<0?0:index,1)[0]);
+    }
+    const pending=items.filter(i=>i.state==='new'&&!known.has(i.id)).length;
+    const existing=eligible.filter(i=>states.get(i.id)==='new').length;
+    const additions=Math.min(Math.max(0,60-items.length),eligible.filter(i=>!states.has(i.id)).length);
+    res.json({remaining:pending+existing+additions,kept:items.filter(i=>['keep','lead'].includes(i.state)).length,
+      drafts:saved?.drafts.length??0,photos:picks.filter(i=>states.has(i.id)||items.length<60)
+       .map(({id,topic,url,artist,source,hook,brief,beat})=>({id,topic,url,artist,source,hook,brief,beat,saved:['keep','lead'].includes(states.get(id)||'')}))});
   });
   app.route('/api/vault/:edition').all((req,res,next)=>{
     if(!['Brasil','Global'].includes(req.params.edition)){res.sendStatus(404);return}

@@ -15,6 +15,7 @@ async function discover(page: Page, preset: string) {
   await page.goto('/discover');
   await page.getByLabel('Studio password').fill('fixture-browser-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Custom research brief', { exact: true }).click();
   await page.getByRole('button', { name: preset, exact: true }).click();
   await page.getByRole('button', { name: 'Find stories' }).click();
   const ideas = page.locator('.idea-card');
