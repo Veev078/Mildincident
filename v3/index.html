@@ -22,7 +22,7 @@ p{line-height:1.45;color:#56554e}
 .empty{padding:8vh 6%;max-width:500px}
 figure{margin:0;background:#e7e5db;border-radius:9px;overflow:hidden}
 img{display:block;width:100%;object-fit:contain}
-figure img{height:clamp(200px,calc(100dvh - 340px),650px);touch-action:pan-y pinch-zoom;user-select:none}
+figure img{height:clamp(200px,calc(100dvh - 385px),650px);touch-action:pan-y pinch-zoom;user-select:none}
 .line{padding:10px 0;font-size:13px}
 .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%}
 .actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
@@ -40,12 +40,35 @@ small{color:#666459;display:block;margin-top:10px;line-height:1.45}
 <div id="status" role="status"></div>
 <section></section>
 <footer><button id="undo">↶ Undo</button><button id="add">+ Add photos</button><button id="export">Export picks</button></footer>
-<small>Local pilot · Only add photos you may use. This browser keeps small previews and decisions. Keep your originals. Export saves a list, without images.</small>
+<small>Local pilot · Global is the English edition. Only add photos you may use. This browser keeps small previews and decisions. Keep your originals. Export saves a list, without images.</small>
 <button id="clear">Clear passed previews</button>
 <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
 </main>
 <script>
 'use strict';
+// A weak prior limits how much a single strong reaction can shift the queue.
+function rank(items,events){
+ const remaining=items.filter(i=>i.state==='new')
+ const counts=new Map(), byId=new Map(items.map(i=>[i.id,i]))
+ for(const i of items){
+  if(i.state==='new'||!i.topic)continue
+  const c=counts.get(i.topic)||{sum:0,n:0}
+  c.sum+=({pass:0.4,keep:0.75,lead:1})[i.state];c.n++
+  counts.set(i.topic,c)
+ }
+ const recent=events.slice(-2).map(e=>byId.get(e.id)?.topic)
+ const score=i=>{
+  const c=counts.get(i.topic)||{sum:0,n:0}
+  const affinity=(2+c.sum)/(4+c.n)
+  const repeats=i.topic?recent.filter(t=>t===i.topic).length:0
+  return events.length%4===3 ? -c.n-0.1*repeats : affinity-0.12*repeats
+ }
+ return remaining.sort((a,b)=>score(b)-score(a))
+}
+
+
+const pack=/*PACK*/[];
+const key=()=>pack.length?'collection-02/'+brand.value:brand.value;
 const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input'), brand=$('select');
 let db, items=[], events=[], tab=0, focused=null, busy=false;
 const open=indexedDB.open('mi-vault-pilot-1',1);
@@ -59,9 +82,9 @@ function lock(value){
 lock(true);
 function load(){
  lock(true);
- const read=db.transaction('sessions').objectStore('sessions').get(brand.value);
+ const read=db.transaction('sessions').objectStore('sessions').get(key());
  read.onsuccess=()=>{
-  ({items,events}=read.result||{items:[],events:[]});
+  ({items,events}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
   tab=0;focused=null;lock(false);render();
  };
  read.onerror=()=>message.textContent='Could not load this collection.';
@@ -72,7 +95,7 @@ function save(){
  const tx=db.transaction('sessions','readwrite');
  tx.oncomplete=()=>{lock(false);render()};
  tx.onabort=failed;
- tx.objectStore('sessions').put({items,events},brand.value);
+ tx.objectStore('sessions').put({items,events},key());
  }catch{failed()}
 }
 function failed(){message.textContent='Save failed. Reloading last saved collection.';load()}
@@ -96,7 +119,7 @@ $("#clear").onclick=()=>{
  items=items.filter(i=>!ids.has(i.id));events=events.filter(e=>!ids.has(e.id));message.textContent="Passed previews cleared.";save()
 };
 function render(){
- const queue=items.filter(x=>x.state==='new'), kept=items.filter(x=>['keep','lead'].includes(x.state));
+ const queue=rank(items,events), kept=items.filter(x=>['keep','lead'].includes(x.state));
  $("#clear").hidden=!items.some(i=>i.state==="pass");
  $('nav').replaceChildren(...['Review '+queue.length,'Vault '+kept.length,'Leads '+kept.filter(x=>x.state==='lead').length].map((s,i)=>{
   const b=button(s,()=>{tab=i;focused=null;message.textContent='';render()});b.setAttribute('aria-pressed',i===tab);return b
@@ -112,7 +135,22 @@ function render(){
     const b=button(i.state==='lead'?'★ Story lead':'Saved',()=>{focused=i.id;render()});
     const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);grid.append(b)
    }
-   area.append(grid);return
+   area.append(grid);
+   if(tab===2){
+    const groups=new Set(list.map(i=>i.topic).filter(Boolean));
+    for(const topic of groups){
+     const sequence=kept.filter(i=>i.topic===topic).sort((a,b)=>Number(b.state==='lead')-Number(a.state==='lead')).slice(0,3);
+     const label=document.createElement('p');label.textContent=topic+' · '+sequence.length+'/3 saved for a sequence';area.append(label);
+     if(sequence.length<3)continue;
+     const line=document.createElement('div');line.className='grid';
+     sequence.forEach((i,n)=>{
+      const b=button(['Opening','Second frame','Closing'][n],()=>{focused=i.id;render()});
+      const pic=new Image();pic.src=i.src;pic.alt=i.name;b.prepend(pic);line.append(b);
+     });
+     area.append(line)
+    }
+   }
+   return
   }
   const title=['Choose a first batch.','Save a frame.','Find a story.'][tab];
   area.innerHTML='<div class="empty"><h1></h1><p></p></div>';
@@ -121,11 +159,34 @@ function render(){
   if(!tab) $('.empty').append(button('Choose photos',()=>file.click(),'primary'));
   return
  }
- area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build marks a story lead.</small>';
+ area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build flags a lead. Save two more in its theme to see a sequence in Leads.</small>';
  const img=$('figure img');img.src=x.src;img.alt=x.name;
  $('.name').textContent=x.name;$('.count').textContent=tab?x.state:queue.length+' remaining';
  for(const [label,state,cls] of [['← Pass','pass','plain'],['★ Build','lead','accent'],['Save →','keep','primary']]){
   const b=button(label,()=>decide(x,state),cls);b.disabled=x.state===state;$('.actions').append(b)
+ }
+ if(x.topic){
+  const details=document.createElement('details'),summary=document.createElement('summary');
+  summary.textContent=x.topic+' · '+x.artist+' · '+x.license;
+  details.style.marginTop='15px';details.append(summary);
+  const links=[[x.source,'Original record'],[x.terms,'License']];
+  for(const [url,label] of links){
+   if(!/^https?:/.test(url))continue;
+   const a=document.createElement('a');a.href=url;a.textContent=label;a.target='_blank';a.rel='noreferrer';
+   details.append(a,' · ')
+  }
+  details.append(x.name+' · Resized preview for review. Verify the original before posting.');area.append(details);
+  if(tab){
+   const peers=kept.filter(i=>i.topic===x.topic&&i.id!==x.id);
+   if(peers.length){
+    const h=document.createElement('p');h.textContent='Also saved in '+x.topic;area.append(h);
+    const g=document.createElement('div');g.className='grid';
+    for(const i of peers){
+     const b=button('Inspect',()=>{focused=i.id;render()});const pic=new Image();pic.src=i.src;pic.alt=i.name;b.prepend(pic);g.append(b)
+    }
+    area.append(g)
+   }
+  }
  }
  let start;
  img.onpointerdown=e=>{if(!e.isPrimary){start=null;return}start=e;img.setPointerCapture(e.pointerId)};

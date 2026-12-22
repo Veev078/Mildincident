@@ -35,3 +35,22 @@ Group near duplicates. Compare fresh batches with and without personalization. D
 | Muse guidance, founder choices, receipts, saved edits, permissions, accounting, renderer | Preserve and test selectively | No deletion planned |
 
 Review this register after the sourcing trial and again before cutover. Do not deploy the pilot as a replacement for V2. Compare real results before committing to a migration.
+
+## Pilot 02 · Acquisition and selection
+
+Run python v3/collect.py Frevo Maracatu from an empty working directory with curl and Pillow. This experimental local tool reads direct category members, at most 35 entries per category and eight downloads each. It accepts JPEGs with at least 900 pixels on the short edge, an author and selected license metadata. It writes resized files in media/ and results.json. A local category JSON file overrides remote lookup for reproducibility. Use trusted inputs only. No automatic clearance. Category tags can be wrong.
+
+Inspect images and source records. For the offline pack, keep unique handpicked rows from results.json, assign edition Brasil or Global and save as selected.json. Run python v3/build.py selected.json. Review.html contains the previews, creator credits and links. Never commit runtime files. For pilot 02 the browser storage key is fixed per edition. Use a fresh browser profile for a different pack. Use node v3/deck-test.cjs for the 12-per-edition pilot (first theme must contain three frames), node v3/test.cjs for uploads and node v3/experiment.cjs for a synthetic control. Browser-local imports without tags stay neutral.
+
+### Results and limits
+
+46 downloaded candidates from eight handpicked Commons categories, 24 editorial picks across eight themes. No other provider or live production route tested. Three-frame proposals group a lead with two saved theme peers in deck order. They require editorial review of place, date, identity, sequencing and publication rights. An image in the same category is not evidence of the same event.
+
+Rank within each edition using (2 + sum of decision weights)/(4 + reviewed count per theme). Pass 0.4, save 0.75, lead 1. Subtract 0.12 per repeat in the last two decisions. Every fourth decision favors least reviewed topics. Undo and removing passed records recompute from remaining choices. These are experimental settings. No model training, cross-edition transfer, performance ingestion or automatic learning from recommendations. 
+
+Simulation with 10 items each in three grouped themes and an artificial reviewer favoring theme 1. First 12 in source order 111111111122. Adaptive 123112131112. More coverage cost three preferred slots. The simulation tests behavior only. Compare with balanced random ordering on fresh unseen batches, randomizing which queue comes first across sessions. Record exposures, saves, complete usable sequences per 30 reviews, source concentration and time separately per edition before tuning. Never count suggested sequences as approvals.
+
+Research inspiration
+- Carbonell and Goldstein, relevance and novelty https://www.cs.cmu.edu/afs/cs/Web/People/jgc/publication/MMR_DiversityBased_Reranking_SIGIR_1998.pdf
+- Li et al., randomized evaluation https://arxiv.org/abs/1003.5956
+- Commons reuse guidance https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia
