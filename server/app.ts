@@ -1,3 +1,4 @@
+import { registerVault } from './vault.ts';
 import { publicationMetrics } from './production-metrics.ts';
 import { knowledgeInput, knowledgeScope } from '../shared/knowledge.ts';
 import type { Idea } from '../shared/domain.ts';
@@ -110,6 +111,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     auth.login(req, res, z.string().max(500).parse(req.body?.password));
   });
   app.use('/api', auth.authenticate);
+  registerVault(app, auth, config.databasePath);
   app.delete('/api/session', (_req, res) => { auth.logout(res); });
   app.get('/api/verification/carousel/:file', (req, res) => {
     const file = String(req.params.file);

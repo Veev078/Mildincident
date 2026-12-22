@@ -283,6 +283,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
       <nav aria-label="Workspace">
         <NavLink to="/discover" active={active === 'discover'} onNavigate={navigate}><Compass size={16} /> Discover</NavLink>
         <NavLink to="/studio" active={active === 'studio'} onNavigate={navigate}><Images size={16} /> Studio</NavLink>
+        <a href="/vault">Vault</a>
         <NavLink to="/archive" active={active === 'archive'} onNavigate={navigate}><FolderOpen size={16} /> Archive</NavLink>
         <NavLink to="/intelligence" active={active === 'intelligence'} onNavigate={navigate}><BookOpen size={16} /> Intelligence</NavLink>
         <NavLink to="/insights" active={active === 'insights'} onNavigate={navigate}><BarChart3 size={16} /> Insights</NavLink>

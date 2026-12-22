@@ -47,7 +47,10 @@ figure span{position:absolute;bottom:6%;left:6%;width:88%;text-align:center;font
 textarea{margin:10px 0;padding:12px;width:100%;min-height:90px;font:inherit;border-radius:6px;border:1px solid #cdcbbf}
 .kind{font-size:13px;min-height:44px;display:flex;align-items:center;justify-content:space-between}
 .kind button{font-weight:bold;color:#983015}
-article{padding:12px 0;border-bottom:1px solid #ccc9bd;line-height:1.5}article button{margin-top:8px}#scout details{margin-top:16px}</style>
+article{padding:12px 0;border-bottom:1px solid #ccc9bd;line-height:1.5}article button{margin-top:8px}#scout details{margin-top:16px}#cloud,#failure{padding:0 16px;max-width:760px;margin:auto;font-size:13px}#cloud button{float:right}#cloud{line-height:44px}#failure{padding:14px;color:#952e15}#sync{color:#58644a}#cloud:not([hidden])~main{padding-top:0}#cloud:not([hidden])~main figure img{height:clamp(190px,calc(100dvh - 425px),650px)}
+</style>
+<div hidden id="cloud"><a href="/discover">← Studio</a>　 Visual Vault　<span role="status" id="sync">Opening…</span>　<button id="logout">Sign out</button></div>
+<div hidden id="failure"><span></span> <button id="rescue">Export picks</button><a href="/vault">Reopen Vault</a></div>
 <main>
 <header><strong>MILDINCIDENT.</strong><select aria-label="Publication"><option>Brasil</option><option>Global</option></select></header>
 <nav></nav>
@@ -167,10 +170,56 @@ const pack=/*PACK*/[];
 const key=()=>pack.length?'collection-06/'+brand.value:brand.value;
 const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input[multiple]'), brand=$('select');
 let signals=[],drafts=[],prior=[],refs=[],db, items=[], events=[], tab=0, focused=null, busy=false;
+const hosted=location.pathname==='/vault'&&location.protocol!=='file:';
+const catalog=new Map(pack.map(i=>[i.id,i]));
+let revision='0',writes=Promise.resolve(),halted=false,inflight=0;
+if(hosted){
+ $('#cloud').hidden=false;
+ $('footer + small').textContent='Saved on Studio’s private disk. Preview images load from their credited sources. Only upload permitted photos. Keep your originals. Export picks saves metadata only.';
+ $('#logout').onclick=async()=>{
+  await writes;
+  const r=await fetch('/api/session',{method:'DELETE',headers:{'x-mi-action':'1'}});
+  if(r.ok||r.status===401)location.replace('/vault');else alert('Sign out failed. Please retry.')
+ };
+ $('#rescue').onclick=()=>$('#export').onclick();
+ window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+ window.addEventListener('beforeunload',e=>{if(inflight){e.preventDefault();e.returnValue=''}});
+ queueMicrotask(load)
+}else{
 const open=indexedDB.open('mi-vault-pilot-1',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('sessions');
 open.onsuccess=()=>{db=open.result;load()};
 open.onerror=()=>message.textContent='Local storage unavailable. Open in a regular browser.';
+}
+function stopped(status){
+ halted=true;lock(true);$('#sync').textContent='Paused';
+ $('#failure').hidden=false;$('#rescue').hidden=!items.length;
+ $('#failure span').textContent= status===409?'Another tab saved first. Export your changes before reopening.':status===401?'Session expired. Sign in again.':status===413?'The edition exceeded its 5 MB limit. Export picks and reopen.':'Connection interrupted. Check your last change after reopening.'
+}
+async function readCloud(){
+ const edition=brand.value;
+ $('#sync').textContent='Opening…'
+ try{
+  const r=await fetch('/api/vault/'+edition);
+  if(!r.ok)return stopped(r.status)
+  const result=await r.json();revision=result.revision;
+  ({items,events,prior=[],refs=[],signals=[],drafts=[]}=result.data||{items:pack.filter(i=>i.edition===edition).map(i=>({...i})),events:[]});
+  for(const i of items)if(catalog.has(i.id))i.src=catalog.get(i.id).url;
+  $('form').reset();tab=0;focused=null;$('#sync').textContent='Synced';lock(false);render()
+ }catch{stopped(0)}
+}
+function writeCloud(refresh){
+ const edition=brand.value;
+ const body=JSON.stringify({items:items.map(i=>({...i,edition,src:catalog.has(i.id)?undefined:i.src})),events,prior,refs,signals,drafts})
+ inflight++;$('#sync').textContent='Saving…';
+ writes=writes.then(async()=>{
+  if(halted)return
+  const r=await fetch('/api/vault/'+edition,{method:'PUT',headers:{'Content-Type':'application/octet-stream','x-mi-action':'1','If-Match':revision},body})
+  if(!r.ok)return stopped(r.status)
+  revision=(await r.json()).revision;
+  if(refresh){lock(false);render()}
+ }).catch(()=>stopped(0)).finally(()=>{if(!--inflight&&!halted)$('#sync').textContent='Synced'})
+}
 function lock(value){
  busy=value;
  document.querySelector('main').inert=value;
@@ -178,6 +227,7 @@ function lock(value){
 lock(true);
 function load(){
  lock(true);
+ if(hosted){writes.then(()=>{if(!halted)readCloud()});return}
  const read=db.transaction('sessions').objectStore('sessions').get(key());
  read.onsuccess=()=>{
   ({items,events,prior=[],refs=[],signals=[],drafts=[]}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
@@ -188,6 +238,7 @@ function load(){
 function save(refresh=true){
  if(refresh)lock(true);
  try{
+ if(hosted)return writeCloud(refresh);
  const tx=db.transaction('sessions','readwrite');
  tx.oncomplete=()=>{if(refresh){lock(false);render()}};
  tx.onabort=failed;
@@ -327,7 +378,7 @@ function render(){
     const title=document.createElement('h2');title.textContent=angle;area.append(title);
     const row=document.createElement('div');row.className='frames';
     for(const i of frames){
-     const b=button(i.topic+labels(i),()=>{focused=i.id;render()});const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);row.append(b)
+     const b=button(i.topic+labels(i),()=>{focused=i.id;render()});const img=new Image();img.loading='lazy';img.src=i.src;img.alt=i.name;b.prepend(img);row.append(b)
     }
     area.append(row);
     if(draft){
@@ -365,7 +416,7 @@ function render(){
    const grid=document.createElement('div');grid.className='grid';
    for(const i of list){
     const b=button((i.state==='lead'?'★ Story lead':'Saved')+labels(i),()=>{focused=i.id;render()});
-    const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);grid.append(b)
+    const img=new Image();img.loading='lazy';img.src=i.src;img.alt=i.name;b.prepend(img);grid.append(b)
    }
    area.append(grid);
    return
@@ -379,6 +430,15 @@ function render(){
  }
  area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build flags a lead. Related saves from different subjects meet in Ideas.</small>';
  const img=$('figure img');img.src=x.src;img.alt=x.name;
+ if(hosted&&catalog.has(x.id)){
+  const warn=document.createElement('div');warn.hidden=true;
+  warn.append('Preview unavailable. ',button('Retry',()=>render(),'plain'),button('Skip for now',()=>{
+   const next=queue.length>1?queue[(queue.indexOf(x)+1)%queue.length]:null;
+   if(next){tab=0;focused=next.id;render()}else message.textContent='No other photos left to review.'
+  }));
+  $('figure').after(warn)
+  img.onerror=()=>{warn.hidden=false;img.style.height='75px'}
+ }
  if(x.kind){
   const meta=document.createElement('div');meta.className='kind';meta.textContent=x.kind;
   if(x.line){
@@ -460,6 +520,7 @@ file.onchange=async()=>{
    canvas.getContext('2d').drawImage(pic,0,0,canvas.width,canvas.height);
    const src=canvas.toDataURL('image/jpeg',.8);
    if(src.length>900000||!src.startsWith('data:image/jpeg'))throw Error();
+   if(hosted&&items.reduce((sum,i)=>sum+(catalog.has(i.id)?0:i.src.length),src.length)>4200000)throw Error();
    items.push({id,src,name:f.name,state:'new',...attribution});added++;if(attribution)focused=id
   }catch{skipped++}finally{pic?.close()}
  }
