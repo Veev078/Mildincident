@@ -39,6 +39,10 @@ form{display:grid;gap:6px;margin:12px 0}
 form input{font:inherit;width:100%;min-width:0;padding:12px;border:1px solid #ccc9bd;border-radius:6px}
 a{color:#81351f;overflow-wrap:anywhere}
 #links p{border-bottom:1px solid #cac9bf;overflow-wrap:anywhere;padding-bottom:8px}
+.frames{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:6px}
+.frames button{padding:0;overflow-wrap:anywhere}
+.frames img{height:clamp(145px,32vw,255px);object-fit:contain;background:#e7e5db;margin-bottom:8px}
+h2{font:normal 28px/1.12 Georgia;letter-spacing:-.6px}
 </style>
 <main>
 <header><strong>MILDINCIDENT.</strong><select aria-label="Publication"><option>Brasil</option><option>Global</option></select></header>
@@ -56,16 +60,18 @@ a{color:#81351f;overflow-wrap:anywhere}
 </details>
 <footer><button id="undo">↶ Undo</button><button id="add">+ Add photos</button><button id="export">Export picks</button></footer>
 <small>Local pilot · Global is the English edition. Only add photos you may use. This browser keeps small previews and decisions. Keep your originals. Export saves a list, without images.</small>
+<button id="carry">Import previous picks</button>
+<input id="json" type="file" hidden accept=".json">
 <button id="clear">Clear passed previews</button>
 <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
 </main>
 <script>
 'use strict';
 // A weak prior limits how much a single strong reaction can shift the queue.
-function rank(items,events){
+function rank(items,events,history=[]){
  const remaining=items.filter(i=>i.state==='new')
  const counts=new Map(), byId=new Map(items.map(i=>[i.id,i]))
- for(const i of items){
+ for(const i of [...history,...items]){
   if(i.state==='new'||!i.topic)continue
   const c=counts.get(i.topic)||{sum:0,n:0}
   c.sum+=({pass:0.4,keep:0.75,lead:1})[i.state];c.n++
@@ -73,19 +79,43 @@ function rank(items,events){
  }
  const recent=events.slice(-2).map(e=>byId.get(e.id)?.topic)
  const score=i=>{
-  const c=counts.get(i.topic)||{sum:0,n:0}
-  const affinity=(2+c.sum)/(4+c.n)
+  const c=counts.get(i.topic)||counts.get(i.previousTopic)||{sum:0,n:0}
+  const matching=[...history,...items].filter(x=>x.state!=='new'&&x.angles?.some(a=>i.angles?.includes(a)))
+  const transfer=matching.reduce((v,x)=>v+({lead:1,keep:0.5,pass:-0.1}[x.state]||0),0)
+  const affinity=(2+c.sum)/(4+c.n)+0.15*transfer/(3+matching.length)
   const repeats=i.topic?recent.filter(t=>t===i.topic).length:0
   return events.length%4===3 ? -c.n-0.1*repeats : affinity-0.12*repeats
  }
- return remaining.sort((a,b)=>score(b)-score(a))
+ const recentItems=events.slice(-5).map(e=>byId.get(e.id)).filter(Boolean)
+ const reviewed=items.filter(i=>i.state!=='new')
+ const exposed=new Set(reviewed.map(i=>i.topic))
+ const shoots=new Set(reviewed.map(i=>i.shoot).filter(Boolean))
+ const tier=i=>{
+  if(!i.topic)return 0
+  if(i.shoot&&shoots.has(i.shoot))return 4
+  if(recentItems.some(x=>i.artist&&x.artist===i.artist))return 3
+  if(!exposed.has(i.topic))return 0
+  return recent.at(-1)===i.topic?2:1
+ }
+ return remaining.sort((a,b)=>tier(a)-tier(b)||score(b)-score(a))
 }
 
 
+function proposals(items){
+ const groups=new Map()
+ for(const i of items.filter(x=>['keep','lead'].includes(x.state)).sort((a,b)=>Number(b.state==='lead')-Number(a.state==='lead'))){
+  for(const angle of i.angles||[]){
+   const group=groups.get(angle)||[]
+   if(group.length>=3||group.some(x=>x.topic===i.topic||x.artist===i.artist||(i.shoot&&i.shoot===x.shoot)))continue
+   group.push(i);groups.set(angle,group)
+  }
+ }
+ return [...groups].filter(([,g])=>g.length>=2).sort((a,b)=>b[1].length-a[1].length)
+}
 const pack=/*PACK*/[];
-const key=()=>pack.length?'collection-03/'+brand.value:brand.value;
-const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input[type=file]'), brand=$('select');
-let refs=[],db, items=[], events=[], tab=0, focused=null, busy=false;
+const key=()=>pack.length?'collection-04/'+brand.value:brand.value;
+const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input[multiple]'), brand=$('select');
+let prior=[],refs=[],db, items=[], events=[], tab=0, focused=null, busy=false;
 const open=indexedDB.open('mi-vault-pilot-1',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('sessions');
 open.onsuccess=()=>{db=open.result;load()};
@@ -99,7 +129,7 @@ function load(){
  lock(true);
  const read=db.transaction('sessions').objectStore('sessions').get(key());
  read.onsuccess=()=>{
-  ({items,events,refs=[]}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
+  ({items,events,prior=[],refs=[]}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
   $('form').reset();tab=0;focused=null;lock(false);render();
  };
  read.onerror=()=>message.textContent='Could not load this collection.';
@@ -110,7 +140,7 @@ function save(){
  const tx=db.transaction('sessions','readwrite');
  tx.oncomplete=()=>{lock(false);render()};
  tx.onabort=failed;
- tx.objectStore('sessions').put({items,events,refs},key());
+ tx.objectStore('sessions').put({items,events,prior,refs},key());
  }catch{failed()}
 }
 function failed(){message.textContent='Save failed. Reloading last saved collection.';load()}
@@ -182,16 +212,29 @@ function creatorStats(){
 }
 function render(){
  sources();
- const queue=rank(items,events), kept=items.filter(x=>['keep','lead'].includes(x.state));
+ const queue=rank(items,events,prior), kept=items.filter(x=>['keep','lead'].includes(x.state));
  $("#clear").hidden=!items.some(i=>i.state==="pass");
- $('nav').replaceChildren(...['Review '+queue.length,'Vault '+kept.length,'Leads '+kept.filter(x=>x.state==='lead').length].map((s,i)=>{
+ const ideas=proposals(kept);
+ $('nav').replaceChildren(...['Review '+queue.length,'Vault '+kept.length,'Ideas '+ideas.length].map((s,i)=>{
   const b=button(s,()=>{tab=i;focused=null;message.textContent='';render()});b.setAttribute('aria-pressed',i===tab);return b
  }));
  $('#undo').disabled=!events.length;$('#export').disabled=!items.length&&!refs.length;
  area.replaceChildren();
  const x=items.find(i=>i.id===focused)||(!tab&&queue[0]);
  if(!x){
-  const list=tab===1?kept:tab===2?kept.filter(i=>i.state==='lead'):[];
+  if(tab===2){
+   for(const [angle,frames] of ideas){
+    const title=document.createElement('h2');title.textContent=angle;area.append(title);
+    const row=document.createElement('div');row.className='frames';
+    for(const i of frames){
+     const b=button(i.topic,()=>{focused=i.id;render()});const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);row.append(b)
+    }
+    area.append(row);
+    const note=document.createElement('p');note.textContent=frames.length===3?'Draft comparison · Check each source before writing.':'Two connected saves · Look for a third perspective.';area.append(note)
+   }
+   if(ideas.length)return
+  }
+  const list=tab===1?kept:[];
   if(list.length){
    const grid=document.createElement('div');grid.className='grid';
    for(const i of list){
@@ -199,32 +242,18 @@ function render(){
     const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);grid.append(b)
    }
    area.append(grid);
-   if(tab===2){
-    const groups=new Set(list.map(i=>i.topic).filter(Boolean));
-    for(const topic of groups){
-     const sequence=kept.filter(i=>i.topic===topic).sort((a,b)=>Number(b.state==='lead')-Number(a.state==='lead')).slice(0,3);
-     const label=document.createElement('p');label.textContent=topic+' · '+sequence.length+'/3 saved for a sequence';area.append(label);
-     if(sequence.length<3)continue;
-     const line=document.createElement('div');line.className='grid';
-     sequence.forEach((i,n)=>{
-      const b=button(['Opening','Second frame','Closing'][n],()=>{focused=i.id;render()});
-      const pic=new Image();pic.src=i.src;pic.alt=i.name;b.prepend(pic);line.append(b);
-     });
-     area.append(line)
-    }
-   }
    return
   }
   const title=['Choose a first batch.','Save a frame.','Find a story.'][tab];
   area.innerHTML='<div class="empty"><h1></h1><p></p></div>';
   $('h1').textContent=!tab&&items.length?'Review complete.':title;
-  $('p').textContent=tab?'Choose Build on a photo to save it as a story lead. Save keeps it in your Vault.':items.length?kept.length+' saved. Open Vault to revisit your picks.':'Start with 5–10 photos from one subject. Swipe right to save, left to pass, or tap Build to start a story lead.';
+  $('p').textContent=tab?'Save photos from different subjects. When two share an editorial angle, an idea appears. Build gives a frame priority.':items.length?kept.length+' saved. Open Vault to revisit your picks.':'Start with 5–10 photos from one subject. Swipe right to save, left to pass, or tap Build to start a story lead.';
   if(!tab) $('.empty').append(button('Choose photos',()=>file.click(),'primary'));
   return
  }
- area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build flags a lead. Save two more in its theme to see a sequence in Leads.</small>';
+ area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build flags a lead. Related saves from different subjects meet in Ideas.</small>';
  const img=$('figure img');img.src=x.src;img.alt=x.name;
- $('.name').textContent=x.name;$('.count').textContent=tab?x.state:queue.length+' remaining';
+ $('.name').textContent=x.topic||x.name;$('.count').textContent=tab?x.state:queue.length+' remaining';
  for(const [label,state,cls] of [['← Pass','pass','plain'],['★ Build','lead','accent'],['Save →','keep','primary']]){
   const b=button(label,()=>decide(x,state),cls);b.disabled=x.state===state;$('.actions').append(b)
  }
@@ -285,9 +314,38 @@ file.onchange=async()=>{
  message.textContent=added+' added · '+duplicates+' duplicates · '+skipped+' skipped'+(skipped?' (60 per edition, JPEG/PNG/WebP up to 12 MB, preview size limited)':'');
  save()
 };
+$('#carry').onclick=()=>$('#json').click();
+$('#json').onchange=async e=>{
+ const f=e.target.files[0];e.target.value='';if(!f)return;
+ lock(true);
+ try{
+  if(f.size>3000000)throw Error('Choose a picks JSON under 3 MB.');
+  const d=JSON.parse(await f.text());
+  if(d.edition!==brand.value)throw Error('Switch to the matching edition first.');
+  if(!Array.isArray(d.items)||d.items.length>500)throw Error('Invalid pick list.');
+  const history=new Map(prior.map(x=>[x.id,x])),current=new Map(items.map(x=>[x.id,x]));
+  let restored=0,learned=0;
+  const decisions=[];
+  for(const r of [...(Array.isArray(d.prior)?d.prior:[]),...d.items]){
+   if(!r||!['keep','lead','pass'].includes(r.state)||typeof r.id!=='string'||!/^[a-f0-9]{64}$/.test(r.id))continue;
+   const x=current.get(r.id);
+   if(x){
+    if(x.state==='new'&&!decisions.some(y=>y.x===x))decisions.push({x,state:r.state});
+   }else if(typeof r.topic==='string'&&r.topic.length<100&&!history.has(r.id)){
+    history.set(r.id,{id:r.id,topic:r.topic,state:r.state});learned++;
+   }
+  }
+  for(const {x,state} of decisions){
+   events.push({id:x.id,from:'new',to:state,time:Date.now()});x.state=state;restored++
+  }
+  prior=[...history.values()].slice(-500);
+  message.textContent=restored+' decisions restored · '+learned+' prior topic signals. Photos outside this deck stay in their original file.';
+  tab=0;focused=null;save()
+ }catch(err){lock(false);message.textContent=err instanceof SyntaxError?'Choose an exported picks JSON.':err.message}
+};
 $('#export').onclick=()=>{
  const a=document.createElement('a');a.download='Mildincident-'+brand.value+'.json';
- a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,refs,creators:creatorStats(),items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,prior,ideas:proposals(items).map(([angle,g])=>({angle,frames:g.map(i=>i.id)})),refs,creators:creatorStats(),items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
 };
 </script></html>

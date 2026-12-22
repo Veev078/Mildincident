@@ -15,7 +15,7 @@ const {pathToFileURL}=require('node:url');
  const src=await p.evaluate(c=>{const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');ctx.fillStyle=c;ctx.fillRect(0,0,300,150);return canvas.toDataURL()},color);
  files.push({name:color+'.png',mimeType:'image/png',buffer:Buffer.from(src.split(',')[1],'base64')})
  }
- await p.locator('input[type=file]').setInputFiles([...files,files[0]]);
+ await p.locator('input[multiple]').setInputFiles([...files,files[0]]);
  await p.waitForSelector('figure img');
  assert.match(await p.innerText('#status'),/3 added · 1 duplicates/);
  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -26,7 +26,7 @@ const {pathToFileURL}=require('node:url');
  p.on('dialog',d=>d.accept());await click('Clear passed previews');
  await p.waitForFunction(()=>document.querySelector('#clear').hidden);
  await p.reload();await click('Vault 2');assert.equal(await p.locator('.grid img').count(),2);
- await click('Leads 1');assert.equal(await p.locator('.grid img').count(),1);
+ await click('Ideas 0');assert.equal(await p.locator('.grid img').count(),0);
  const download=p.waitForEvent('download');await click('Export picks');
  const result=JSON.parse(require('fs').readFileSync(await (await download).path()));
  assert.deepEqual(result.items.map(i=>i.state),['keep','lead']);assert(!JSON.stringify(result).includes('data:image'));
