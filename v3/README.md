@@ -82,3 +82,13 @@ Build as in 04. Rows may include kind (source context), line (original editorial
 In Ideas, Start draft pins the current 2–3 frame selection per question. Swaps set the opening and order. Save draft records a private working note. Releasing the draft restores dynamic suggestions. Draft frames survive clearing passed previews. Matching same-edition imports restore eligible drafts and line choices without replacing existing drafts. Pick exports contain metadata and private notes. Use the same local browser for ongoing work and keep exports private.
 
 Run node ../v3/drafts-test.cjs from the compiled Pilot 05 deck directory alongside the earlier browser checks. The deck stays outside Git.
+
+## Pilot 06 · Scout
+
+Run python ../v3/feeds.py from a private pack directory to refresh research links before building Review.html with selected.json and leads.json. For replay pass an XML directory with hostname.xml snapshots. Refresh is manual. A failed request is never a vote. Keep the private pack out of Git.
+
+Link votes are per domain and separate from photo votes. Keep link allows a local permitted upload with a photographer, original URL and editorial question. Attached photos share a shoot key per article and rate its domain. Other pack images rate their creator page or supplied credit, which may be ambiguous. A saved draft and a displayed frame have no independent voting weight. Clearing passed previews retains up to 500 compact topic and source signals. Import matching edition picks to carry over link votes, photo decisions and eligible drafts. Original uploads remain local. Draft briefs contain notes and ordered credits only.
+
+Ranking uses a (saves + 2)/(reviews + 4) estimate, a small positive related-title boost, domain rotation and preference for less sampled choices every fourth slot. At five reviews and below 20 percent saved, reduce priority reversibly. Photo evidence supersedes link cooldown at five rated attached images. These are testable starting choices. The system does not automatically deactivate feeds. With sparse activity most credits have too few observations for cooldown. Track distinct sources, keeper share, verified originals and completed drafts before changing thresholds. Inspect overlap across sources manually.
+
+Design references include Meta's staged retrieval and ranking (https://engineering.fb.com/2023/08/09/ml-applications/scaling-instagram-explore-recommendations-system/) and Li et al. on exploration (https://www.microsoft.com/en-us/research/publication/a-contextual-bandit-approach-to-personalized-news-article-recommendation-3/). This pilot is deterministic. Run scout-test.cjs, deck-test.cjs, refs-test.cjs and drafts-test.cjs from the compiled directory. Test evidence uses simulated ratings.

@@ -36,7 +36,7 @@ small{color:#666459;display:block;margin-top:10px;line-height:1.45}
 #inbox{border-top:1px solid #cac9bf;margin-top:12px;padding:12px 0}
 summary{cursor:pointer;line-height:1.4}
 form{display:grid;gap:6px;margin:12px 0}
-form input{font:inherit;width:100%;min-width:0;padding:12px;border:1px solid #ccc9bd;border-radius:6px}
+form select{min-width:0;width:100%}form{grid-template-columns:minmax(0,1fr)}form input{font:inherit;width:100%;min-width:0;padding:12px;border:1px solid #ccc9bd;border-radius:6px}
 a{color:#81351f;overflow-wrap:anywhere}
 #links p{border-bottom:1px solid #cac9bf;overflow-wrap:anywhere;padding-bottom:8px}
 .frames{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:6px}
@@ -47,13 +47,13 @@ figure span{position:absolute;bottom:6%;left:6%;width:88%;text-align:center;font
 textarea{margin:10px 0;padding:12px;width:100%;min-height:90px;font:inherit;border-radius:6px;border:1px solid #cdcbbf}
 .kind{font-size:13px;min-height:44px;display:flex;align-items:center;justify-content:space-between}
 .kind button{font-weight:bold;color:#983015}
-</style>
+article{padding:12px 0;border-bottom:1px solid #ccc9bd;line-height:1.5}article button{margin-top:8px}#scout details{margin-top:16px}</style>
 <main>
 <header><strong>MILDINCIDENT.</strong><select aria-label="Publication"><option>Brasil</option><option>Global</option></select></header>
 <nav></nav>
 <div id="status" role="status"></div>
 <section></section>
-<details id="inbox"><summary>Sources & saved links</summary>
+<details id="inbox"><summary>Scout · Sources & saved links</summary>
 <form>
 <input id="url" type="url" placeholder="Instagram, Pin or photographer URL" aria-label="Discovery link" required maxlength="1500">
 <input id="note" placeholder="What caught your eye?" aria-label="Note" maxlength="240">
@@ -73,6 +73,7 @@ textarea{margin:10px 0;padding:12px;width:100%;min-height:90px;font:inherit;bord
 'use strict';
 // A weak prior limits how much a single strong reaction can shift the queue.
 function rank(items,events,history=[]){
+ const stats=photoStats([...history,...items])
  const remaining=items.filter(i=>i.state==='new')
  const counts=new Map(), byId=new Map(items.map(i=>[i.id,i]))
  for(const i of [...history,...items]){
@@ -88,13 +89,16 @@ function rank(items,events,history=[]){
   const transfer=matching.reduce((v,x)=>v+({lead:1,keep:0.5,pass:-0.1}[x.state]||0),0)
   const affinity=(2+c.sum)/(4+c.n)+0.15*transfer/(3+matching.length)
   const repeats=i.topic?recent.filter(t=>t===i.topic).length:0
-  return events.length%4===3 ? -c.n-0.1*repeats : affinity-0.12*repeats
+  const source=stats.get(credit(i))
+  const bias=source?0.28*((source.saves+2)/(source.n+4)-0.5):0
+  return events.length%4===3 ? -c.n-0.1*repeats-(source?.n||0)*0.05 : affinity-0.12*repeats+bias
  }
  const recentItems=events.slice(-5).map(e=>byId.get(e.id)).filter(Boolean)
  const reviewed=items.filter(i=>i.state!=='new')
  const exposed=new Set(reviewed.map(i=>i.topic))
  const shoots=new Set(reviewed.map(i=>i.shoot).filter(Boolean))
  const tier=i=>{
+  if(cooling(stats.get(credit(i))))return 5
   if(!i.topic)return 0
   if(i.shoot&&shoots.has(i.shoot))return 4
   if(recentItems.some(x=>i.artist&&x.artist===i.artist))return 3
@@ -105,6 +109,49 @@ function rank(items,events,history=[]){
 }
 
 
+function credit(i){
+ return i.publication||i.creatorPage||(!/^(unknown|see record|uncredited|anonymous)/i.test(i.artist||'')&&i.artist)||''
+}
+function cooling(c){return c&&c.n>=5&&c.saves/c.n<0.2}
+function photoStats(rows){
+ const stats=new Map()
+ for(const i of rows){
+  const key=credit(i)
+  if(!key||!['pass','lead','keep'].includes(i.state))continue
+  const c=stats.get(key)||{n:0,saves:0,label:i.publication||i.artist||key}
+  c.n++;if(i.state!=='pass')c.saves++
+  stats.set(key,c)
+ }
+ return stats
+}
+function stories(candidates,votes,photos=new Map()){
+ const seen=new Set(votes.map(x=>x.url)),counts=new Map(),tags=new Map()
+ const theme=t=>t.match(/photo|fotograf|retrato/i)?'photo':t.match(/film|cinema|spielberg|nolan|fantasia/i)?'film':t.match(/moda|street|veste|fashion/i)?'style':t.match(/show|trilha|music/i)?'music':t.match(/design|arquitet|gallery/i)?'design':''
+ for(const v of votes){
+  const c=counts.get(v.host)||{n:0,saves:0}
+  c.n++;if(v.keep)c.saves++
+  counts.set(v.host,c)
+  const tag=theme(v.title)
+  if(tag&&v.keep)tags.set(tag,(tags.get(tag)||0)+1)
+ }
+ const queue=[]
+ for(const [title,url] of candidates){
+  if(seen.has(url))continue
+  seen.add(url)
+  const host=new URL(url).hostname,c=counts.get(host)||{n:0,saves:0}
+  const evidence=photos.get(host)
+  const score=(evidence?((evidence.saves+2)/(evidence.n+4)-0.5):0)+(c.saves+2)/(c.n+4)+Math.min(0.12,(tags.get(theme(title))||0)*0.04)
+  queue.push({title,url,host,score,n:c.n,cool:!!cooling(evidence&&evidence.n>=5?evidence:c)})
+ }
+ const result=[],used=new Set()
+ while(queue.length){
+  const fresh=result.length%4===3
+  queue.sort((a,b)=>Number(a.cool)-Number(b.cool)||Number(used.has(a.host))-Number(used.has(b.host))||(fresh?a.n-b.n:0)||b.score-a.score)
+  const next=queue.shift();used.add(next.host);result.push(next)
+  if(queue.every(x=>used.has(x.host)))used.clear()
+ }
+ return {result,counts}
+}
 function proposals(items){
  const groups=new Map()
  for(const i of items.filter(x=>['keep','lead'].includes(x.state)).sort((a,b)=>Number(b.state==='lead')-Number(a.state==='lead'))){
@@ -117,9 +164,9 @@ function proposals(items){
  return [...groups].filter(([,g])=>g.length>=2).sort((a,b)=>b[1].length-a[1].length)
 }
 const pack=/*PACK*/[];
-const key=()=>pack.length?'collection-05/'+brand.value:brand.value;
+const key=()=>pack.length?'collection-06/'+brand.value:brand.value;
 const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input[multiple]'), brand=$('select');
-let drafts=[],prior=[],refs=[],db, items=[], events=[], tab=0, focused=null, busy=false;
+let signals=[],drafts=[],prior=[],refs=[],db, items=[], events=[], tab=0, focused=null, busy=false;
 const open=indexedDB.open('mi-vault-pilot-1',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('sessions');
 open.onsuccess=()=>{db=open.result;load()};
@@ -133,7 +180,7 @@ function load(){
  lock(true);
  const read=db.transaction('sessions').objectStore('sessions').get(key());
  read.onsuccess=()=>{
-  ({items,events,prior=[],refs=[],drafts=[]}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
+  ({items,events,prior=[],refs=[],signals=[],drafts=[]}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
   $('form').reset();tab=0;focused=null;lock(false);render();
  };
  read.onerror=()=>message.textContent='Could not load this collection.';
@@ -144,7 +191,7 @@ function save(refresh=true){
  const tx=db.transaction('sessions','readwrite');
  tx.oncomplete=()=>{if(refresh){lock(false);render()}};
  tx.onabort=failed;
- tx.objectStore('sessions').put({items,events,prior,refs,drafts},key());
+ tx.objectStore('sessions').put({items,events,prior,refs,signals,drafts},key());
  }catch{failed()}
 }
 function failed(){message.textContent='Save failed. Reloading last saved collection.';load()}
@@ -165,6 +212,7 @@ $('#undo').onclick=()=>{
 $("#clear").onclick=()=>{
  const ids=new Set(items.filter(i=>i.state==="pass"&&!drafts.some(d=>d.frames.includes(i.id))).map(i=>i.id));
  if(!ids.size||!confirm("Remove "+ids.size+" passed previews and their undo history from "+brand.value+"? Original files are unchanged."))return;
+ prior=[...prior,...items.filter(i=>ids.has(i.id)&&i.topic).map(({id,topic,state,artist,creatorPage,publication,angles})=>({id,topic,state,artist,creatorPage,publication,angles}))].slice(-500);
  items=items.filter(i=>!ids.has(i.id));events=events.filter(e=>!ids.has(e.id));message.textContent="Passed previews cleared.";save()
 };
 const feeds=/*FEEDS*/{};
@@ -201,9 +249,55 @@ function sources(){
   if(!/^https:\/\/www\.flickr\.com\/photos\//.test(c.url))continue;
   const p=document.createElement('p');p.append(link('Explore '+c.artist+' · '+c.saves+' saved',c.url));box.append(p)
  }
- for(const [title,url] of [...guides[brand.value],...(feeds[brand.value]||[])]){
+ for(const [title,url] of guides[brand.value]){
   const p=document.createElement('p');p.append(link(title,url));box.append(p)
  }
+ const {result,counts}=stories(feeds[brand.value]||[],signals,photoStats([...prior,...items]))
+ const panel=document.createElement('div');panel.id='scout';box.append(panel)
+ const head=document.createElement('h2');head.textContent='Scout · '+result.length+' left';panel.append(head)
+ panel.append('Rate the article as a research lead. Photos have separate ratings.')
+ for(const entry of result.slice(0,4)){
+  const {title,url,host,cool}=entry
+  const vote=keep=>{signals.push({title,url,host,keep});save()}
+  const row=document.createElement('article');row.append(link(title,url),document.createElement('br'))
+  if(cool)row.append('Lower priority · ')
+  row.append(button('Skip',()=>vote(false)),button('Keep link',()=>vote(true),'plain'));panel.append(row)
+ }
+ if(signals.length)panel.append(button('Undo link rating',()=>{signals.pop();save()}))
+ for(const v of signals.filter(v=>v.keep)){
+  const row=document.createElement('article');row.append(link(v.title,v.url),document.createElement('br'))
+  const fields=document.createElement('details'),title=document.createElement('summary')
+  title.textContent='Attach a permitted photo';fields.append(title)
+  const form=document.createElement('form')
+  const field=(hint,type='text')=>{
+   const i=document.createElement('input');i.placeholder=hint;i.type=type;i.required=true;i.maxLength=type==='url'?1500:130;i.setAttribute('aria-label',hint);form.append(i);return i
+  }
+  const subject=field('Subject'),author=field('Photographer'),source=field('Original HTTPS link','url')
+  const angle=document.createElement('select');angle.setAttribute('aria-label','Story question')
+  angle.add(new Option('Choose a story question',''));angle.required=true
+  for(const q of new Set(items.flatMap(i=>i.angles||[])))angle.add(new Option(q,q))
+  form.append(angle)
+  const submit=document.createElement('button');submit.className='primary';submit.textContent='Choose permitted photo';form.append(submit)
+  form.onsubmit=e=>{
+   e.preventDefault()
+   try{
+    if(!subject.value.trim()||!author.value.trim())throw Error()
+    pending={topic:subject.value.trim(),artist:author.value.trim(),source:canonical(source.value),publication:v.host,ref:v.url,shoot:v.url,angles:[angle.value],kind:'Submitted · '+v.host,license:'Review only · verify rights',terms:''}
+    file.multiple=false;file.click()
+   }catch{message.textContent='Check the subject, photographer and HTTPS link.'}
+  }
+  fields.append(form);row.append(fields);panel.append(row)
+ }
+ const report=document.createElement('details'),label=document.createElement('summary')
+ label.textContent='Source performance';report.append(label);panel.append(report)
+ const line=(name,c)=>{
+  const row=document.createElement('p');row.textContent=name+' · '+c.saves+' of '+c.n+' kept'+(cooling(c)?' · Lower priority':c.n<5?' · Early signal':'');report.append(row)
+ }
+ report.append('Research links')
+ for(const [host,c] of counts)line(host,c)
+ report.append('Photo credits and attached sources')
+ for(const c of photoStats([...prior,...items]).values())line(c.label,c)
+
 }
 function creatorStats(){
  const counts=new Map();
@@ -223,7 +317,7 @@ function render(){
  $('nav').replaceChildren(...['Review '+queue.length,'Vault '+kept.length,'Ideas '+(ideas.length+drafts.length)].map((s,i)=>{
   const b=button(s,()=>{tab=i;focused=null;message.textContent='';render()});b.setAttribute('aria-pressed',i===tab);return b
  }));
- $('#undo').disabled=!events.length;$('#export').disabled=!items.length&&!refs.length;
+ $('#undo').disabled=!events.length;$('#export').disabled=!items.length&&!refs.length&&!signals.length;
  area.stopObserving?.();area.stopObserving=null;area.replaceChildren();
  const x=items.find(i=>i.id===focused)||(!tab&&queue[0]);
  if(!x){
@@ -248,7 +342,14 @@ function render(){
       },'plain')))
      };
      draw();
-     area.append(controls,input,button('Save draft',store,'primary'),button('Release draft',()=>{
+     area.append(controls,input,button('Save draft',store,'primary'),button('Download brief',()=>{
+      draft.note=input.value;save(false)
+      const text=[angle,input.value,'Research draft · Check facts and rights before publication.',...order.map((id,j)=>{
+       const i=items.find(x=>x.id===id)
+       return [(j+1)+' — '+i.topic,i.kind,i.artist,i.name,i.source,i.ref,i.license,i.terms,i.showLine?'Editorial text · '+i.line:'',i.state==='pass'||i.state==='new'?'RECHECK SELECTION':''].filter(Boolean).join('\n')
+      })].join('\n\n')
+      const a=document.createElement('a');a.download='Mildincident-'+brand.value+'-brief.txt';a.href=URL.createObjectURL(new Blob([text],{type:'text/plain'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+     },'plain'),button('Release draft',()=>{
       if(confirm('Remove this draft and its note? Saved photos stay in the Vault.')){drafts=drafts.filter(d=>d!==draft);save()}
      }));
      if(frames.some(i=>i.state==='pass'||i.state==='new'))area.append(' Includes an unselected photo. Review before use.');
@@ -309,6 +410,7 @@ function render(){
   summary.textContent=x.topic+' · '+x.artist+' · '+x.license;
   details.style.marginTop='15px';details.append(summary);
   const links=[[x.source,'Original record'],[x.terms,'License']];
+  if(x.ref)links.push([x.ref,'Research lead']);
   if(x.episode)links.push([x.episode,'Another episode · Main Street USA']);
   if(x.creatorPage)links.push([x.creatorPage,'More by this photographer']);
   for(const [url,label] of links){
@@ -339,8 +441,11 @@ function render(){
  }
 }
 brand.onchange=()=>{message.textContent='';load()};
+let pending=null;
+file.oncancel=()=>{pending=null;file.multiple=true};
 $('#add').onclick=()=>file.click();
 file.onchange=async()=>{
+ const attribution=pending;pending=null;
  lock(true);message.textContent='Checking photos…';
  let added=0,duplicates=0,skipped=0;
  for(const f of file.files){
@@ -348,17 +453,17 @@ file.onchange=async()=>{
   try{
    if(items.length>=60||f.size>12000000||!['image/jpeg','image/png','image/webp'].includes(f.type))throw Error();
    const id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await f.arrayBuffer())),n=>n.toString(16).padStart(2,'0')).join('');
-   if(items.some(i=>i.id===id)){duplicates++;continue}
+   if(items.some(i=>i.id===id)||prior.some(i=>i.id===id)){duplicates++;continue}
    pic=await createImageBitmap(f);
    const canvas=document.createElement('canvas'),ratio=Math.min(1,1000/Math.max(pic.width,pic.height));
    canvas.width=Math.max(1,Math.round(pic.width*ratio));canvas.height=Math.max(1,Math.round(pic.height*ratio));
    canvas.getContext('2d').drawImage(pic,0,0,canvas.width,canvas.height);
    const src=canvas.toDataURL('image/jpeg',.8);
    if(src.length>900000||!src.startsWith('data:image/jpeg'))throw Error();
-   items.push({id,src,name:f.name,state:'new'});added++
+   items.push({id,src,name:f.name,state:'new',...attribution});added++;if(attribution)focused=id
   }catch{skipped++}finally{pic?.close()}
  }
- file.value='';tab=0;focused=null;
+ file.value='';file.multiple=true;tab=0;if(!attribution||!added)focused=null;
  message.textContent=added+' added · '+duplicates+' duplicates · '+skipped+' skipped'+(skipped?' (60 per edition, JPEG/PNG/WebP up to 12 MB, preview size limited)':'');
  save()
 };
@@ -380,7 +485,7 @@ $('#json').onchange=async e=>{
    if(x){
     if(x.state==='new'&&!decisions.some(y=>y.x===x))decisions.push({x,state:r.state});
    }else if(typeof r.topic==='string'&&r.topic.length<100&&!history.has(r.id)){
-    history.set(r.id,{id:r.id,topic:r.topic,state:r.state});learned++;
+    history.set(r.id,{id:r.id,topic:r.topic,state:r.state,publication:typeof r.publication==='string'?r.publication.slice(0,250):'',artist:typeof r.artist==='string'?r.artist.slice(0,250):'',creatorPage:typeof r.creatorPage==='string'?r.creatorPage.slice(0,500):'',angles:Array.isArray(r.angles)?r.angles.filter(a=>typeof a==='string'&&a.length<180).slice(0,4):[]});learned++;
    }
   }
   for(const {x,state} of decisions){
@@ -396,6 +501,10 @@ $('#json').onchange=async e=>{
    if(g.every(i=>i?.angles?.includes(draft.angle))&&['artist','topic','shoot'].every(k=>new Set(g.map(i=>i[k])).size===g.length))
     drafts.push({angle:draft.angle,frames:draft.frames,note:draft.note.slice(0,2200)})
   }
+  for(const v of Array.isArray(d.signals)?d.signals.slice(-500):[]){
+   if(typeof v?.keep!=='boolean'||typeof v.title!=='string'||typeof v.url!=='string'||v.url.length>1500||signals.some(x=>x.url===v.url))continue
+   try{const u=new URL(v.url);if(u.protocol==='https:'&&!u.username&&!u.password)signals.push({title:v.title.slice(0,350),url:v.url,host:u.hostname,keep:v.keep})}catch{}
+  }
   prior=[...history.values()].slice(-500);
   message.textContent=restored+' decisions restored · '+learned+' prior topic signals. Photos outside this deck stay in their original file.';
   tab=0;focused=null;save()
@@ -403,7 +512,7 @@ $('#json').onchange=async e=>{
 };
 $('#export').onclick=()=>{
  const a=document.createElement('a');a.download='Mildincident-'+brand.value+'.json';
- a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,prior,drafts,ideas:proposals(items).map(([angle,g])=>({angle,frames:g.map(i=>i.id)})),refs,creators:creatorStats(),items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,prior,signals,drafts,ideas:proposals(items).map(([angle,g])=>({angle,frames:g.map(i=>i.id)})),refs,creators:creatorStats(),items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
 };
 </script></html>
