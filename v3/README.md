@@ -54,3 +54,13 @@ Research inspiration
 - Carbonell and Goldstein, relevance and novelty https://www.cs.cmu.edu/afs/cs/Web/People/jgc/publication/MMR_DiversityBased_Reranking_SIGIR_1998.pdf
 - Li et al., randomized evaluation https://arxiv.org/abs/1003.5956
 - Commons reuse guidance https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia
+
+## Pilot 03 · Discovery outside Commons
+
+From a fresh private directory run python /path/to/v3/flickr.py ipanema harajuku. Alternatively stage trusted Openverse search results as query-ipanema.json and query-harajuku.json. Keep queries to eight or fewer per run, respect provider quotas and stop on throttling. Each query requests 15 Flickr hits, tests at most eight, and caps each creator at three per query. The collector checks Flickr page ID against its preview and requires a linked CC BY 2.0 license. This is a shortlist for human review. Creator names come from the index. Check original credit, other rights, dates and full size before any external use. No auto-export to publishing tools.
+
+Run python /path/to/v3/feeds.py to produce leads.json from four publisher RSS feeds. Publisher links are ranked by topic keywords and kept outside the photo library. After manual review and edition assignment use python /path/to/v3/build.py selected.json leads.json. Use node /path/to/v3/refs-test.cjs and node /path/to/v3/deck-test.cjs from the output directory. The deck test expects 12 photos in each edition and three or more in each opening theme. Pack 03 has its own browser namespace. Saved reference URLs are private and included in JSON exports.
+
+Pilot results: 75 Flickr records attempted across ten searches, 66 preview candidates, 24 selected from 19 accounts. Separate editorial referrals include Tokyo Fashion, Benoit Fournier, Vincent Rosenblatt and Jenn Park. Six additional links came from four publisher feeds. No direct social-platform fetching. The baile funk search produced no selected photographs. A Build or two retained photos by one creator now suggest revisiting their portfolio. Track verified sequences per creator and diversity on fresh material before automatically expanding collections.
+
+Next: trace saved references to actual shoots, compare creator-level discovery with topic queries, and test persistence across batches. Future editing handoff should carry selected asset IDs, order, crop instructions, source credits and allowed edits. Evaluate Skydive and Canva capabilities before integration. No account tokens or external uploads in this pilot.

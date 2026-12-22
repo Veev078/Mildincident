@@ -33,12 +33,27 @@ figure img{height:clamp(200px,calc(100dvh - 385px),650px);touch-action:pan-y pin
 footer{margin-top:15px;border-top:1px solid #cac9bf;font-size:13px}
 small{color:#666459;display:block;margin-top:10px;line-height:1.45}
 #status{font-size:13px;color:#a03218;margin:8px 0}
+#inbox{border-top:1px solid #cac9bf;margin-top:12px;padding:12px 0}
+summary{cursor:pointer;line-height:1.4}
+form{display:grid;gap:6px;margin:12px 0}
+form input{font:inherit;width:100%;min-width:0;padding:12px;border:1px solid #ccc9bd;border-radius:6px}
+a{color:#81351f;overflow-wrap:anywhere}
+#links p{border-bottom:1px solid #cac9bf;overflow-wrap:anywhere;padding-bottom:8px}
 </style>
 <main>
 <header><strong>MILDINCIDENT.</strong><select aria-label="Publication"><option>Brasil</option><option>Global</option></select></header>
 <nav></nav>
 <div id="status" role="status"></div>
 <section></section>
+<details id="inbox"><summary>Sources & saved links</summary>
+<form>
+<input id="url" type="url" placeholder="Instagram, Pin or photographer URL" aria-label="Discovery link" required maxlength="1500">
+<input id="note" placeholder="What caught your eye?" aria-label="Note" maxlength="240">
+<input id="credit" type="url" placeholder="Original source URL if known" aria-label="Original source" maxlength="1500">
+<button class="primary">Save link</button>
+</form>
+<div id="links"></div>
+</details>
 <footer><button id="undo">↶ Undo</button><button id="add">+ Add photos</button><button id="export">Export picks</button></footer>
 <small>Local pilot · Global is the English edition. Only add photos you may use. This browser keeps small previews and decisions. Keep your originals. Export saves a list, without images.</small>
 <button id="clear">Clear passed previews</button>
@@ -68,9 +83,9 @@ function rank(items,events){
 
 
 const pack=/*PACK*/[];
-const key=()=>pack.length?'collection-02/'+brand.value:brand.value;
-const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input'), brand=$('select');
-let db, items=[], events=[], tab=0, focused=null, busy=false;
+const key=()=>pack.length?'collection-03/'+brand.value:brand.value;
+const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input[type=file]'), brand=$('select');
+let refs=[],db, items=[], events=[], tab=0, focused=null, busy=false;
 const open=indexedDB.open('mi-vault-pilot-1',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('sessions');
 open.onsuccess=()=>{db=open.result;load()};
@@ -84,8 +99,8 @@ function load(){
  lock(true);
  const read=db.transaction('sessions').objectStore('sessions').get(key());
  read.onsuccess=()=>{
-  ({items,events}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
-  tab=0;focused=null;lock(false);render();
+  ({items,events,refs=[]}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
+  $('form').reset();tab=0;focused=null;lock(false);render();
  };
  read.onerror=()=>message.textContent='Could not load this collection.';
 }
@@ -95,7 +110,7 @@ function save(){
  const tx=db.transaction('sessions','readwrite');
  tx.oncomplete=()=>{lock(false);render()};
  tx.onabort=failed;
- tx.objectStore('sessions').put({items,events},key());
+ tx.objectStore('sessions').put({items,events,refs},key());
  }catch{failed()}
 }
 function failed(){message.textContent='Save failed. Reloading last saved collection.';load()}
@@ -118,13 +133,61 @@ $("#clear").onclick=()=>{
  if(!ids.size||!confirm("Remove "+ids.size+" passed previews and their undo history from "+brand.value+"? Original files are unchanged."))return;
  items=items.filter(i=>!ids.has(i.id));events=events.filter(e=>!ids.has(e.id));message.textContent="Passed previews cleared.";save()
 };
+const feeds=/*FEEDS*/{};
+const guides={
+ Brasil:[['Rio from the water · Benoit Fournier','https://www.itsnicethat.com/articles/benoit-fournier'],['Baile funk · Vincent Rosenblatt','https://www.chroma-gallery.com/artists/vincent-rosenblatt']],
+ Global:[['Tokyo Fashion · Harajuku Fashion Walk','https://tokyofashion.com/harajuku-fashion-walk-street-snaps-15/'],['Sculpting in Time · Jenn Park','https://passerbyarchive.com/profiles/jenn-park']]
+};
+function canonical(raw){
+ const u=new URL(raw);
+ if(u.protocol!=='https:'||u.username||u.password)throw Error();
+ for(const k of [...u.searchParams.keys()])if(/^(utm_|igsh|fbclid|epik)/i.test(k))u.searchParams.delete(k);
+ return u.href
+}
+$('form').onsubmit=e=>{
+ e.preventDefault();
+ try{
+  const url=canonical($('#url').value),credit=$('#credit').value?canonical($('#credit').value):'';
+  if(refs.some(r=>r.url===url)){message.textContent='Already saved in this edition.';return}
+  refs.unshift({url,credit,note:$('#note').value.trim()});e.target.reset();message.textContent='Link saved for research.';save()
+ }catch{message.textContent='Use an HTTPS link without account credentials.'}
+};
+function sources(){
+ const box=$('#links');box.replaceChildren();
+ function link(label,url){
+  const a=document.createElement('a');a.textContent=label;a.href=url;a.target='_blank';a.rel='noreferrer';return a
+ }
+ for(const r of refs){
+  const p=document.createElement('p');p.append(link(r.note||new URL(r.url).hostname,r.url));
+  if(r.credit)p.append(' · ',link('Original',r.credit));
+  p.append(button('Remove',()=>{if(confirm('Remove this saved reference?')){refs=refs.filter(i=>i!==r);save()}}));box.append(p)
+ }
+ const h=document.createElement('small');h.textContent='Explore these collections · links only';box.append(h);
+ for(const c of creatorStats().filter(c=>c.leads||c.saves>=2)){
+  if(!/^https:\/\/www\.flickr\.com\/photos\//.test(c.url))continue;
+  const p=document.createElement('p');p.append(link('Explore '+c.artist+' · '+c.saves+' saved',c.url));box.append(p)
+ }
+ for(const [title,url] of [...guides[brand.value],...(feeds[brand.value]||[])]){
+  const p=document.createElement('p');p.append(link(title,url));box.append(p)
+ }
+}
+function creatorStats(){
+ const counts=new Map();
+ for(const i of items){
+  if(!i.creatorPage||i.state==='new')continue;
+  const c=counts.get(i.creatorPage)||{artist:i.artist,url:i.creatorPage,reviews:0,saves:0,leads:0};
+  c.reviews++;if(i.state!=='pass')c.saves++;if(i.state==='lead')c.leads++;counts.set(c.url,c)
+ }
+ return [...counts.values()]
+}
 function render(){
+ sources();
  const queue=rank(items,events), kept=items.filter(x=>['keep','lead'].includes(x.state));
  $("#clear").hidden=!items.some(i=>i.state==="pass");
  $('nav').replaceChildren(...['Review '+queue.length,'Vault '+kept.length,'Leads '+kept.filter(x=>x.state==='lead').length].map((s,i)=>{
   const b=button(s,()=>{tab=i;focused=null;message.textContent='';render()});b.setAttribute('aria-pressed',i===tab);return b
  }));
- $('#undo').disabled=!events.length;$('#export').disabled=!items.length;
+ $('#undo').disabled=!events.length;$('#export').disabled=!items.length&&!refs.length;
  area.replaceChildren();
  const x=items.find(i=>i.id===focused)||(!tab&&queue[0]);
  if(!x){
@@ -170,6 +233,7 @@ function render(){
   summary.textContent=x.topic+' · '+x.artist+' · '+x.license;
   details.style.marginTop='15px';details.append(summary);
   const links=[[x.source,'Original record'],[x.terms,'License']];
+  if(x.creatorPage)links.push([x.creatorPage,'More by this photographer']);
   for(const [url,label] of links){
    if(!/^https?:/.test(url))continue;
    const a=document.createElement('a');a.href=url;a.textContent=label;a.target='_blank';a.rel='noreferrer';
@@ -223,7 +287,7 @@ file.onchange=async()=>{
 };
 $('#export').onclick=()=>{
  const a=document.createElement('a');a.download='Mildincident-'+brand.value+'.json';
- a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,refs,creators:creatorStats(),items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
 };
 </script></html>
