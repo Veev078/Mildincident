@@ -1,3 +1,4 @@
+import { PhotoShelf } from './photo-shelf.tsx';
 import { EnglishReview } from './translation.tsx';
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, BookOpen, Bookmark, Compass, Copy, ExternalLink, Sparkles, X, Image, LoaderCircle, Plus, SlidersHorizontal } from 'lucide-react';
@@ -108,6 +109,9 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
   return <main className="page discover-page" id="main-content">
     <section className="discover-hero">
       <div className="hero-text">{publication && <p className="eyebrow publication-title">{publication.name}</p>}<h1><Compass size={20} /> Discover<em>.</em></h1></div>
+      {(brand === 'mildincident' || brand === 'mildincident-brasil') &&
+        <PhotoShelf compact={candidates.length > 0} edition={brand === 'mildincident' ? 'Global' : 'Brasil'} />}
+      <details className="research-controls" open><summary>Story research</summary>
       <form className="brief" onSubmit={discover} aria-label="Research brief">
         <fieldset disabled={working}><legend>Editorial preset</legend><div className="presets">
           {presets.map(item => <button key={item.id} type="button" className={'preset ' + (preset.id === item.id ? 'selected' : '')}
@@ -136,14 +140,14 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
         <textarea id="direction" placeholder="A place, an era, a scene…" value={direction} maxLength={500} onChange={event => changeBrief({ direction: event.target.value })} rows={1} />
         <button className="button primary" disabled={working}>{working ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
           {working ? 'Researching stories' : ideas.length ? 'Generate more ideas' : 'Find stories'} <ArrowRight size={17} className="trailing" /></button>
-      </form>
+      </form></details>
     </section>
     {editor && <PresetEditor key={editor === 'new' ? 'new' : editor.id} endpoint={presetsEndpoint} preset={editor === 'new' ? undefined : editor} publication={publication?.settings}
       close={() => setEditor(null)} saved={savedPreset} />}
     {error && <div className="error" role="alert">{error}</div>}
     {!data.providers.research && !error && <div className="inline-note" role="status">AI discovery needs an OpenAI connection. You can start with an original source below.</div>}
     {usage && <p className="usage-feedback" role="status"><UsageFeedback cost={usage} /></p>}
-    <section className="discover-results" aria-labelledby="ideas-heading">
+    {(working || candidates.length > 0) && <section className="discover-results" aria-labelledby="ideas-heading">
       <div className="section-line"><div><h2 id="ideas-heading">Story ideas</h2><span>{preset.name}</span>{notice && <span role="status">{notice}</span>}</div>
         <div className="button-row">
         {clearedCount > 0 && <button type="button" className="button quiet" aria-pressed={withPhotos}
@@ -153,7 +157,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
       {ideas.length === 0 ? <div className="empty discover-empty"><BookOpen size={23} /><div><h3>{working ? 'Researching and reviewing pitches' : 'Your brief is ready'}</h3><p>{working ? 'Ideas appear as soon as this research run finishes.' : 'Find stories to start a new editorial selection.'}</p></div></div>
         : <div className="idea-grid">{featured.map(story => <IdeaCard key={story.id} story={story} brandPath={query} onEdit={onUpdate} onOpen={onOpen} />)}</div>}
       {ideas.length > limit && <button className="button quiet more-ideas" onClick={() => setLimit(limit + 9)}>Show earlier ideas ({ideas.length - limit})</button>}
-    </section>
+    </section>}
     <SourceIntakeForm key={'source' + query + preset.id} endpoint={query + '/sourced-story'} preset={preset} language={language || preset.language}
       screenshotEnabled={data.providers.vision} onAdd={story => { onIdeas([story]); onOpen(story.id); }} />
     <CreativeReferenceForm key={'reference' + query + preset.id} endpoint={query + '/creative-reference'} preset={preset} screenshotEnabled={data.providers.vision} />

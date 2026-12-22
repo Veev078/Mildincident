@@ -49,7 +49,7 @@ textarea{margin:10px 0;padding:12px;width:100%;min-height:90px;font:inherit;bord
 .kind button{font-weight:bold;color:#983015}
 article{padding:12px 0;border-bottom:1px solid #ccc9bd;line-height:1.5}article button{margin-top:8px}#scout details{margin-top:16px}#cloud,#failure{padding:0 16px;max-width:760px;margin:auto;font-size:13px}#cloud button{float:right}#cloud{line-height:44px}#failure{padding:14px;color:#952e15}#sync{color:#58644a}#cloud:not([hidden])~main{padding-top:0}#cloud:not([hidden])~main figure img{height:clamp(190px,calc(100dvh - 425px),650px)}
 </style>
-<div hidden id="cloud"><a href="/discover">← Studio</a>　 Visual Vault　<span role="status" id="sync">Opening…</span>　<button id="logout">Sign out</button></div>
+<div hidden id="cloud"><a href="/discover">← Discover</a>　 Visual Vault　<span role="status" id="sync">Opening…</span>　<button id="logout">Sign out</button></div>
 <div hidden id="failure"><span></span> <button id="rescue">Export picks</button><a href="/vault">Reopen Vault</a></div>
 <main>
 <header><strong>MILDINCIDENT.</strong><select aria-label="Publication"><option>Brasil</option><option>Global</option></select></header>
@@ -184,6 +184,9 @@ if(hosted){
  $('#rescue').onclick=()=>$('#export').onclick();
  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
  window.addEventListener('beforeunload',e=>{if(inflight){e.preventDefault();e.returnValue=''}});
+ const start=new URLSearchParams(location.search);
+ if(['Global','Brasil'].includes(start.get('edition')))brand.value=start.get('edition');
+ else if(localStorage.getItem('mi-brand')==='mildincident')brand.value='Global';
  queueMicrotask(load)
 }else{
 const open=indexedDB.open('mi-vault-pilot-1',1);
@@ -205,7 +208,12 @@ async function readCloud(){
   const result=await r.json();revision=result.revision;
   ({items,events,prior=[],refs=[],signals=[],drafts=[]}=result.data||{items:pack.filter(i=>i.edition===edition).map(i=>({...i})),events:[]});
   for(const i of items)if(catalog.has(i.id))i.src=catalog.get(i.id).url;
-  $('form').reset();tab=0;focused=null;$('#sync').textContent='Synced';lock(false);render()
+  const params=new URLSearchParams(location.search);
+  $('form').reset();tab=({saved:1,ideas:2})[params.get('view')]||0;
+  focused=items.find(i=>i.state==='new'&&i.id===params.get('photo'))?.id||null;
+  localStorage.setItem('mi-brand',edition==='Global'?'mildincident':'mildincident-brasil');
+  history.replaceState(null,'','/vault?edition='+edition);
+  $('#sync').textContent='Synced';lock(false);render()
  }catch{stopped(0)}
 }
 function writeCloud(refresh){

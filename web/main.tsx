@@ -66,6 +66,12 @@ function NavLink({ to, active, className = '', label, onNavigate, children }: {
 
 type TrashPlan = { count: number; blocked: number; token: string };
 
+// A fixed cutover keeps the previous collection accessible on every device.
+function previousStory(story: Story) {
+  return ['mildincident', 'mildincident-brasil'].includes(story.brandId) &&
+    Date.parse(story.createdAt) < Date.parse('2026-12-22T15:43:00Z');
+}
+
 function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, onUpdate, onRemove }: {
   mode: 'archive' | 'studio'; stories: Story[]; pending: boolean; loadError: string; retry: () => void;
   brand: string; navigate: (path: string) => void; onUpdate: (story: Story) => void; onRemove: (brand: string, ids: string[]) => void;
@@ -82,7 +88,15 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
   const [presetFilter, setPresetFilter] = useState('');
   const [stateFilter, setStateFilter] = useState('');
   const [since, setSince] = useState('');
-  const workspaceList = stories.filter(story => archive ? Boolean(story.trashedAt) === trash :
+  const [previous, setPrevious] = useState(false);
+  const previousCount = stories.filter(s => !s.trashedAt && previousStory(s)).length;
+  function collection(view: 'now' | 'old' | 'trash') {
+    setTrash(view === 'trash'); setPrevious(view === 'old');
+    setPresetFilter(''); setSince(''); setStateFilter(''); resetConfirmation();
+  }
+  const workspaceList = stories.filter(story => archive ?
+    (trash ? Boolean(story.trashedAt) : !story.trashedAt && previousStory(story) === previous) :
+    !previousStory(story) &&
     !story.trashedAt && story.status === 'approved' && story.handoffState !== 'verified');
   const trashCount = stories.filter(story => story.trashedAt).length;
   const brandRoute = brandPath(brand);
@@ -144,9 +158,10 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
   return <main className="page secondary-page archive-page" id="main-content">
     <div className="page-heading"><h1>{archive ? 'Archive' : 'Studio'}<span>.</span></h1>
       <NavLink to="/discover" onNavigate={navigate}><Compass size={16} /> Discover stories</NavLink></div>
-    {archive && (trash || trashCount > 0) && <div className="tab-list archive-tabs" aria-label="Archive filter">
-      <button aria-pressed={!trash} disabled={Boolean(busy)} onClick={() => { setTrash(false); resetConfirmation(); }}>Stories</button>
-      <button aria-pressed={trash} disabled={Boolean(busy)} onClick={() => { setTrash(true); resetConfirmation(); }}>Trash {trashCount}</button>
+    {archive && (previous || previousCount > 0 || trash || trashCount > 0) && <div className="tab-list archive-tabs" aria-label="Archive filter">
+      <button aria-pressed={!trash && !previous} disabled={Boolean(busy)} onClick={() => collection('now')}>Stories</button>
+      {(previousCount > 0 || previous) && <button aria-pressed={previous} disabled={Boolean(busy)} onClick={() => collection('old')}>Previous stories · {previousCount}</button>}
+      <button aria-pressed={trash} disabled={Boolean(busy)} onClick={() => collection('trash')}>Trash {trashCount}</button>
     </div>}
     {archive && !trash && workspaceList.length > 0 && <div className="archive-filters">
       <label>Preset<select value={presetFilter} onChange={event => setPresetFilter(event.target.value)}>
@@ -169,8 +184,8 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
     </div>}
     {pending && list.length === 0 ? <p className="note" role="status">Loading stories…</p>
       : list.length === 0 && !loadError ? <section className="empty compact"><FolderOpen size={28} />
-        <h2>{archive ? trash ? 'Trash is empty' : workspaceList.length ? 'No stories match these filters' : 'Your archive is empty' : 'No posts in production'}</h2>
-        <p>{archive ? 'Saved stories appear here.' : 'Choose an idea in Discover to start a post.'}</p></section>
+        <h2>{archive ? trash ? 'Trash is empty' : workspaceList.length ? 'No stories match these filters' : previous ? 'No previous stories' : previousCount ? 'No new stories yet' : 'Your archive is empty' : 'No posts in production'}</h2>
+        <p>{archive ? previousCount && !previous && !trash ? 'Your earlier work is under Previous stories.' : 'Saved stories appear here.' : 'Choose an idea in Discover to start a post.'}</p></section>
       : <section className="archive-list" aria-label={archive ? 'Stories' : 'Posts in production'}>
         {list.map(story => <article key={story.id} className="archive-row">
           <StoryThumbnail story={story} className="archive-thumbnail" placeholder decorative />
@@ -283,7 +298,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
       <nav aria-label="Workspace">
         <NavLink to="/discover" active={active === 'discover'} onNavigate={navigate}><Compass size={16} /> Discover</NavLink>
         <NavLink to="/studio" active={active === 'studio'} onNavigate={navigate}><Images size={16} /> Studio</NavLink>
-        <a href="/vault">Vault</a>
+        {['mildincident', 'mildincident-brasil'].includes(brand) && <a href={'/vault?edition=' + (brand === 'mildincident' ? 'Global' : 'Brasil')}>Vault</a>}
         <NavLink to="/archive" active={active === 'archive'} onNavigate={navigate}><FolderOpen size={16} /> Archive</NavLink>
         <NavLink to="/intelligence" active={active === 'intelligence'} onNavigate={navigate}><BookOpen size={16} /> Intelligence</NavLink>
         <NavLink to="/insights" active={active === 'insights'} onNavigate={navigate}><BarChart3 size={16} /> Insights</NavLink>
@@ -297,7 +312,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
       </div>
     </div></header>
     {loadError && active !== 'archive' && <div className="page error" role="alert">{loadError} <button className="button quiet" onClick={reloadStories}>Reload stories</button></div>}
-    {active === 'discover' && <Discover key={brand} data={data} publication={currentBrand} brand={brand} stories={stories.filter(story => !story.trashedAt)}
+    {active === 'discover' && <Discover key={brand} data={data} publication={currentBrand} brand={brand} stories={stories.filter(story => !story.trashedAt && (!previousStory(story) || story.id === new URLSearchParams(search).get('story')))}
       reviewing={new URLSearchParams(search).get('story')} onIdeas={updateStories}
       onUpdate={updateStory} onOpen={id => { if (currentLocation() === location && activeBrand.current === brand) pick(id); }} />}
     {active === 'studio' && id && <Studio key={brand + '/' + id} id={id} brand={currentBrand} data={data} publications={publications} onUpdate={updateStory}
