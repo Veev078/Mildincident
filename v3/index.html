@@ -20,7 +20,7 @@ nav button{border-radius:0;flex:1;font-weight:bold}
 h1{font:normal clamp(36px,7vw,54px)/1 Georgia;letter-spacing:-1.5px;margin:0}
 p{line-height:1.45;color:#56554e}
 .empty{padding:8vh 6%;max-width:500px}
-figure{margin:0;background:#e7e5db;border-radius:9px;overflow:hidden}
+figure{position:relative;margin:0;background:#e7e5db;border-radius:9px;overflow:hidden}
 img{display:block;width:100%;object-fit:contain}
 figure img{height:clamp(200px,calc(100dvh - 385px),650px);touch-action:pan-y pinch-zoom;user-select:none}
 .line{padding:10px 0;font-size:13px}
@@ -43,6 +43,10 @@ a{color:#81351f;overflow-wrap:anywhere}
 .frames button{padding:0;overflow-wrap:anywhere}
 .frames img{height:clamp(145px,32vw,255px);object-fit:contain;background:#e7e5db;margin-bottom:8px}
 h2{font:normal 28px/1.12 Georgia;letter-spacing:-.6px}
+figure span{position:absolute;bottom:6%;left:6%;width:88%;text-align:center;font:bold clamp(16px,4vw,23px)/1.35 Arial;color:white;text-shadow:0 2px 4px black,1px 1px 2px black,-1px -1px 2px black;pointer-events:none}
+textarea{margin:10px 0;padding:12px;width:100%;min-height:90px;font:inherit;border-radius:6px;border:1px solid #cdcbbf}
+.kind{font-size:13px;min-height:44px;display:flex;align-items:center;justify-content:space-between}
+.kind button{font-weight:bold;color:#983015}
 </style>
 <main>
 <header><strong>MILDINCIDENT.</strong><select aria-label="Publication"><option>Brasil</option><option>Global</option></select></header>
@@ -113,9 +117,9 @@ function proposals(items){
  return [...groups].filter(([,g])=>g.length>=2).sort((a,b)=>b[1].length-a[1].length)
 }
 const pack=/*PACK*/[];
-const key=()=>pack.length?'collection-04/'+brand.value:brand.value;
+const key=()=>pack.length?'collection-05/'+brand.value:brand.value;
 const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input[multiple]'), brand=$('select');
-let prior=[],refs=[],db, items=[], events=[], tab=0, focused=null, busy=false;
+let drafts=[],prior=[],refs=[],db, items=[], events=[], tab=0, focused=null, busy=false;
 const open=indexedDB.open('mi-vault-pilot-1',1);
 open.onupgradeneeded=()=>open.result.createObjectStore('sessions');
 open.onsuccess=()=>{db=open.result;load()};
@@ -129,18 +133,18 @@ function load(){
  lock(true);
  const read=db.transaction('sessions').objectStore('sessions').get(key());
  read.onsuccess=()=>{
-  ({items,events,prior=[],refs=[]}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
+  ({items,events,prior=[],refs=[],drafts=[]}=read.result||{items:pack.filter(i=>i.edition===brand.value).map(i=>({...i})),events:[]});
   $('form').reset();tab=0;focused=null;lock(false);render();
  };
  read.onerror=()=>message.textContent='Could not load this collection.';
 }
-function save(){
- lock(true);
+function save(refresh=true){
+ if(refresh)lock(true);
  try{
  const tx=db.transaction('sessions','readwrite');
- tx.oncomplete=()=>{lock(false);render()};
+ tx.oncomplete=()=>{if(refresh){lock(false);render()}};
  tx.onabort=failed;
- tx.objectStore('sessions').put({items,events,prior,refs},key());
+ tx.objectStore('sessions').put({items,events,prior,refs,drafts},key());
  }catch{failed()}
 }
 function failed(){message.textContent='Save failed. Reloading last saved collection.';load()}
@@ -159,7 +163,7 @@ $('#undo').onclick=()=>{
  message.textContent='';save()
 };
 $("#clear").onclick=()=>{
- const ids=new Set(items.filter(i=>i.state==="pass").map(i=>i.id));
+ const ids=new Set(items.filter(i=>i.state==="pass"&&!drafts.some(d=>d.frames.includes(i.id))).map(i=>i.id));
  if(!ids.size||!confirm("Remove "+ids.size+" passed previews and their undo history from "+brand.value+"? Original files are unchanged."))return;
  items=items.filter(i=>!ids.has(i.id));events=events.filter(e=>!ids.has(e.id));message.textContent="Passed previews cleared.";save()
 };
@@ -213,32 +217,53 @@ function creatorStats(){
 function render(){
  sources();
  const queue=rank(items,events,prior), kept=items.filter(x=>['keep','lead'].includes(x.state));
- $("#clear").hidden=!items.some(i=>i.state==="pass");
- const ideas=proposals(kept);
- $('nav').replaceChildren(...['Review '+queue.length,'Vault '+kept.length,'Ideas '+ideas.length].map((s,i)=>{
+ $("#clear").hidden=!items.some(i=>i.state==="pass"&&!drafts.some(d=>d.frames.includes(i.id)));
+ const ideas=proposals(kept).filter(([a])=>!drafts.some(d=>d.angle===a));
+ const labels=i=>i.kind?' · '+i.kind:'';
+ $('nav').replaceChildren(...['Review '+queue.length,'Vault '+kept.length,'Ideas '+(ideas.length+drafts.length)].map((s,i)=>{
   const b=button(s,()=>{tab=i;focused=null;message.textContent='';render()});b.setAttribute('aria-pressed',i===tab);return b
  }));
  $('#undo').disabled=!events.length;$('#export').disabled=!items.length&&!refs.length;
- area.replaceChildren();
+ area.stopObserving?.();area.stopObserving=null;area.replaceChildren();
  const x=items.find(i=>i.id===focused)||(!tab&&queue[0]);
  if(!x){
   if(tab===2){
-   for(const [angle,frames] of ideas){
+   for(const [angle,frames,draft] of [...drafts.map(d=>[d.angle,d.frames.map(id=>items.find(i=>i.id===id)),d]),...ideas]){
+    const order=frames.map(i=>i.id);
     const title=document.createElement('h2');title.textContent=angle;area.append(title);
     const row=document.createElement('div');row.className='frames';
     for(const i of frames){
-     const b=button(i.topic,()=>{focused=i.id;render()});const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);row.append(b)
+     const b=button(i.topic+labels(i),()=>{focused=i.id;render()});const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);row.append(b)
     }
     area.append(row);
+    if(draft){
+     const input=document.createElement('textarea');input.value=draft.note;input.maxLength=2200;input.placeholder='Write the story or leave a research note';input.setAttribute('aria-label',angle);
+     input.oninput=()=>{draft.note=input.value};input.onchange=()=>save(false);
+     const store=()=>{draft.note=input.value;message.textContent='Draft saved on this device.';save()};
+     const controls=document.createElement('div');
+     const draw=()=>{
+      controls.replaceChildren(...order.slice(1).map((_,j)=>button('Swap '+(j+1)+' ↔ '+(j+2),()=>{
+       const first=row.children[j];row.insertBefore(row.children[j+1],first);
+       [order[j],order[j+1]]=[order[j+1],order[j]];draft.frames=order;store()
+      },'plain')))
+     };
+     draw();
+     area.append(controls,input,button('Save draft',store,'primary'),button('Release draft',()=>{
+      if(confirm('Remove this draft and its note? Saved photos stay in the Vault.')){drafts=drafts.filter(d=>d!==draft);save()}
+     }));
+     if(frames.some(i=>i.state==='pass'||i.state==='new'))area.append(' Includes an unselected photo. Review before use.');
+     continue
+    }
+    area.append(button('Start draft',()=>{drafts.unshift({angle,frames:order,note:''});save();window.scrollTo(0,0)},'primary'));
     const note=document.createElement('p');note.textContent=frames.length===3?'Draft comparison · Check each source before writing.':'Two connected saves · Look for a third perspective.';area.append(note)
    }
-   if(ideas.length)return
+   if(ideas.length||drafts.length)return
   }
   const list=tab===1?kept:[];
   if(list.length){
    const grid=document.createElement('div');grid.className='grid';
    for(const i of list){
-    const b=button(i.state==='lead'?'★ Story lead':'Saved',()=>{focused=i.id;render()});
+    const b=button((i.state==='lead'?'★ Story lead':'Saved')+labels(i),()=>{focused=i.id;render()});
     const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);grid.append(b)
    }
    area.append(grid);
@@ -253,6 +278,28 @@ function render(){
  }
  area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build flags a lead. Related saves from different subjects meet in Ideas.</small>';
  const img=$('figure img');img.src=x.src;img.alt=x.name;
+ if(x.kind){
+  const meta=document.createElement('div');meta.className='kind';meta.textContent=x.kind;
+  if(x.line){
+   const overlay=document.createElement('span');$('figure').append(overlay);
+   const toggle=button('',()=>{x.showLine=!x.showLine;save()});
+   toggle.textContent=x.showLine?'Hide editorial line':'Show editorial line';
+   overlay.textContent=x.showLine?x.line:'';
+   if(x.showLine){
+    const position=()=>{
+     if(!img.naturalWidth)return;
+     const h=Math.min(img.clientHeight,img.clientWidth*img.naturalHeight/img.naturalWidth);
+     overlay.style.bottom=((img.clientHeight-h)/2+h*.06)+'px'
+    };
+    img.onload=position;
+    const observer=new ResizeObserver(position);observer.observe(img);
+    area.stopObserving=()=>observer.disconnect()
+   }
+   if(x.showLine)meta.firstChild.textContent+=' · Editorial text';
+   meta.append(toggle)
+  }
+  $('figure').before(meta)
+ }
  $('.name').textContent=x.topic||x.name;$('.count').textContent=tab?x.state:queue.length+' remaining';
  for(const [label,state,cls] of [['← Pass','pass','plain'],['★ Build','lead','accent'],['Save →','keep','primary']]){
   const b=button(label,()=>decide(x,state),cls);b.disabled=x.state===state;$('.actions').append(b)
@@ -262,6 +309,7 @@ function render(){
   summary.textContent=x.topic+' · '+x.artist+' · '+x.license;
   details.style.marginTop='15px';details.append(summary);
   const links=[[x.source,'Original record'],[x.terms,'License']];
+  if(x.episode)links.push([x.episode,'Another episode · Main Street USA']);
   if(x.creatorPage)links.push([x.creatorPage,'More by this photographer']);
   for(const [url,label] of links){
    if(!/^https?:/.test(url))continue;
@@ -338,6 +386,16 @@ $('#json').onchange=async e=>{
   for(const {x,state} of decisions){
    events.push({id:x.id,from:'new',to:state,time:Date.now()});x.state=state;restored++
   }
+  for(const r of d.items){
+   const x=current.get(r?.id);
+   if(x?.line&&x.showLine===undefined&&typeof r.showLine==='boolean')x.showLine=r.showLine
+  }
+  for(const draft of Array.isArray(d.drafts)?d.drafts.slice(0,100):[]){
+   if(!Array.isArray(draft?.frames)||![2,3].includes(draft.frames.length)||new Set(draft.frames).size!==draft.frames.length||typeof draft.note!=='string'||drafts.some(x=>x.angle===draft.angle))continue;
+   const g=draft.frames.map(id=>current.get(id));
+   if(g.every(i=>i?.angles?.includes(draft.angle))&&['artist','topic','shoot'].every(k=>new Set(g.map(i=>i[k])).size===g.length))
+    drafts.push({angle:draft.angle,frames:draft.frames,note:draft.note.slice(0,2200)})
+  }
   prior=[...history.values()].slice(-500);
   message.textContent=restored+' decisions restored · '+learned+' prior topic signals. Photos outside this deck stay in their original file.';
   tab=0;focused=null;save()
@@ -345,7 +403,7 @@ $('#json').onchange=async e=>{
 };
 $('#export').onclick=()=>{
  const a=document.createElement('a');a.download='Mildincident-'+brand.value+'.json';
- a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,prior,ideas:proposals(items).map(([angle,g])=>({angle,frames:g.map(i=>i.id)})),refs,creators:creatorStats(),items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,prior,drafts,ideas:proposals(items).map(([angle,g])=>({angle,frames:g.map(i=>i.id)})),refs,creators:creatorStats(),items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
 };
 </script></html>

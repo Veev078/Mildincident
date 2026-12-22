@@ -74,3 +74,11 @@ Ranking favors unseen subjects and delays repeated shoot IDs and recently seen c
 Two distinct saved subjects sharing an angle make an idea. Build prioritizes the opening frame. Each sequence excludes repeated topic, credit and shoot. It has up to three frames. These are guided editorial juxtapositions. They imply no relationship in time or place. Exports contain angle and ordered IDs with corresponding item-level provenance. An approved post still needs factual and image rights checks, writing, framing and review.
 
 Run node v3/mix-test.cjs and node v3/experiment.cjs from the repository, plus the browser scripts from the pack directory. Pilot 04 supersedes the earlier same-theme Leads UI. The original packs remain independently usable. Avoid clearing their data before exporting decisions.
+
+## Pilot 05 · Screen and street
+
+Build as in 04. Rows may include kind (source context), line (original editorial text) and episode (link for further viewing). Preserve distinctions between film frames, promotional stills, staged performances and documentary coverage. The line toggle is a display preference only. It neither mutates the source nor affects ranking.
+
+In Ideas, Start draft pins the current 2–3 frame selection per question. Swaps set the opening and order. Save draft records a private working note. Releasing the draft restores dynamic suggestions. Draft frames survive clearing passed previews. Matching same-edition imports restore eligible drafts and line choices without replacing existing drafts. Pick exports contain metadata and private notes. Use the same local browser for ongoing work and keep exports private.
+
+Run node ../v3/drafts-test.cjs from the compiled Pilot 05 deck directory alongside the earlier browser checks. The deck stays outside Git.
