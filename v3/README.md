@@ -1,0 +1,37 @@
+# MILDINCIDENT V3 · Delivery plan
+
+Branch v3/visual-vault starts at 04adc9e. The pilot is independent of the V2 build, database and hosting. No external requests, publishing or paid jobs. The branch preserves code only. The live database and backup state have not been verified.
+
+## 1 · Review pilot built
+
+Open index.html from disk in desktop Chrome. Run node v3/test.cjs with Playwright and Chromium installed (MI_CHROMIUM optionally selects a browser). Test data are synthetic. Verify real iPhone gestures after private HTTPS staging. Start with a single open tab. Browser data can be lost if storage is cleared or the file is moved. Each edition has a 60-photo limit including passes. Clear passed previews removes their local history. Export before cleanup if you want to retain those decisions.
+
+## 2 · Prove sourcing next (estimated 3–5 working days)
+
+Use two contrasting collections per edition. Try everyday design and nightlife in Brasil, style and music culture in Global. Recheck the nine prior subjects as a separate diagnostic. Compare automatic, founder-supplied and editorial picks separately. Save original record URL, creator, date/place evidence, rights evidence, inspection date, exact/contextual match and failure reason. Verify provider terms before activating each connector. Start with two sources and no paid calls. Fail fast on quotas, duplicate content or blocked providers. Measure unique visible, kept and exportable images per source and time per finished sequence. Keep links without usable previews outside the swipe deck.
+
+First decision point: produce one coherent three-frame set in each edition with verifiable sources, distinct subjects or angles, and export eligibility. If that fails, fix the stage losing material before bulk intake. Do not build 300 records to prove this.
+
+## 3 · Private phone pilot (3–5 days)
+
+Verify Render service, disk, V2 database path, and size. Make a private consistent SQLite backup and test restoration on an isolated copy. Check integrity, counts by edition, image hashes, preferences, knowledge and receipts. Keep a rollback copy and record restore instructions privately. No production migration yet.
+
+Use one authenticated web app, one isolated metadata database, and a private file store with hard ingest limits. Estimate size from real samples before selecting hosting. Keep shared Supabase untouched. No new paid service by default. Store assets once and scope reviews to edition. Track sources, assets, review events, collections and post membership. Test access control, upload limits, cross-device sync, duplicate submissions, storage ceilings and recovery. Start with a dry-run report of unused temporary files older than 14 days. Protect saved, referenced and published media. Require a recoverable quarantine before removal.
+
+## 4 · Learning and production (5–8 days)
+
+Group near duplicates. Compare fresh batches with and without personalization. Distinguish exposures, explicit saves, story leads, passes and undo. A pass alone should never suppress an entire topic. Preserve discovery outside established taste. Keep automated recommendations separate from founder decisions. Rank sources by distinct usable saves per review, cost and coverage. Show the connection between images, a sourced angle and missing frames. Generate copy and music from the final selection. Keep factual and export checks separate. Measure 30 reviews in five minutes on a real phone, then five founder-approved complete carousels across both editions. Check permissions and credits again at export. Buffer stays off.
+
+## Retirement register
+
+| V2 component | V3 decision | Removal condition |
+|---|---|---|
+| web/discover.tsx preset-first entry | Replace with review queue. Keep presets as optional direction. | Fresh source benchmark passes |
+| web/studio.tsx and web/style.css three-column layout | Replace with photo selection then focused editing | Phone and desktop review, editing and recovery pass |
+| Repeated photo searches in production flow | Reuse verified assets and retry gaps only | Regression checks prove previously retained assets survive |
+| server/check-* historical verification scripts | Inventory package scripts, tests and release references. Keep useful controls. | No remaining callers and equivalent coverage |
+| Two previously identified inactive n8n workflows | Leave disconnected | Confirm ownership and dependencies before archiving |
+| V2 SQLite and Render disk | Preserve untouched | Verified restore, reconciled migration, rollback rehearsal and separate deletion decision |
+| Muse guidance, founder choices, receipts, saved edits, permissions, accounting, renderer | Preserve and test selectively | No deletion planned |
+
+Review this register after the sourcing trial and again before cutover. Do not deploy the pilot as a replacement for V2. Compare real results before committing to a migration.

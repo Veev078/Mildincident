@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Mildincident / Photo review</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f4ec;color:#191914;margin:0;font:15px Arial,sans-serif}
+main{max-width:760px;margin:auto;padding:16px 16px max(16px,env(safe-area-inset-bottom))}
+header,nav,footer,.line{display:flex;align-items:center;justify-content:space-between;gap:6px}
+strong{font-size:19px;letter-spacing:-1px;font-weight:1000}
+button,select{font:inherit;min-height:44px;background:none;color:inherit;border:0;cursor:pointer;padding:0 10px;border-radius:8px}
+button:disabled{opacity:.45;cursor:default}
+select,.plain{border:1px solid #cdcbbf}
+nav{border-block:1px solid #cac9bf;margin:12px 0}
+nav button{border-radius:0;flex:1;font-weight:bold}
+[aria-pressed=true]{box-shadow:inset 0 -3px #cd4724;color:#b33616}
+.primary{background:#1b211a;color:white}
+.accent{background:#bc3818;color:white}
+h1{font:normal clamp(36px,7vw,54px)/1 Georgia;letter-spacing:-1.5px;margin:0}
+p{line-height:1.45;color:#56554e}
+.empty{padding:8vh 6%;max-width:500px}
+figure{margin:0;background:#e7e5db;border-radius:9px;overflow:hidden}
+img{display:block;width:100%;object-fit:contain}
+figure img{height:clamp(200px,calc(100dvh - 340px),650px);touch-action:pan-y pinch-zoom;user-select:none}
+.line{padding:10px 0;font-size:13px}
+.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%}
+.actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.actions button{min-height:50px;font-weight:bold}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:12px}
+.grid button{padding:0;text-align:left;overflow:hidden}
+.grid img{height:190px;background:#e7e5db;object-fit:cover;border-radius:6px;margin-bottom:6px}
+footer{margin-top:15px;border-top:1px solid #cac9bf;font-size:13px}
+small{color:#666459;display:block;margin-top:10px;line-height:1.45}
+#status{font-size:13px;color:#a03218;margin:8px 0}
+</style>
+<main>
+<header><strong>MILDINCIDENT.</strong><select aria-label="Publication"><option>Brasil</option><option>Global</option></select></header>
+<nav></nav>
+<div id="status" role="status"></div>
+<section></section>
+<footer><button id="undo">↶ Undo</button><button id="add">+ Add photos</button><button id="export">Export picks</button></footer>
+<small>Local pilot · Only add photos you may use. This browser keeps small previews and decisions. Keep your originals. Export saves a list, without images.</small>
+<button id="clear">Clear passed previews</button>
+<input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+</main>
+<script>
+'use strict';
+const $=q=>document.querySelector(q), area=$('section'), message=$('#status'), file=$('input'), brand=$('select');
+let db, items=[], events=[], tab=0, focused=null, busy=false;
+const open=indexedDB.open('mi-vault-pilot-1',1);
+open.onupgradeneeded=()=>open.result.createObjectStore('sessions');
+open.onsuccess=()=>{db=open.result;load()};
+open.onerror=()=>message.textContent='Local storage unavailable. Open in a regular browser.';
+function lock(value){
+ busy=value;
+ document.querySelector('main').inert=value;
+}
+lock(true);
+function load(){
+ lock(true);
+ const read=db.transaction('sessions').objectStore('sessions').get(brand.value);
+ read.onsuccess=()=>{
+  ({items,events}=read.result||{items:[],events:[]});
+  tab=0;focused=null;lock(false);render();
+ };
+ read.onerror=()=>message.textContent='Could not load this collection.';
+}
+function save(){
+ lock(true);
+ try{
+ const tx=db.transaction('sessions','readwrite');
+ tx.oncomplete=()=>{lock(false);render()};
+ tx.onabort=failed;
+ tx.objectStore('sessions').put({items,events},brand.value);
+ }catch{failed()}
+}
+function failed(){message.textContent='Save failed. Reloading last saved collection.';load()}
+function button(label,action,cls=''){
+ const b=document.createElement('button');b.textContent=label;b.className=cls;b.onclick=action;return b
+}
+function decide(x,state){
+ if(busy||state===x.state)return;
+ events.push({id:x.id,from:x.state,to:state,time:Date.now()});
+ x.state=state;focused=null;message.textContent='';save()
+}
+$('#undo').onclick=()=>{
+ const e=events.pop();if(!e)return;
+ items.find(x=>x.id===e.id).state=e.from;
+ tab=e.from==='pass'||e.from==='new'?0:1;focused=e.from==='new'?e.id:null;
+ message.textContent='';save()
+};
+$("#clear").onclick=()=>{
+ const ids=new Set(items.filter(i=>i.state==="pass").map(i=>i.id));
+ if(!ids.size||!confirm("Remove "+ids.size+" passed previews and their undo history from "+brand.value+"? Original files are unchanged."))return;
+ items=items.filter(i=>!ids.has(i.id));events=events.filter(e=>!ids.has(e.id));message.textContent="Passed previews cleared.";save()
+};
+function render(){
+ const queue=items.filter(x=>x.state==='new'), kept=items.filter(x=>['keep','lead'].includes(x.state));
+ $("#clear").hidden=!items.some(i=>i.state==="pass");
+ $('nav').replaceChildren(...['Review '+queue.length,'Vault '+kept.length,'Leads '+kept.filter(x=>x.state==='lead').length].map((s,i)=>{
+  const b=button(s,()=>{tab=i;focused=null;message.textContent='';render()});b.setAttribute('aria-pressed',i===tab);return b
+ }));
+ $('#undo').disabled=!events.length;$('#export').disabled=!items.length;
+ area.replaceChildren();
+ const x=items.find(i=>i.id===focused)||(!tab&&queue[0]);
+ if(!x){
+  const list=tab===1?kept:tab===2?kept.filter(i=>i.state==='lead'):[];
+  if(list.length){
+   const grid=document.createElement('div');grid.className='grid';
+   for(const i of list){
+    const b=button(i.state==='lead'?'★ Story lead':'Saved',()=>{focused=i.id;render()});
+    const img=new Image();img.src=i.src;img.alt=i.name;b.prepend(img);grid.append(b)
+   }
+   area.append(grid);return
+  }
+  const title=['Choose a first batch.','Save a frame.','Find a story.'][tab];
+  area.innerHTML='<div class="empty"><h1></h1><p></p></div>';
+  $('h1').textContent=!tab&&items.length?'Review complete.':title;
+  $('p').textContent=tab?'Choose Build on a photo to save it as a story lead. Save keeps it in your Vault.':items.length?kept.length+' saved. Open Vault to revisit your picks.':'Start with 5–10 photos from one subject. Swipe right to save, left to pass, or tap Build to start a story lead.';
+  if(!tab) $('.empty').append(button('Choose photos',()=>file.click(),'primary'));
+  return
+ }
+ area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build marks a story lead.</small>';
+ const img=$('figure img');img.src=x.src;img.alt=x.name;
+ $('.name').textContent=x.name;$('.count').textContent=tab?x.state:queue.length+' remaining';
+ for(const [label,state,cls] of [['← Pass','pass','plain'],['★ Build','lead','accent'],['Save →','keep','primary']]){
+  const b=button(label,()=>decide(x,state),cls);b.disabled=x.state===state;$('.actions').append(b)
+ }
+ let start;
+ img.onpointerdown=e=>{if(!e.isPrimary){start=null;return}start=e;img.setPointerCapture(e.pointerId)};
+ img.onpointercancel=()=>start=null;
+ img.onpointerup=e=>{
+  if(!start)return;
+  const dx=e.clientX-start.clientX,dy=e.clientY-start.clientY;start=null;
+  if(Math.abs(dx)>65&&Math.abs(dx)>1.6*Math.abs(dy))decide(x,dx>0?'keep':'pass')
+ }
+}
+brand.onchange=()=>{message.textContent='';load()};
+$('#add').onclick=()=>file.click();
+file.onchange=async()=>{
+ lock(true);message.textContent='Checking photos…';
+ let added=0,duplicates=0,skipped=0;
+ for(const f of file.files){
+  let pic;
+  try{
+   if(items.length>=60||f.size>12000000||!['image/jpeg','image/png','image/webp'].includes(f.type))throw Error();
+   const id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await f.arrayBuffer())),n=>n.toString(16).padStart(2,'0')).join('');
+   if(items.some(i=>i.id===id)){duplicates++;continue}
+   pic=await createImageBitmap(f);
+   const canvas=document.createElement('canvas'),ratio=Math.min(1,1000/Math.max(pic.width,pic.height));
+   canvas.width=Math.max(1,Math.round(pic.width*ratio));canvas.height=Math.max(1,Math.round(pic.height*ratio));
+   canvas.getContext('2d').drawImage(pic,0,0,canvas.width,canvas.height);
+   const src=canvas.toDataURL('image/jpeg',.8);
+   if(src.length>900000||!src.startsWith('data:image/jpeg'))throw Error();
+   items.push({id,src,name:f.name,state:'new'});added++
+  }catch{skipped++}finally{pic?.close()}
+ }
+ file.value='';tab=0;focused=null;
+ message.textContent=added+' added · '+duplicates+' duplicates · '+skipped+' skipped'+(skipped?' (60 per edition, JPEG/PNG/WebP up to 12 MB, preview size limited)':'');
+ save()
+};
+$('#export').onclick=()=>{
+ const a=document.createElement('a');a.download='Mildincident-'+brand.value+'.json';
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({edition:brand.value,items:items.map(({src,...rest})=>rest),events},null,2)],{type:'application/json'}));
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+};
+</script></html>
