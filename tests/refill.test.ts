@@ -10,7 +10,7 @@ for(const edition of ['Brasil','Global']){
    const rows=read('catalog').filter((x:any)=>x.edition===edition);
    const ids=new Set(rows.map((x:any)=>x.id)),sources=new Set(rows.map((x:any)=>x.source));
    const down=async()=>{throw Error('offline')};
-   for(let round=0;round<3;round++){
+   for(let round=0;round<reserve.length;round++){
      const result=await refill(edition,rows,reserve,4,down);
      assert.ok(result.length<=4);
      assert.equal(new Set(result.map(x=>x.artist)).size,result.length);
@@ -22,6 +22,20 @@ for(const edition of ['Brasil','Global']){
      }
    }
    assert.equal((await refill(edition,rows,reserve,4,down)).length,0);
-   assert.equal(rows.filter((x:any)=>x.refill).length,8);
+   assert.equal(rows.filter((x:any)=>x.refill).length,reserve.filter((x:any)=>x.edition===edition).length);
  });
 }
+
+test('a wide queue covers at least eight themes in three sets even with one favorite',async()=>{
+ for(const edition of ['Brasil','Global']){
+  const rows=read('catalog').filter((x:any)=>x.edition===edition);
+  const seen=new Set<string>();
+  for(let round=0;round<3;round++){
+   const batch=await refill(edition,rows,reserve,4,async()=>[]);
+   assert.equal(batch.length,4);
+   assert.equal(new Set(batch.map(x=>x.beat)).size,4);
+   for(const x of batch){seen.add(x.beat);rows.push({...x,state:x.beat==='style'?'lead':'pass'})}
+  }
+  assert.ok(seen.size>=8);
+ }
+});

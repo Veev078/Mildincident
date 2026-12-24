@@ -74,3 +74,33 @@ test('refill after an empty Brasil queue preserves decisions and isolates editio
  expect((await read()).data.items.filter((x:any)=>x.state==='keep')).toHaveLength(9);
  expect(await page.evaluate(async()=>(await (await fetch('/api/vault/Global')).json()).revision)).toBe('0');
 });
+
+test('save a photo mix, reopen it and restrict new photos by edition',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.route('https://**/*',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'}));
+ await page.goto('/discover');
+ await page.getByLabel('Studio password').fill('fixture-browser-password');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const publication=page.getByRole('combobox',{name:'Publication',exact:true});
+ await publication.selectOption('mildincident');
+ const toggle=page.locator('.mix-toggle');
+ await toggle.click();
+ await page.getByRole('button',{name:'Lost history'}).click();
+ await page.getByRole('button',{name:'Food rituals'}).click();
+ await page.getByLabel('Mix name').fill('After hours');
+ await page.getByRole('button',{name:'Save mix'}).click();
+ await page.reload();
+ await toggle.click();
+ await page.getByRole('button',{name:'After hours'}).click();
+ await page.getByRole('button',{name:'Find more photos'}).click();
+ await expect(page.getByText(/added to review/)).toBeVisible();
+ const added=await page.evaluate(async()=>(await (await fetch('/api/vault/Global')).json()).data.items.filter((x:any)=>x.refill).map((x:any)=>x.beat));
+ expect(added).toContain('food');
+ expect(added).toContain('archive');
+ expect(added.every((x:string)=>['food','archive'].includes(x))).toBeTruthy();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+ await publication.selectOption('mildincident-brasil');
+ await expect(toggle).toContainText('Wide mix');
+ await toggle.click();
+ await expect(page.getByText('After hours')).toHaveCount(0);
+});

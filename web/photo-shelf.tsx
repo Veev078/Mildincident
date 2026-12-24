@@ -1,3 +1,4 @@
+import {photoMix,validMix} from '../shared/photo-mix.ts';
 import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, ArrowRight } from 'lucide-react';
 import { api } from './api.ts';
@@ -18,11 +19,30 @@ export function PhotoShelf({edition,compact,choose,busy}:{
   const [finding,setFinding]=useState(false);
   const [notice,setNotice]=useState('');
   const [batch,setBatch]=useState<string[]>([]);
+  const storageKey='mi-photo-mixes-'+edition;
+  type Mix={name:string;keys:string[]};
+  const [presets,setPresets]=useState<Mix[]>(()=>{
+    try{
+      const list=JSON.parse(localStorage.getItem(storageKey)||'[]');
+      return list.filter((p:Mix)=>typeof p?.name==='string'&&validMix(p.keys).length).slice(0,10);
+    }catch{return []}
+  });
+  const [mix,setMix]=useState<string[]>([]);
+  const [editing,setEditing]=useState(false);
+  const [name,setName]=useState('');
+  const same=(p:Mix)=>validMix(p.keys).join()===validMix(mix).join();
+  const selected=presets.find(same);
+  const summary=selected?.name||(!mix.length?'Wide mix':mix.length===1?photoMix[mix[0] as keyof typeof photoMix]:mix.length+' themes');
+  const saveMix=(next:Mix[])=>{
+    try{localStorage.setItem(storageKey,JSON.stringify(next));setPresets(next);setName('')}
+    catch{setNotice('Browser storage unavailable. This mix still works for this visit.')}
+  };
   async function findMore(){
+    setEditing(false);
     setFinding(true);setNotice('Searching for new photos…');
     try{
-      const {ids,searched}=await api<{ids:string[];searched:number}>('/vault/refill/'+edition,{method:'POST'});
-      if(!ids.length){setNotice('No new matches. Try again to check other collections.');return}
+      const {ids,searched}=await api<{ids:string[];searched:number}>('/vault/refill/'+edition,{method:'POST',body:{mix}});
+      if(!ids.length){setNotice('No fresh matches. Try Wide mix or check another set.');return}
       const result=await api<Snapshot>('/vault/overview/'+edition);
       setData(result);setOffline(false);setOffset(0);setOnlySaved(false);setExpanded(true);setBatch(ids);
       setNotice(ids.length+' added to review · '+(ids.length-searched)+' curated · '+searched+' search results');
@@ -47,11 +67,27 @@ export function PhotoShelf({edition,compact,choose,busy}:{
   return <section className="photo-shelf" aria-label="Photo review">
     <div className="shelf-actions">
       {compact && <button className="button quiet" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'Hide previews':'Show previews'}</button>}
+      <button type="button" className="mix-toggle" aria-expanded={editing} onClick={()=>setEditing(!editing)}>{summary} ▾</button>
       <button type="button" disabled={busy||finding} className="button primary" onClick={findMore}>{finding?'Finding…':'Find more photos'}</button>
       <a href={path}>Review photos {data && <span>{data.remaining}</span>} <ArrowUpRight size={16}/></a>
       <a href={path+'&view=saved'}>Saved {data?.kept}</a>
       <a href={path+'&view=ideas'}>Drafts {data?.drafts}</a>
     </div>
+    {editing&&<div className="mix-panel">
+      <div><strong>Next photo search</strong><button onClick={()=>setEditing(false)}>Done</button></div>
+      <p>Leave it wide open or pick a few themes. Saved mixes stay on this browser for {edition}.</p>
+      <div>
+        <button aria-pressed={!mix.length} onClick={()=>setMix([])}>Wide mix</button>
+        {presets.map(p=><button key={p.name} aria-pressed={same(p)} onClick={()=>setMix(validMix(p.keys))}>{p.name}</button>)}
+      </div>
+      <div>{Object.entries(photoMix).map(([key,label])=><button key={key} aria-pressed={mix.includes(key)}
+        onClick={()=>setMix(old=>old.includes(key)?old.filter(x=>x!==key):[...old,key])}>{label}</button>)}</div>
+      {mix.length>0&&(selected?<button onClick={()=>saveMix(presets.filter(p=>p!==selected))}>Remove saved mix</button>:
+        <form onSubmit={e=>{e.preventDefault();if(name.trim()&&presets.length<10&&!presets.some(p=>p.name===name.trim()))saveMix([...presets,{name:name.trim(),keys:mix}])}}>
+          <input aria-label="Mix name" placeholder="Name this mix (optional)" maxLength={26} value={name} onChange={e=>setName(e.target.value)}/>
+          <button disabled={!name.trim()||presets.length>=10||presets.some(p=>p.name===name.trim())}>Save mix</button>
+        </form>)}
+    </div>}
     {notice&&<p role="status" className="note">{notice}</p>}
     {compact&&!expanded?null:offline?<p className="note">Open Vault to retry the photo selection.</p>:
     <div className="edit-board">
@@ -67,7 +103,7 @@ export function PhotoShelf({edition,compact,choose,busy}:{
             <strong>{photo.hook}</strong>
           </a>
           <div><button disabled={busy} onClick={()=>choose(photo.brief+' '+photo.source)}>Use angle <ArrowRight size={14}/></button>
-            <a href={photo.source} title={photo.artist} rel="noreferrer" target="_blank">Source <ArrowUpRight size={13}/></a></div>
+            <a href={photo.source} title={photo.artist} rel="noreferrer" target="_blank">{photo.source.includes('flickr.com/')?'Flickr':'Commons'} <ArrowUpRight size={13}/></a></div>
         </div>)}
       </div>
       {!photos.length&&<p className="note">{!data?'Loading the edit…':'No more leads in this selection. Open Saved or write a brief below.'}</p>}

@@ -1,10 +1,25 @@
+import sharp from 'sharp';
 import {createHash} from 'node:crypto';
 
-type Pick = {id:string;topic:string;edition:string;beat:string;source:string;url:string;name:string;artist:string;terms:string;license:string;hook:string;brief:string;raw?:boolean};
+type Pick = {id:string;topic:string;edition:string;beat:string;source:string;url:string;name:string;artist:string;terms:string;license:string;hook:string;brief:string;raw?:boolean;print?:string;refill?:boolean};
 type Vote = Partial<Pick> & {state:string};
 const groups:Record<string,string[][]>={
- Brasil:[['Olodum','sound'],['Funk carioca','style'],['Edifício Copan','design'],['Skateboarding in Brazil','street'],['Gal Costa','sound'],['Orelhões','design'],['Chico Science','street'],['Caetano Veloso','style'],['Maracatu','sound'],['Manguebeat','street'],['Carmen Miranda','style'],['Frevo','sound']],
- Global:[['Lucha libre masks','style'],['Purikura','screen'],['Dekotora','design'],['Roller disco','street'],['Northern soul','sound'],['Ganguro','style'],['Vespa scooters','design'],['Harajuku','street'],['Boomboxes','sound'],['Kogal','style'],['Breakdancing','street'],['Turntables','sound']]
+ Brasil:[
+ ['Lençóis Maranhenses National Park','nature','Lençóis Maranhenses'],['Cine São Luiz (Recife)','screen','cinema Recife'],['Bumba meu boi','style','Bumba meu boi Maranhão'],['Jangadas','street','jangada Ceará'],
+ ['Cangaço','archive','Lampião cangaço'],['Elevador Lacerda','space','Salvador Bahia'],['Acarajé','food','acarajé Bahia'],['Futevôlei','play','futevolei Ipanema'],['Manguebeat','sound','Recife manguebeat'],['Cordel literature','design','literatura de cordel'],
+ ['Ayrton Senna','play','Ayrton Senna'],['Praia de Ipanema','nature','Ipanema'],['Lina Bo Bardi','space','SESC Pompeia'],['Carmen Miranda','screen','Carmen Miranda'],['Mercado Ver-o-Peso','food','mercado Belém Pará'],
+ ['Tarsila do Amaral','design','modernismo brasileiro'],['Pelourinho','street','Pelourinho Salvador'],['Chico Science','sound','Chico Science'],['Rio de Janeiro in the 1950s','archive','Rio de Janeiro 1950'],['Frevo','style','frevo Olinda'],
+ ['Museu de Arte Contemporânea de Niterói','space','Niterói Niemeyer'],['Pão de queijo','food','Minas Gerais pão de queijo'],['Pantanal','nature','Pantanal Brasil'],['Capoeira','play','capoeira Bahia'],['Paraty','street','Paraty Rio'],['Cinemas in São Paulo','screen','Cine Belas Artes São Paulo'],
+ ['Gal Costa','sound','Gal Costa'],['Orelhões','design','orelhão Brasil'],['Maracatu','style','maracatu Recife'],['Construction of Brasília','archive','Brasília construção']
+ ],
+ Global:[
+ ['Jeepneys','street','Manila jeepney'],['The General (1926 film)','screen','Buster Keaton'],['Sumo wrestlers','play','sumo Tokyo'],['Soviet bus stops','space','bus stop Georgia'],['Sapeurs','style','sapeurs Congo'],['Cha chaan teng','food','Hong Kong cafe'],
+ ['Kowloon Walled City','archive','Kowloon Walled City'],['Diving platforms','nature','Adriatic diving'],['Pachinko parlors','design','pachinko Tokyo'],['Tango dancers','sound','Buenos Aires tango'],
+ ['Flight attendants','style','airline uniform vintage'],['Dabbawalas','food','Mumbai dabbawala'],['Coney Island','play','Coney Island'],['Love hotels','space','Osaka neon'],['Ryuichi Sakamoto','sound','Ryuichi Sakamoto'],['Photo booths','design','Berlin photobooth'],
+ ['Metropolis (1927 film)','screen','Fritz Lang Metropolis'],['Kites in Afghanistan','nature','Kabul kites'],['Tuk tuks','street','Bangkok street'],['World fairs','archive','Expo 67 Montreal'],
+ ['Purikura','screen','purikura'],['Ferries in Istanbul','street','Istanbul ferry'],['Salt pans','nature','Salar de Uyuni'],['Northern soul','sound','Northern soul dance'],['Lucha libre masks','play','lucha libre México'],
+ ['Monobloc chairs','design','plastic chairs street'],['Harajuku','style','Harajuku street style'],['Diners','food','American diners'],['Rooftop swimming pools','space','rooftop pool Singapore'],['Drive-in theaters','archive','drive in cinema']
+ ]
 };
 async function commons(edition:string,[topic,beat]:string[]):Promise<Pick[]> {
  const qs=new URLSearchParams({action:'query',generator:'categorymembers',gcmtitle:'Category:'+topic,gcmtype:'file',gcmlimit:'35',prop:'imageinfo',iiprop:'url|extmetadata|size',iiurlwidth:'800',format:'json'});
@@ -27,7 +42,7 @@ async function commons(edition:string,[topic,beat]:string[]):Promise<Pick[]> {
   const source=i.descriptionurl,url=i.thumburl,name=String(page.title).slice(5);
   if(!artist||artist.length>150||!/^CC (BY [234]\.0)$|^CC0$/.test(license)||!terms.startsWith('https://creativecommons.org/')||
    !source?.startsWith('https://commons.wikimedia.org/wiki/File:')||!/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(url)||
-   /logo|diagram|poster|screenshot|signature|map of|grave|cemitério|CD player|AM-FM|product shot|packshot|isolated on white|white background|stock photo|technical drawing|floor plan/i.test(name))continue;
+   /mode uit engeland|walk of fame|pose with|above wing|evento de campanha|ko[rl]eaanse weesjes|logo|diagram|poster|screenshot|signature|map of|grave|cemitério|CD player|AM-FM|product shot|packshot|isolated on white|white background|stock photo|technical drawing|floor plan/i.test(name))continue;
   const id=createHash('sha256').update(source).digest('hex');
   const br=edition==='Brasil';
   const hook=name.replace(/\.jpe?g$/i,'').replace(/_/g,' ').slice(0,68);
@@ -36,35 +51,118 @@ async function commons(edition:string,[topic,beat]:string[]):Promise<Pick[]> {
  }
  return rows;
 }
-export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:number,search=commons,cursor=0){
- const seen=new Set(votes.flatMap(v=>[v.id,v.source]));
- const used=(x:Pick)=>seen.has(x.source)||seen.has(x.id);
- const result:Pick[]=[];
- const family=(topic:string)=>{
-  const groups=[/copan/i,/skate/i,/harajuku/i,/roller disco/i,/lucha libre/i,/osaka|purikura/i,/taichung|vespa/i,/tokyo auto salon|dekotora/i,/funk carioca|mc dricka|mc japa/i,/olodum|olinda/i];
-  return groups.find(g=>g.test(topic))?.source||topic;
- };
- const fresh=(x:Pick)=>!used(x)&&!result.some(y=>x.artist===y.artist||family(x.topic)===family(y.topic)||x.source===y.source);
- const score=(beat:string)=>{
-   const reviewed=votes.filter(v=>v.beat===beat&&v.state!=='new');
-   return (2+reviewed.filter(v=>['keep','lead'].includes(v.state)).length)/(4+reviewed.length);
- };
- const pool=reserve.filter(x=>x.edition===edition&&!used(x)).sort((a,b)=>score(b.beat)-score(a.beat));
- const add=()=>{const x=pool.find(x=>fresh(x)&&!result.some(y=>x.beat===y.beat))||pool.find(fresh);if(x)result.push(x);return !!x};
- while(result.length<Math.min(2,limit)&&add()){}
- const list=groups[edition];
- const offset=cursor%list.length;
- const queue=[...list.slice(offset),...list.slice(0,offset)];
- const recent=votes.slice(-8);
- queue.sort((a,b)=>Number(recent.some(x=>family(x.topic||"")===family(a[0])))-Number(recent.some(x=>family(x.topic||"")===family(b[0]))));
- const jobs=queue.filter(([topic])=>!result.some(x=>family(topic)===family(x.topic))).slice(0,2);
- const cached=await Promise.allSettled(limit>result.length?jobs.map(pair=>search(edition,pair)):[]);
- for(const job of cached){
-   if(job.status==='rejected'||result.length>=limit)continue;
-   const candidate=job.value.filter(x=>fresh(x)&&!reserve.some(r=>r.source===x.source)).sort((a,b)=>Number(recent.some(x=>x.artist===a.artist))-Number(recent.some(x=>x.artist===b.artist)))[0];
-   if(candidate)result.push(candidate);
+let openverseRetryAt=0;
+async function readPublic(url:string,limit:number,signal:AbortSignal){
+ const response=await fetch(url,{signal,redirect:'error',headers:{'User-Agent':'Mildincident/0.1 (https://github.com/Veev078/Mildincident)'}});
+ if(response.status===429&&url.startsWith('https://api.openverse.org/')){
+  openverseRetryAt=Date.now()+1000*Math.max(120,Number(response.headers.get('retry-after'))||0);
  }
- while(result.length<limit&&add()){}
- return result.map(x=>({...x,refill:true,state:'new',priority:-10,shoot:x.source,
-  angles:[((edition==='Brasil'?{style:'Quem veste o artista?',design:'Como o desenho muda a rua?',street:'Quem escolhe o palco na cidade?',sound:'Quem dá o sinal para começar?'}:{style:'Who chose the uniform?',design:'What makes a working object personal?',screen:'Who gets the last edit?',street:'Who gets to use the street?',sound:'Where does the dance floor begin?'}) as Record<string,string>)[x.beat]||x.hook]}));
+ if(!response.ok||!response.body)throw Error('Source unavailable');
+ const chunks:Buffer[]=[];
+ let size=0;
+ for await(const chunk of response.body){
+  if((size+=chunk.length)>limit)throw Error('Response too large');
+  chunks.push(Buffer.from(chunk));
+ }
+ return Buffer.concat(chunks);
+}
+
+// Resolve the original Flickr page. Search metadata alone cannot authorize a preview.
+async function flickr(edition:string,[topic,beat,query]:string[],signal:AbortSignal):Promise<Pick[]>{
+ if(Date.now()<openverseRetryAt)return [];
+ const q=new URLSearchParams({q:query,license:'by',source:'flickr',page_size:'15'});
+ const results=JSON.parse((await readPublic('https://api.openverse.org/v1/images/?'+q,500000,signal)).toString()).results;
+ const rows=results.filter((x:any)=>x.license==='by'&&!x.mature&&x.creator&&x.creator.length<130&&
+  /^https:\/\/www\.flickr\.com\/photos\/[\w@.-]+\/\d+\/?$/.test(x.foreign_landing_url)&&
+  !/logo|diagram|screenshot|poster|packshot|product shot|white background/i.test(x.title||''));
+ const checks=await Promise.allSettled(rows.slice(0,2).map(async(x:any)=>{
+  const source=String(x.foreign_landing_url);
+  const key=source.split('/').filter(Boolean).pop();
+  const html=(await readPublic(source,2400000,signal)).toString();
+  const url=html.match(/<meta property="og:image" content="([^"]+)"/)?.[1];
+  if(!url||!/^https:\/\/live\.staticflickr\.com\/\d+\/\d+_[a-z0-9_]+\.jpg$/.test(url)||!url.split('/').pop()?.startsWith(key+'_')||
+    !/href="https:\/\/creativecommons\.org\/licenses\/by\/2\.0\/[^"]*"[^>]*rel="license\b/.test(html))throw Error('Unconfirmed record');
+  const name=String(x.title||query).slice(0,100);
+  return {edition,topic:query,beat,url,source,name,artist:x.creator,license:'CC BY 2.0',terms:'https://creativecommons.org/licenses/by/2.0/',
+   id:createHash('sha256').update(source).digest('hex'),raw:true,hook:name.slice(0,68),
+   brief:edition==='Brasil'?'Confira a relação com '+query+'. Localize a cena e procure a sequência do fotógrafo.':'Verify the connection to '+query+'. Identify the setting and trace the photographer’s sequence.'};
+ }));
+ return checks.flatMap(r=>r.status==='fulfilled'?[r.value]:[]);
+}
+
+// Screen out blank or unusable thumbnails without retaining image bytes.
+async function inspect(x:Pick,signal:AbortSignal){
+ if(!/^https:\/\/(?:(?:thumb|upload)\.wikimedia\.org|live\.staticflickr\.com)\//.test(x.url))return null;
+ const bytes=await readPublic(x.url,3000000,signal);
+ const img=sharp(bytes,{limitInputPixels:12000000});
+ const meta=await img.metadata();
+ if(meta.format!=='jpeg'||Math.min(meta.width,meta.height)<400||Math.max(meta.width/meta.height,meta.height/meta.width)>2.2)return null;
+ const pixels=await img.resize(48,48,{fit:'fill'}).greyscale().raw().toBuffer();
+ let sum=0,sq=0,extreme=0;
+ for(const p of pixels){sum+=p;sq+=p*p;if(p<6||p>249)extreme++}
+ const contrast=Math.sqrt(sq/pixels.length-(sum/pixels.length)**2);
+ if(contrast<15||extreme>pixels.length*.76)return null;
+ return {...x,print:createHash('sha256').update(pixels).digest('hex')};
+}
+const family=(topic='')=>{
+ const keys=[/olinda|olodum/i, /marajó|bumba meu boi/i, /belém|círio|ver-o-peso/i, /recife|manguebeat|cine são luiz/i,/havana/i,/kyoto|pachinko/i,/rizal|jeepney/i,/rooftop/i,/kites/i,/niterói/i,/buenos aires|tango/i,/jangadas|paracuru|beira-mar/i,/copan/i,/skate/i,/harajuku/i,/roller disco/i,/lucha libre/i,/osaka|purikura/i,/taichung|vespa/i,/tokyo auto salon|dekotora/i,/funk carioca|mc dricka|mc japa|funk no museu/i,/ipanema/i,/cangaço/i,/sumo/i,/dabbawala/i,/carmen miranda/i,/sapeur/i,/sakamoto/i];
+ return keys.find(g=>g.test(topic))?.source||topic.toLowerCase();
+};
+const linkKey=(url='')=>url.replace(/\/$/,'').replace(/^https:\/\/www\.flickr\.com\/photos\/[^/]+\//,'flickr:');
+export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:number,search=commons,cursor=0,mix:string[]=[]){
+ const seen=new Set(votes.flatMap(v=>[v.id,linkKey(v.source),v.print]).filter(Boolean));
+ const result:Pick[]=[];
+ const accepts=(beat:string)=>!mix.length||mix.includes(beat);
+ const fresh=(x:Pick)=>accepts(x.beat)&&!seen.has(x.id)&&!seen.has(linkKey(x.source))&&!(x.print&&seen.has(x.print))&&
+   !result.some(y=>x.artist===y.artist||family(x.topic)===family(y.topic)||linkKey(x.source)===linkKey(y.source)||x.print&&x.print===y.print);
+ const history=votes.filter(v=>v.refill||v.state!=='new');
+ const recent=history.slice(-12);
+ const counts=(beat:string)=>recent.filter(x=>x.beat===beat).length;
+ const weight=(beat:string,topic:string,artist?:string)=>{
+   const reviewed=history.filter(v=>v.beat===beat&&v.state!=='new');
+   const affinity=(2+reviewed.filter(v=>v.state==='keep'||v.state==='lead').length)/(4+reviewed.length);
+   return affinity-.31*counts(beat)-4*Number(recent.some(v=>family(v.topic)===family(topic)))-
+    2*Number(artist&&recent.some(v=>v.artist===artist)||false)-3*Number(result.some(v=>v.beat===beat));
+ };
+ const pool=reserve.filter(x=>x.edition===edition);
+ const add=(choices:Pick[])=>{
+  const next=choices.filter(fresh).sort((a,b)=>weight(b.beat,b.topic,b.artist)-weight(a.beat,a.topic,a.artist))[0];
+  if(!next||result.length>=limit)return false;
+  result.push(next);return true;
+ };
+ const seeds=pool.filter(x=>!recent.some(v=>family(v.topic)===family(x.topic)||v.artist===x.artist));
+ add(seeds);
+ const routes=groups[edition].filter(([,beat])=>accepts(beat));
+ const pos=(cursor+history.length)%Math.max(1,routes.length);
+ const queue=[...routes.slice(pos),...routes.slice(0,pos)].filter(([topic,,q])=>!result.some(x=>[family(topic),family(q)].includes(family(x.topic))));
+ const jobs:string[][]=[];
+ while(queue.length&&jobs.length<3){
+  const rank=([topic,beat]:string[])=>weight(beat,topic)-5*Number(jobs.some(j=>j[1]===beat));
+  queue.sort((a,b)=>rank(b)-rank(a));
+  jobs.push(queue.shift()!);
+ }
+ const signal=AbortSignal.timeout(13000);
+ const live=await Promise.allSettled(jobs.map(async(pair,index)=>{
+   const entries=index===0&&search===commons?await flickr(edition,pair,signal):await search(edition,pair);
+   const options=entries.filter(x=>fresh(x)&&!pool.some(r=>linkKey(x.source)===linkKey(r.source)));
+   const start=cursor%Math.max(1,options.length);
+   for(const x of [...options.slice(start),...options.slice(0,start)].slice(0,2)){
+    if(search!==commons)return x;
+    try{const ok=await inspect(x,signal);if(ok&&fresh(ok))return ok}catch{}
+   }
+ }));
+ const candidates=live.flatMap(r=>r.status==='fulfilled'&&r.value?[r.value]:[]);
+ if(candidates[0]?.source.startsWith('https://www.flickr.com/'))add([candidates[0]]);
+ if(result.length<2&&!result.some(x=>x.source.includes('flickr.com')))add(seeds.filter(x=>x.source.includes('flickr.com')));
+ if(result.length<2)add(seeds);
+ const all=[...candidates.filter(x=>!recent.some(v=>family(v.topic)===family(x.topic)||v.artist===x.artist)),...seeds];
+ while(result.length<limit&&(add(all)||add([...candidates,...pool]))){}
+ const angles:Record<string,string[]>={
+   style:['Who chose the uniform?','Quem veste o artista?'],design:['What makes a working object personal?','Como o desenho muda a rua?'],
+   screen:['Who gets the last edit?','O que ficou fora do quadro?'],street:['Who gets to use the street?','Quem escolhe o palco na cidade?'],
+   sound:['Where does the dance floor begin?','Quem dá o sinal para começar?'],archive:['What vanished from everyday life?','O que sumiu do cotidiano?'],
+   play:['How do you invent a playing field?','Como se inventa uma quadra?'],food:['What do regulars know to order?','O que só os fregueses sabem pedir?'],
+   space:['Who actually uses this space?','Quem ocupa esse espaço?'],nature:['What changes with the tide?','O que muda com a maré?']
+ };
+ return result.map(x=>({...x,refill:true,state:'new',priority:-10,shoot:x.source,angles:[angles[x.beat]?.[Number(edition==='Brasil')]||x.hook]}));
 }

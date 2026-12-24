@@ -1,3 +1,4 @@
+import { validMix } from '../shared/photo-mix.ts';
 import { refill } from './refill.ts';
 import express, {type Express} from 'express';
 import {existsSync, readFileSync, writeFileSync, renameSync, mkdirSync} from 'node:fs';
@@ -41,7 +42,7 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
       if(room<=0){res.status(409).json({message:'Vault is full. Clear passed previews in Vault to make space.'});return}
       const start=cursor.get(edition)||0;
       cursor.set(edition,start+2);
-      const fresh=await refill(edition,[...catalog,...data.prior.filter(Boolean),...data.items],JSON.parse(file('refills.json')),Math.min(room,4),fixture?async()=>[]:undefined,start);
+      const fresh=await refill(edition,[...catalog,...data.prior.filter(Boolean),...data.items],JSON.parse(file('refills.json')),Math.min(room,4),fixture?async()=>[]:undefined,start,validMix(req.body?.mix));
       if(!fresh.length){res.json({ids:[],searched:0});return}
       if(read()!==before){res.status(409).json({message:'Vault changed during search. Try again to keep your latest edits.'});return}
       data.items.push(...fresh);
@@ -63,7 +64,7 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
     const catalog:Frame[]=JSON.parse(file('catalog.json')).filter((x:Frame)=>x.edition===edition);
     const saved=existsSync(path)?JSON.parse(readFileSync(path,'utf8')).data:null;
     const items:Frame[] = saved?.items??catalog;
-    for(const i of items)if(i.refill&&typeof i.url==='string'&&/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url)&&i.source?.startsWith('https://commons.wikimedia.org/wiki/File:'))catalog.push(i);
+    for(const i of items)if(i.refill&&typeof i.url==='string'&&((/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url)&&i.source?.startsWith('https://commons.wikimedia.org/wiki/File:'))||(i.url.startsWith('https://live.staticflickr.com/')&&i.source?.startsWith('https://www.flickr.com/photos/'))))catalog.push(i);
     const states=new Map(items.map(i=>[i.id,i.state]));
     const known=new Set(catalog.map(i=>i.id));
     const history=new Set<string>(saved?.prior?.map((i:Frame)=>i.id));

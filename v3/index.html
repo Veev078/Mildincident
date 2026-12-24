@@ -210,7 +210,7 @@ async function readCloud(){
   for(const i of pack.filter(i=>i.edition===edition&&i.addition)){
    if(items.length<60&&!items.some(x=>x.id===i.id)&&!prior.some(x=>x.id===i.id))items.push({...i})
   }
-  for(const i of items)if(i.refill&&/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url))i.src=i.url;
+  for(const i of items)if(i.refill&&(i.url?.startsWith("https://live.staticflickr.com/")||/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url)))i.src=i.url;
   for(const i of items)if(catalog.has(i.id)){
    const current=catalog.get(i.id)
    i.src=current.url
@@ -281,7 +281,7 @@ $('#undo').onclick=()=>{
 $("#clear").onclick=()=>{
  const ids=new Set(items.filter(i=>i.state==="pass"&&!drafts.some(d=>d.frames.includes(i.id))).map(i=>i.id));
  if(!ids.size||!confirm("Remove "+ids.size+" passed previews and their undo history from "+brand.value+"? Original files are unchanged."))return;
- prior=[...prior,...items.filter(i=>ids.has(i.id)&&i.topic).map(({id,topic,state,artist,creatorPage,publication,angles,source,beat})=>({id,topic,state,artist,creatorPage,publication,angles,source,beat}))].slice(-500);
+ prior=[...prior,...items.filter(i=>ids.has(i.id)&&i.topic).map(({id,topic,state,artist,creatorPage,publication,angles,source,beat,print,refill})=>({id,topic,state,artist,creatorPage,publication,angles,source,beat,print,refill}))].slice(-500);
  items=items.filter(i=>!ids.has(i.id));events=events.filter(e=>!ids.has(e.id));message.textContent="Passed previews cleared.";save()
 };
 const feeds=/*FEEDS*/{};
