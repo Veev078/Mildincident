@@ -609,3 +609,4 @@ button:disabled:not(.quiet) { opacity: .55; }
  .edit-tools{gap:10px}
  .edit-tools h2{font-size:1.4rem}
 }
+.shelf-actions {flex-wrap:wrap} @media(max-width:590px){.shelf-actions .primary{width:100%;justify-content:center}.shelf-actions{gap:6px}.shelf-actions a{gap:4px}.edit-tools{flex-wrap:wrap}}

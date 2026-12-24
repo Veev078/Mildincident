@@ -40,3 +40,37 @@ test('past stories remain reachable while new photos open in the matching editio
   await expect(page.locator('.name')).toHaveText(topic!);
   await expect(page.locator('header select')).toHaveValue('Brasil');
 });
+
+test('refill after an empty Brasil queue preserves decisions and isolates editions',async({page})=>{
+ await page.route('https://**/*',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'}));
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/discover');
+ await page.getByLabel('Studio password').fill('fixture-browser-password');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('combobox',{name:'Publication',exact:true}).selectOption('mildincident-brasil');
+ const fill=page.getByRole('button',{name:'Find more photos'});
+ await expect(page.locator('.shelf-actions a').first()).toHaveAttribute('href',/Brasil/);
+ await fill.click();
+ await expect(page.getByText(/4 added to review/)).toBeVisible();
+ const read=()=>page.evaluate(async()=>await (await fetch('/api/vault/Brasil')).json());
+ const old=await read();
+ let kept=0;
+ for(const x of old.data.items)if(x.hook)x.state=kept++<8?'keep':'pass';
+ const write=()=>page.evaluate(async old=>(await fetch('/api/vault/Brasil',{method:'PUT',headers:{'Content-Type':'application/octet-stream','X-MI-Action':'1','If-Match':old.revision},body:JSON.stringify(old.data)})).status,old);
+ expect(await write()).toBe(200);
+ await page.reload();
+ await expect(page.getByText(/Review photos 0/)).toBeVisible();
+ await fill.click();
+ await expect(page.getByText(/4 added to review/)).toBeVisible();
+ await expect(page.getByText(/Saved 8/)).toBeVisible();
+ const current=await read();
+ expect(current.data.items.slice(0,old.data.items.length)).toEqual(old.data.items);
+ expect(new Set(current.data.items.map((x:any)=>x.id)).size).toBe(current.data.items.length);
+ expect(await write()).toBe(409);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+ await page.locator('.edit-frame > a').first().click();
+ await page.getByRole('button',{name:/Save →/}).click();
+ await expect(page.locator('#sync')).toHaveText('Synced');
+ expect((await read()).data.items.filter((x:any)=>x.state==='keep')).toHaveLength(9);
+ expect(await page.evaluate(async()=>(await (await fetch('/api/vault/Global')).json()).revision)).toBe('0');
+});

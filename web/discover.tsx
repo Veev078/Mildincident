@@ -123,7 +123,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     <section className="discover-hero">
       <div className="hero-text">{publication && <p className="eyebrow publication-title">{publication.name}</p>}<h1><Compass size={20} /> Discover<em>.</em></h1></div>
       {(brand === 'mildincident' || brand === 'mildincident-brasil') &&
-        <PhotoShelf choose={useAngle} busy={working} compact={candidates.length > 0} edition={brand === 'mildincident' ? 'Global' : 'Brasil'} />}
+        <PhotoShelf key={brand} choose={useAngle} busy={working} compact={candidates.length > 0} edition={brand === 'mildincident' ? 'Global' : 'Brasil'} />}
       <details className="research-controls" open={custom} onToggle={event=>toggleBrief(event.currentTarget.open)}><summary>Custom research brief</summary>
       <form className="brief" onSubmit={discover} aria-label="Research brief">
         <fieldset disabled={working}><legend>Editorial preset</legend><div className="presets">

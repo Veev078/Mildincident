@@ -210,6 +210,7 @@ async function readCloud(){
   for(const i of pack.filter(i=>i.edition===edition&&i.addition)){
    if(items.length<60&&!items.some(x=>x.id===i.id)&&!prior.some(x=>x.id===i.id))items.push({...i})
   }
+  for(const i of items)if(i.refill&&/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url))i.src=i.url;
   for(const i of items)if(catalog.has(i.id)){
    const current=catalog.get(i.id)
    i.src=current.url
@@ -227,7 +228,7 @@ async function readCloud(){
 }
 function writeCloud(refresh){
  const edition=brand.value;
- const body=JSON.stringify({items:items.map(i=>({...i,edition,src:catalog.has(i.id)?undefined:i.src})),events,prior,refs,signals,drafts})
+ const body=JSON.stringify({items:items.map(i=>({...i,edition,src:catalog.has(i.id)||i.refill?undefined:i.src})),events,prior,refs,signals,drafts})
  inflight++;$('#sync').textContent='Saving…';
  writes=writes.then(async()=>{
   if(halted)return
@@ -280,7 +281,7 @@ $('#undo').onclick=()=>{
 $("#clear").onclick=()=>{
  const ids=new Set(items.filter(i=>i.state==="pass"&&!drafts.some(d=>d.frames.includes(i.id))).map(i=>i.id));
  if(!ids.size||!confirm("Remove "+ids.size+" passed previews and their undo history from "+brand.value+"? Original files are unchanged."))return;
- prior=[...prior,...items.filter(i=>ids.has(i.id)&&i.topic).map(({id,topic,state,artist,creatorPage,publication,angles})=>({id,topic,state,artist,creatorPage,publication,angles}))].slice(-500);
+ prior=[...prior,...items.filter(i=>ids.has(i.id)&&i.topic).map(({id,topic,state,artist,creatorPage,publication,angles,source,beat})=>({id,topic,state,artist,creatorPage,publication,angles,source,beat}))].slice(-500);
  items=items.filter(i=>!ids.has(i.id));events=events.filter(e=>!ids.has(e.id));message.textContent="Passed previews cleared.";save()
 };
 const feeds=/*FEEDS*/{};
@@ -442,12 +443,23 @@ function render(){
   area.innerHTML='<div class="empty"><h1></h1><p></p></div>';
   $('h1').textContent=!tab&&items.length?'Review complete.':title;
   $('p').textContent=tab?'Save photos from different subjects. When two share an editorial angle, an idea appears. Build gives a frame priority.':items.length?kept.length+' saved. Open Vault to revisit your picks.':'Start with 5–10 photos from one subject. Swipe right to save, left to pass, or tap Build to start a story lead.';
+  if(!tab&&hosted) $('.empty').append(button('Find more photos',async()=>{
+   lock(true);message.textContent='Finding photos…';
+   await writes;
+   try{
+    if(halted)return;
+    const r=await fetch('/api/vault/refill/'+brand.value,{method:'POST',headers:{'X-MI-Action':'1'}});
+    const result=await r.json();
+    if(!r.ok||!result.ids.length){message.textContent=result.message||'No fresh matches this time. Try another set.';return}
+    location.assign('/vault?edition='+brand.value+'&photo='+result.ids[0])
+   }catch{message.textContent='Search unavailable. Please retry.'}finally{if(!halted)lock(false)}
+  },'primary'));
   if(!tab) $('.empty').append(button('Choose photos',()=>file.click(),'primary'));
   return
  }
  area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build flags a lead. Related saves from different subjects meet in Ideas.</small>';
  const img=$('figure img');img.src=x.src;img.alt=x.name;
- if(hosted&&catalog.has(x.id)){
+ if(hosted&&(catalog.has(x.id)||x.refill)){
   const warn=document.createElement('div');warn.hidden=true;
   warn.append('Preview unavailable. ',button('Retry',()=>render(),'plain'),button('Skip for now',()=>{
    const next=queue.length>1?queue[(queue.indexOf(x)+1)%queue.length]:null;
@@ -457,7 +469,7 @@ function render(){
   img.onerror=()=>{warn.hidden=false;img.style.height='75px'}
  }
  if(hosted&&x.hook){
-  const note=document.createElement('p');note.textContent=x.hook;note.style.cssText='font:20px Georgia;margin:10px 0';$('.actions').after(note)
+  const note=document.createElement('p');note.textContent=(x.raw?"Search result · ":"")+x.hook;note.style.cssText='font:20px Georgia;margin:10px 0';$('.actions').after(note)
  }
  if(x.kind){
   const meta=document.createElement('div');meta.className='kind';meta.textContent=x.kind;
@@ -531,7 +543,7 @@ file.onchange=async()=>{
  for(const f of file.files){
   let pic;
   try{
-   if(items.length>=60||f.size>12000000||!['image/jpeg','image/png','image/webp'].includes(f.type))throw Error();
+   if(items.length>=200||items.filter(i=>!i.refill).length>=60||f.size>12000000||!['image/jpeg','image/png','image/webp'].includes(f.type))throw Error();
    const id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await f.arrayBuffer())),n=>n.toString(16).padStart(2,'0')).join('');
    if(items.some(i=>i.id===id)||prior.some(i=>i.id===id)){duplicates++;continue}
    pic=await createImageBitmap(f);

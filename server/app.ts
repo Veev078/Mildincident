@@ -111,7 +111,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     auth.login(req, res, z.string().max(500).parse(req.body?.password));
   });
   app.use('/api', auth.authenticate);
-  registerVault(app, auth, config.databasePath);
+  registerVault(app, auth, config.databasePath, config.fixture);
   app.delete('/api/session', (_req, res) => { auth.logout(res); });
   app.get('/api/verification/carousel/:file', (req, res) => {
     const file = String(req.params.file);
