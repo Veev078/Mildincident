@@ -37,7 +37,7 @@ const {pathToFileURL}=require('node:url')
   assert.equal(await page.evaluate(()=>items[0].showLine),true)
  }
  await check(p)
- const file=p.waitForEvent('download');await click('Export picks')
+ const file=p.waitForEvent('download');await p.locator('#export').click()
  const q=await open()
  await q.setInputFiles('#json',await (await file).path())
  await q.waitForFunction(()=>drafts.length===1&&!document.querySelector('main').inert)

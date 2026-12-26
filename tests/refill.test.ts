@@ -39,3 +39,38 @@ test('a wide queue covers at least eight themes in three sets even with one favo
   assert.ok(seen.size>=8);
  }
 });
+
+import sharp from 'sharp';
+import {photoPrint,samePhoto} from '../server/photo-print.ts';
+test('recompression and small centred crops cannot resurface a pass',async()=>{
+ const image=sharp(Buffer.from('<svg width="600" height="600"><rect width="600" height="600" fill="#222"/><circle cx="215" cy="310" r="166" fill="#bbb"/></svg>'));
+ const a=await photoPrint(await image.clone().jpeg().toBuffer());
+ const b=await photoPrint(await image.clone().resize(320).jpeg({quality:52}).toBuffer());
+ const crop=await photoPrint(await image.clone().extract({left:30,top:30,width:540,height:540}).jpeg().toBuffer());
+ const other=await photoPrint(await image.clone().flop().jpeg().toBuffer());
+ assert.ok(samePhoto(a,b)&&samePhoto(crop,a));
+ assert.equal(samePhoto(a,other),false);
+ const [one,two]=reserve.filter((x:any)=>x.edition==='Global');
+ const rows=await refill('Global',[{state:'pass',print:a}],[{...one,print:b},{...two,print:other}],4,async()=>[]);
+ assert.deepEqual(rows.map(x=>x.id),[two.id]);
+});
+
+test('wide search separates creator aliases and discards cross-edition matches',async()=>{
+ const [one,two]=reserve.filter((x:any)=>x.edition==='Brasil');
+ const picks=await refill('Brasil',[],[{...one,artist:'José Silva'},{...two,artist:'Jose Silva from Salvador, Brasil'}],4,async()=>reserve.filter((x:any)=>x.edition==='Global'));
+ assert.equal(picks.length,1);
+ assert.equal(picks[0].edition,'Brasil');
+});
+
+test('all catalogue records have comparable photo signatures',()=>{
+ const prints=read('prints');
+ for(const x of [...read('catalog'),...reserve])assert.equal(Buffer.from(prints[x.id],'base64').length,400);
+});
+
+import {usefulLead} from '../server/refill.ts';
+test('skip opaque filenames and irrelevant facilities during live research',()=>{
+ assert.equal(usefulLead('DSC_0104','Havana public phone'),false);
+ assert.equal(usefulLead('Modřany, Botevova, dopravní hřiště.jpg','Roller skating rinks'),false);
+ assert.equal(usefulLead('Opening rolschaatsbaan Den Haag.jpg','Roller skating rinks'),true);
+ assert.equal(usefulLead('Milton Nascimento - Singer Composer (5007546427).jpg','Milton Nascimento'),true);
+});

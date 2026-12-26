@@ -35,7 +35,7 @@ const {pathToFileURL}=require('node:url')
   assert(sequences.some(s=>s.length===3))
   assert(sequences.every(g=>new Set(g).size===g.length))
   assert.equal(await p.locator('section h2').count(),sequences.length)
-  await p.reload();await ready()
+  await p.reload();await ready();await p.selectOption('select',edition);await ready()
   assert.equal(await p.evaluate(()=>items.filter(i=>i.state==='keep').length),batch.length)
   console.log(edition,batch.length,'decoded',new Set(topics).size,'themes',sequences.length,'ideas')
  }

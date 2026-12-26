@@ -1,3 +1,5 @@
+import {photoPrint,samePhoto} from './photo-print.ts';
+import prints from '../v3/prints.json' with {type:'json'};
 import sharp from 'sharp';
 import {createHash} from 'node:crypto';
 
@@ -5,6 +7,21 @@ type Pick = {id:string;topic:string;edition:string;beat:string;source:string;url
 type Vote = Partial<Pick> & {state:string};
 const groups:Record<string,string[][]>={
  Brasil:[
+ ["Tropicália", "sound", "Tropicália palco"],
+ ["Feira de São Cristóvão", "food", "Feira São Cristóvão barracas"],
+ ["Serra Pelada", "archive", "Serra Pelada garimpo"],
+ ["Teatro Oficina", "screen", "Teatro Oficina Bixiga"],
+ ["Edifício Itália", "space", "Edifício Itália vista"],
+ ["Bate-bola", "style", "bate bola subúrbio carioca"],
+ ["Frescobol", "play", "frescobol praia"],
+ ["Calçadão de Copacabana", "design", "calçadão Burle Marx"],
+ ["Barcos regionais", "street", "Manaus porto redes barcos"],
+ ["Pororoca", "nature", "pororoca Amapá"],
+ ["Milton Nascimento", "sound", "Clube da Esquina Milton Nascimento"],
+ ["Tapioca", "food", "tapioca feira Pernambuco"],
+ ["Cinema Novo", "screen", "Glauber Rocha filmagem"],
+ ["Congada", "style", "Congada Minas Gerais"],
+ ["Feira de Santana", "street", "Feira de Santana centro feira"],
  ['Lençóis Maranhenses National Park','nature','Lençóis Maranhenses'],['Cine São Luiz (Recife)','screen','cinema Recife'],['Bumba meu boi','style','Bumba meu boi Maranhão'],['Jangadas','street','jangada Ceará'],
  ['Cangaço','archive','Lampião cangaço'],['Elevador Lacerda','space','Salvador Bahia'],['Acarajé','food','acarajé Bahia'],['Futevôlei','play','futevolei Ipanema'],['Manguebeat','sound','Recife manguebeat'],['Cordel literature','design','literatura de cordel'],
  ['Ayrton Senna','play','Ayrton Senna'],['Praia de Ipanema','nature','Ipanema'],['Lina Bo Bardi','space','SESC Pompeia'],['Carmen Miranda','screen','Carmen Miranda'],['Mercado Ver-o-Peso','food','mercado Belém Pará'],
@@ -13,6 +30,21 @@ const groups:Record<string,string[][]>={
  ['Gal Costa','sound','Gal Costa'],['Orelhões','design','orelhão Brasil'],['Maracatu','style','maracatu Recife'],['Construction of Brasília','archive','Brasília construção']
  ],
  Global:[
+ ["Kissaten", "food", "Tokyo kissaten coffee"],
+ ["Roller skating rinks", "play", "roller rink night"],
+ ["Arcade cabinets", "design", "arcade cabinet neon"],
+ ["Sound systems", "sound", "Kingston dub sound system"],
+ ["Synchronised swimming", "nature", "synchronised swimming underwater"],
+ ["Mods (subculture)", "style", "Brighton mods scooters"],
+ ["Laundromats", "space", "laundromat night"],
+ ["Public telephones", "street", "Havana public phone"],
+ ["Méliès films", "screen", "Méliès film still"],
+ ["New York City in the 1970s", "archive", "New York subway 1970s"],
+ ["Bosozoku", "style", "bosozoku jackets"],
+ ["Film projectors", "screen", "projection booth cinema"],
+ ["Mahjong", "play", "mahjong Hong Kong alley"],
+ ["Listening booths", "sound", "record shop listening booth"],
+ ["Night markets in Taiwan", "food", "Taipei night market stalls"],
  ['Jeepneys','street','Manila jeepney'],['The General (1926 film)','screen','Buster Keaton'],['Sumo wrestlers','play','sumo Tokyo'],['Soviet bus stops','space','bus stop Georgia'],['Sapeurs','style','sapeurs Congo'],['Cha chaan teng','food','Hong Kong cafe'],
  ['Kowloon Walled City','archive','Kowloon Walled City'],['Diving platforms','nature','Adriatic diving'],['Pachinko parlors','design','pachinko Tokyo'],['Tango dancers','sound','Buenos Aires tango'],
  ['Flight attendants','style','airline uniform vintage'],['Dabbawalas','food','Mumbai dabbawala'],['Coney Island','play','Coney Island'],['Love hotels','space','Osaka neon'],['Ryuichi Sakamoto','sound','Ryuichi Sakamoto'],['Photo booths','design','Berlin photobooth'],
@@ -21,6 +53,14 @@ const groups:Record<string,string[][]>={
  ['Monobloc chairs','design','plastic chairs street'],['Harajuku','style','Harajuku street style'],['Diners','food','American diners'],['Rooftop swimming pools','space','rooftop pool Singapore'],['Drive-in theaters','archive','drive in cinema']
  ]
 };
+// Raw hits need enough descriptive evidence to be useful in review.
+export function usefulLead(name:string,topic:string){
+ const title=name.replace(/\.jpe?g$/i,'').trim();
+ if(!title||/^(?:(?:dscf?|img|pxl|pict|photo|image|untitled)[-_ ]*)?[\d_ -]+$/i.test(title))return false;
+ if(/signing .*ceremony|press conference|campanha eleitoral|com militantes|traffic playground|dopravní hřiště/i.test(title))return false;
+ if(topic==='Roller skating rinks'&&!/roller|skating|rolschaats|patina|rollschuh/i.test(title))return false;
+ return true;
+}
 async function commons(edition:string,[topic,beat]:string[]):Promise<Pick[]> {
  const qs=new URLSearchParams({action:'query',generator:'categorymembers',gcmtitle:'Category:'+topic,gcmtype:'file',gcmlimit:'35',prop:'imageinfo',iiprop:'url|extmetadata|size',iiurlwidth:'800',format:'json'});
  const r=await fetch('https://commons.wikimedia.org/w/api.php?'+qs,{signal:AbortSignal.timeout(7500),redirect:'error',headers:{'User-Agent':'Mildincident/0.1 (https://github.com/Veev078/Mildincident)'}});
@@ -40,7 +80,7 @@ async function commons(edition:string,[topic,beat]:string[]):Promise<Pick[]> {
   const val=(key:string)=>String(i.extmetadata?.[key]?.value||'').replace(/<[^>]*>/g,'').trim();
   const license=val('LicenseShortName'), artist=val('Artist'),terms=val('LicenseUrl').replace(/^http:/,'https:');
   const source=i.descriptionurl,url=i.thumburl,name=String(page.title).slice(5);
-  if(!artist||artist.length>150||!/^CC (BY [234]\.0)$|^CC0$/.test(license)||!terms.startsWith('https://creativecommons.org/')||
+  if(!usefulLead(name,topic)||!artist||artist.length>150||!/^CC (BY [234]\.0)$|^CC0$/.test(license)||!terms.startsWith('https://creativecommons.org/')||
    !source?.startsWith('https://commons.wikimedia.org/wiki/File:')||!/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(url)||
    /mode uit engeland|walk of fame|pose with|above wing|evento de campanha|ko[rl]eaanse weesjes|logo|diagram|poster|screenshot|signature|map of|grave|cemitério|CD player|AM-FM|product shot|packshot|isolated on white|white background|stock photo|technical drawing|floor plan/i.test(name))continue;
   const id=createHash('sha256').update(source).digest('hex');
@@ -72,7 +112,7 @@ async function flickr(edition:string,[topic,beat,query]:string[],signal:AbortSig
  if(Date.now()<openverseRetryAt)return [];
  const q=new URLSearchParams({q:query,license:'by',source:'flickr',page_size:'15'});
  const results=JSON.parse((await readPublic('https://api.openverse.org/v1/images/?'+q,500000,signal)).toString()).results;
- const rows=results.filter((x:any)=>x.license==='by'&&!x.mature&&x.creator&&x.creator.length<130&&
+ const rows=results.filter((x:any)=>x.license==='by'&&usefulLead(String(x.title||''),topic)&&!x.mature&&x.creator&&x.creator.length<130&&
   /^https:\/\/www\.flickr\.com\/photos\/[\w@.-]+\/\d+\/?$/.test(x.foreign_landing_url)&&
   !/logo|diagram|screenshot|poster|packshot|product shot|white background/i.test(x.title||''));
  const checks=await Promise.allSettled(rows.slice(0,2).map(async(x:any)=>{
@@ -102,26 +142,42 @@ async function inspect(x:Pick,signal:AbortSignal){
  for(const p of pixels){sum+=p;sq+=p*p;if(p<6||p>249)extreme++}
  const contrast=Math.sqrt(sq/pixels.length-(sum/pixels.length)**2);
  if(contrast<15||extreme>pixels.length*.76)return null;
- return {...x,print:createHash('sha256').update(pixels).digest('hex')};
+ return {...x,print:await photoPrint(bytes)};
 }
 const family=(topic='')=>{
  const keys=[/olinda|olodum/i, /marajó|bumba meu boi/i, /belém|círio|ver-o-peso/i, /recife|manguebeat|cine são luiz/i,/havana/i,/kyoto|pachinko/i,/rizal|jeepney/i,/rooftop/i,/kites/i,/niterói/i,/buenos aires|tango/i,/jangadas|paracuru|beira-mar/i,/copan/i,/skate/i,/harajuku/i,/roller disco/i,/lucha libre/i,/osaka|purikura/i,/taichung|vespa/i,/tokyo auto salon|dekotora/i,/funk carioca|mc dricka|mc japa|funk no museu/i,/ipanema/i,/cangaço/i,/sumo/i,/dabbawala/i,/carmen miranda/i,/sapeur/i,/sakamoto/i];
  return keys.find(g=>g.test(topic))?.source||topic.toLowerCase();
 };
-const linkKey=(url='')=>url.replace(/\/$/,'').replace(/^https:\/\/www\.flickr\.com\/photos\/[^/]+\//,'flickr:');
+const signature=(x:Partial<Pick>)=>(typeof x.print==="string"&&x.print)||(prints as Record<string,string>)[x.id||''];
+const creator=(x:string)=>String(x).normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/ from .+$/,'').replace(/[^\p{L}\p{N}]/gu,'')||x;
+const linkKey=(url='')=>String(url).replace(/\/$/,'').replace(/^https:\/\/www\.flickr\.com\/photos\/[^/]+\//,'flickr:');
 export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:number,search=commons,cursor=0,mix:string[]=[]){
+ const past=[...new Set(votes.map(signature).filter(Boolean))];
+ const memo=new Map<string,boolean>();
+ function seenPhoto(x:Pick){
+  const key=signature(x);
+  if(!key)return false;
+  if(!memo.has(key))memo.set(key,past.some(p=>samePhoto(p,key)));
+  return memo.get(key)!;
+ }
  const seen=new Set(votes.flatMap(v=>[v.id,linkKey(v.source),v.print]).filter(Boolean));
  const result:Pick[]=[];
  const accepts=(beat:string)=>!mix.length||mix.includes(beat);
- const fresh=(x:Pick)=>accepts(x.beat)&&!seen.has(x.id)&&!seen.has(linkKey(x.source))&&!(x.print&&seen.has(x.print))&&
-   !result.some(y=>x.artist===y.artist||family(x.topic)===family(y.topic)||linkKey(x.source)===linkKey(y.source)||x.print&&x.print===y.print);
+ const fresh=(x:Pick)=>accepts(x.beat)&&!seen.has(x.id)&&!seen.has(linkKey(x.source))&&!seenPhoto(x)&&
+   !result.some(y=>creator(x.artist)===creator(y.artist)||family(x.topic)===family(y.topic)||linkKey(x.source)===linkKey(y.source)||samePhoto(signature(x),signature(y)));
  const history=votes.filter(v=>v.refill||v.state!=='new');
  const recent=history.slice(-12);
+ const familiar=(x:Pick)=>recent.some(v=>family(v.topic)===family(x.topic)||v.artist&&creator(v.artist)===creator(x.artist));
+ // Distinguish a photo worth building around from a simple save. Give
+ // unseen beats a neutral prior and avoid overfitting to a small sample.
+ const affinity=(beat:string)=>{
+   const reviewed=history.filter(v=>v.beat===beat&&v.state!=='new').slice(-24);
+   const leads=reviewed.filter(v=>v.state==='lead').length;
+   return (2+2*leads+reviewed.filter(v=>v.state==='keep').length)/(4+reviewed.length+leads);
+ };
  const counts=(beat:string)=>recent.filter(x=>x.beat===beat).length;
  const weight=(beat:string,topic:string,artist?:string)=>{
-   const reviewed=history.filter(v=>v.beat===beat&&v.state!=='new');
-   const affinity=(2+reviewed.filter(v=>v.state==='keep'||v.state==='lead').length)/(4+reviewed.length);
-   return affinity-.31*counts(beat)-4*Number(recent.some(v=>family(v.topic)===family(topic)))-
+   return affinity(beat)-.31*counts(beat)-4*Number(recent.some(v=>family(v.topic)===family(topic)))-
     2*Number(artist&&recent.some(v=>v.artist===artist)||false)-3*Number(result.some(v=>v.beat===beat));
  };
  const pool=reserve.filter(x=>x.edition===edition);
@@ -130,32 +186,35 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
   if(!next||result.length>=limit)return false;
   result.push(next);return true;
  };
- const seeds=pool.filter(x=>!recent.some(v=>family(v.topic)===family(x.topic)||v.artist===x.artist));
+ const seeds=pool.filter(x=>!familiar(x));
  add(seeds);
  const routes=groups[edition].filter(([,beat])=>accepts(beat));
  const pos=(cursor+history.length)%Math.max(1,routes.length);
  const queue=[...routes.slice(pos),...routes.slice(0,pos)].filter(([topic,,q])=>!result.some(x=>[family(topic),family(q)].includes(family(x.topic))));
  const jobs:string[][]=[];
  while(queue.length&&jobs.length<3){
-  const rank=([topic,beat]:string[])=>weight(beat,topic)-5*Number(jobs.some(j=>j[1]===beat));
+  // Reserve one route for the least explored side of this edition.
+  const rank=([topic,beat]:string[])=>weight(beat,topic)-5*Number(jobs.some(j=>j[1]===beat))
+   -(jobs.length===2?Math.min(3,history.filter(v=>v.beat===beat).length)*.65:0);
   queue.sort((a,b)=>rank(b)-rank(a));
   jobs.push(queue.shift()!);
  }
  const signal=AbortSignal.timeout(13000);
  const live=await Promise.allSettled(jobs.map(async(pair,index)=>{
    const entries=index===0&&search===commons?await flickr(edition,pair,signal):await search(edition,pair);
-   const options=entries.filter(x=>fresh(x)&&!pool.some(r=>linkKey(x.source)===linkKey(r.source)));
+   const options=entries.filter(x=>x.edition===edition&&fresh(x)&&!pool.some(r=>linkKey(x.source)===linkKey(r.source)));
    const start=cursor%Math.max(1,options.length);
    for(const x of [...options.slice(start),...options.slice(0,start)].slice(0,2)){
     if(search!==commons)return x;
-    try{const ok=await inspect(x,signal);if(ok&&fresh(ok))return ok}catch{}
+    try{const ok=await inspect(x,signal);if(ok&&fresh(ok)&&!pool.some(r=>samePhoto(ok.print,signature(r))))return ok}catch{}
    }
  }));
  const candidates=live.flatMap(r=>r.status==='fulfilled'&&r.value?[r.value]:[]);
- if(candidates[0]?.source.startsWith('https://www.flickr.com/'))add([candidates[0]]);
+ const novel=candidates.filter(x=>!familiar(x));
+ if(novel.length)add(novel);
  if(result.length<2&&!result.some(x=>x.source.includes('flickr.com')))add(seeds.filter(x=>x.source.includes('flickr.com')));
  if(result.length<2)add(seeds);
- const all=[...candidates.filter(x=>!recent.some(v=>family(v.topic)===family(x.topic)||v.artist===x.artist)),...seeds];
+ const all=[...novel,...seeds];
  while(result.length<limit&&(add(all)||add([...candidates,...pool]))){}
  const angles:Record<string,string[]>={
    style:['Who chose the uniform?','Quem veste o artista?'],design:['What makes a working object personal?','Como o desenho muda a rua?'],
