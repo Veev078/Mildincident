@@ -1,3 +1,4 @@
+import {zipSync,strToU8} from 'fflate';
 import { textSlide, preparationBlocksHandoff, type PhotoEvidence, type Story } from '../shared/domain.ts';
 import { Store, type Snapshot, type Attempt } from './db.ts';
 import type { Configuration } from './config.ts';
@@ -33,6 +34,8 @@ export class Publication {
     if (story.status !== 'approved') throw new AppError(409, 'not_approved', 'Select this story for Studio first.');
     if (!story.caption.trim()) throw new AppError(422, 'empty_caption', 'Write and save a caption before approving.');
     if (!story.media.slides.some(slide => !textSlide(slide))) throw new AppError(422, 'empty_carousel', 'Select at least one photograph before approving.');
+    if (story.creative.captionBasis === 'provisional')
+        throw new AppError(409, 'review_caption', 'Update the caption for these photos and save again.');
     const assets = story.media.slides.map(slide => textSlide(slide) ? null : this.store.asset(story.id, slide.id, false));
     for (const [i, asset] of assets.entries()) {
       if (!asset) continue;
@@ -52,6 +55,40 @@ export class Publication {
     }), story.preset.language);
     if ([...text].length > 2200) throw new AppError(422, 'caption_length', 'The caption and credits exceed 2,200 characters. Shorten the caption.');
     return { text, assets };
+  }
+
+  async download(story: Story, revision: number) {
+    const check = () => {
+      const current = this.store.get(story.brandId, story.id);
+      if (current.trashedAt || current.revision !== revision || story.revision !== revision)
+        throw new AppError(409, 'stale_export', 'Reload the latest saved version before downloading.');
+      if (preparationBlocksHandoff(current.creative.preparation))
+        throw new AppError(409, 'preparing', 'Wait for preparation to finish.');
+      return this.eligible(current);
+    };
+    const {text,assets} = check();
+    const files: Record<string,Uint8Array> = {'caption.txt':strToU8(text)};
+    const notes = [story.idea.title, 'Upload the numbered JPEGs in order. Keep the credits in caption.txt.'];
+    const music = story.creative.music;
+    if (music?.kind === 'track') notes.push('Check in Instagram: '+music.track.artist+' — '+music.track.title, music.track.url || '', music.note);
+    let total = 0;
+    for (const [index,slide] of story.media.slides.entries()) {
+      const number = String(index+1).padStart(2,'0');
+      const asset = assets[index];
+      notes.push('', number+' · '+(asset ? assetAlt(asset) : 'Text slide'), asset?.source || '');
+      const jpg = await imageWork.run('handoff', async () => {
+        const file = asset ? this.store.asset(story.id,slide.id) : null;
+        if (asset && (!file?.bytes || file.checksum !== asset.checksum || file.eligibility.status !== 'ready'))
+          throw new AppError(409,'changed_photo','A photo changed. Reload the post.');
+        return renderSlide(file?.bytes || null,story.media.frame,slide,!!file && nativeArtifact(file,file.width,file.height));
+      });
+      total += jpg.length;
+      if (total > 32000000) throw new AppError(413,'package_size','Download these large slides individually.');
+      files[number+'.jpg'] = jpg;
+    }
+    check();
+    files['notes.txt'] = strToU8(notes.join('\n'));
+    return Buffer.from(zipSync(files,{level:0}).buffer);
   }
 
   async submit(brandId: string, storyId: string, revision: number) {

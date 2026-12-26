@@ -147,7 +147,7 @@ export class PublicHttp {
         // Originals and derivatives share Wikimedia's media service and its cooldown.
         const origin = media ? 'wikimedia-media' : url.origin;
         await this.admit(origin, media, signal);
-        const headers = { Accept: accept, 'User-Agent': this.contact };
+        const headers: Record<string,string> = ['www.artic.edu','api.artic.edu'].includes(url.hostname) ? { Accept: accept, 'AIC-User-Agent': 'Mildincident/1.0 (' + this.contact + ')' } : { Accept: accept, 'User-Agent': this.contact };
         let reply: PublicReply;
         if (this.proxy) {
           const response = await fetch(url, { headers, redirect: 'manual', signal });

@@ -12,7 +12,7 @@ import {imageRights} from './rights.ts';
 import {AppError} from './errors.ts';
 
 const input=z.object({ids:z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(4).refine(xs=>new Set(xs).size===xs.length),angle:z.string().trim().max(160).default('')}).strict();
-const record=z.object({source:z.string().max(1500).regex(/^https:\/\/(commons\.wikimedia\.org\/wiki\/File:[^?#]+|www\.flickr\.com\/photos\/[\w@.-]+\/\d+\/?)$/),topic:z.string().min(1).max(180),name:z.string().min(1).max(500),hook:z.string().optional(),brief:z.string().optional()});
+const record=z.object({source:z.string().max(1500).regex(/^https:\/\/(www\.artic\.edu\/artworks\/\d+|commons\.wikimedia\.org\/wiki\/File:[^?#]+|www\.flickr\.com\/photos\/[\w@.-]+\/\d+\/?)$/),topic:z.string().min(1).max(180),name:z.string().min(1).max(500),hook:z.string().optional(),brief:z.string().optional()});
 type Frame=z.infer<typeof record>;
 function key(url:string){return decodeURIComponent(new URL(url).pathname).replaceAll('_',' ').replace(/\/$/,'')}
 export async function original(live:LiveEditorial,x:Frame){
@@ -36,7 +36,7 @@ export async function buildVaultPost(store:Store,live:LiveEditorial,dir:string,e
  const items=snapshot?JSON.parse(snapshot).data.items:[];
  const frames=ids.map(id=>{
   const checked=record.safeParse(items.find((x:any)=>x.id===id&&x.edition===edition&&['keep','lead'].includes(x.state)));
-  if(!checked.success)throw new AppError(409,'vault_selection','Choose current saved Commons or Flickr photos in this edition.');
+  if(!checked.success)throw new AppError(409,'vault_selection','Choose current saved catalogue photos in this edition.');
   return checked.data;
  });
  const openingId='vault-'+createHash('sha256').update(JSON.stringify([brand,...ids])).digest('hex').slice(0,40);
@@ -49,7 +49,7 @@ export async function buildVaultPost(store:Store,live:LiveEditorial,dir:string,e
  const title=angle||(frames.length===1?first.hook:undefined)||frames.map(x=>x.topic).join(' / ').slice(0,160);
  const idea:Idea=ideaSchema.parse({title,subject:frames.map(x=>x.topic).join(' / ').slice(0,180),date:unknown,place:unknown,
   kind:frames.length===1?'artwork':'collection',aliases:[],context:[],
-  angle:(angle||first.brief||title).slice(0,1000),
+  angle:[angle||title,...frames.map(x=>x.brief)].filter(Boolean).join(' ').slice(0,1000),
   sources:frames.map(x=>({title:x.name.slice(0,215),url:x.source,evidence:x.name})),
   visuals:{strength:'strong',note:br?'Seleção manual do acervo.':'Editor-selected Vault sequence.',leads:frames.map(x=>({url:x.source,note:x.topic}))}});
  const assets:AssetWrite[]=[];

@@ -423,7 +423,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
   const { story } = bundle;
   const preset = story.preset;
   const configured = data.providers.draft && Boolean(brand.draftTarget);
-  const canApprove = !locked && !dirty && !busy.length && !preparationBlocksHandoff(preparation) && configured && caption.trim() && chosen.length && !blocker && captionLength <= 2200;
+  const canApprove = !locked && !dirty && !busy.length && !preparationBlocksHandoff(preparation) && configured && !provisional && caption.trim() && chosen.length && !blocker && captionLength <= 2200;
   const photoBusy = photoSearching || preparation?.steps.photos.status === 'running';
   const retryPhotography = preparation?.steps.photos.status === 'failed' &&
     preparation.steps.caption.status !== 'failed' && preparation.steps.music.status !== 'failed';
@@ -744,7 +744,16 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
               {!draft?.postId && draft?.state !== 'preparing' && <label>Buffer draft ID<input value={draftId} required onChange={event => setDraftId(event.target.value)} /></label>}
               <button className="button" disabled={oper('verify')}><RefreshCw size={14} /> Check draft again</button>
             </form>}
-            {!configured && <p className="note">Delivery is disabled. Review the carousel and save cleared slides from Studio.</p>}
+            <button className="button" disabled={dirty || !!busy.length || !caption.trim() || !chosen.length || !!blocker || provisional || captionLength > 2200 || preparationBlocksHandoff(preparation)}
+              onClick={()=>action('package',async()=>{
+                const response=await fetch('/api'+endpoint+'/package',{method:'POST',headers:{'X-MI-Action':'1','Content-Type':'application/json'},body:JSON.stringify({revision:story.revision})});
+                if(!response.ok)throw Error((await response.json()).message || 'Could not export this revision.');
+                const link=document.createElement('a');
+                link.href=URL.createObjectURL(await response.blob());
+                link.download=story.brandId+'-'+story.id.slice(-8)+'.zip';
+                link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+              })}>{oper('package')?'Preparing files…':'Download post ZIP'}</button>
+            <p className="note">{dirty?'Save changes first. ':provisional?'Update the caption for this sequence. ':captionOutdated?'Photo order changed. Review the caption before sharing. ':!chosen.length?'Choose a photo. ':!caption.trim()?'Add a caption. ':captionLength>2200?'Shorten the caption and credits. ':'Ordered slides, caption, credits and notes. '}{!configured && 'Buffer delivery is disabled.'}</p>
             {!locked && configured && <button className="button primary send-button" disabled={!canApprove} onClick={approve}>
               {oper('draft') ? <LoaderCircle size={16} className="spin" /> : <Send size={16} />}
               {oper('draft') ? 'Preparing approved draft…' : 'Approve & send draft'} <ArrowRight size={16} className="trailing" />

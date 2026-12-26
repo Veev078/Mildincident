@@ -5,7 +5,7 @@ import { api } from './api.ts';
 
 type Frame = { id:string; url:string; topic:string; artist:string; source:string;
   hook:string; brief:string; beat:string; raw?:boolean; saved:boolean };
-type Snapshot = { kept:number; remaining:number; drafts:number; photos:Frame[] };
+type Snapshot = { pairing?:{angle:string;ids:string[]}; kept:number; remaining:number; drafts:number; photos:Frame[] };
 
 export function PhotoShelf({edition,compact,choose,busy}:{
   edition:string; compact:boolean; choose:(brief:string)=>void; busy:boolean
@@ -64,6 +64,8 @@ export function PhotoShelf({edition,compact,choose,busy}:{
   pool.sort((a,b)=>order(a.id)-order(b.id));
   const start=offset<pool.length?offset:0;
   const photos=pool.slice(start,start+4);
+  const suggested=data?.pairing;
+  const pair=suggested?.ids.map(id=>pool.find(p=>p.saved&&p.id===id)).filter((p):p is Frame=>!!p)??[];
   return <section className="photo-shelf" aria-label="Photo review">
     <div className="shelf-actions">
       {compact && <button className="button quiet" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'Hide previews':'Show previews'}</button>}
@@ -89,6 +91,11 @@ export function PhotoShelf({edition,compact,choose,busy}:{
         </form>)}
     </div>}
     {notice&&<p role="status" className="note">{notice}</p>}
+      {!offline && suggested && pair.length===suggested.ids.length && <a className="saved-pair" href={path+'&view=saved&compose=1&sequence='+suggested.ids.join(',')+'&angle='+encodeURIComponent(suggested.angle)}>
+        <span>{pair.map(p=><img key={p.id} src={p.url} alt={p.topic} referrerPolicy="no-referrer"/>)}</span>
+        <div><small>From your saves · {pair.length} slides</small><strong>{suggested.angle}</strong></div>
+        <b>Review sequence →</b>
+      </a>}
     {compact&&!expanded?null:offline?<p className="note">Open Vault to retry the photo selection.</p>:
     <div className="edit-board">
       <div className="edit-tools"><h2>Story leads</h2>
@@ -104,7 +111,7 @@ export function PhotoShelf({edition,compact,choose,busy}:{
             <strong>{photo.hook}</strong>
           </a>
           <div><button disabled={busy} onClick={()=>choose(photo.brief+' '+photo.source)}>Use angle <ArrowRight size={14}/></button>
-            <a href={photo.source} title={photo.artist} rel="noreferrer" target="_blank">{photo.source.includes('flickr.com/')?'Flickr':'Commons'} <ArrowUpRight size={13}/></a></div>
+            <a href={photo.source} title={photo.artist} rel="noreferrer" target="_blank">{photo.source.includes('flickr.com/')?'Flickr':photo.source.startsWith('https://www.artic.edu/')?'Art Institute':'Commons'} <ArrowUpRight size={13}/></a></div>
         </div>)}
       </div>
       {!photos.length&&<p className="note">{!data?'Loading the edit…':'No more leads in this selection. Open Saved or write a brief below.'}</p>}

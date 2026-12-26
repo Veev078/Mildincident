@@ -1,3 +1,4 @@
+import {assemble} from './assembly.ts';
 import { validMix } from '../shared/photo-mix.ts';
 import { refill } from './refill.ts';
 import express, {type Express} from 'express';
@@ -15,7 +16,7 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
     auth.authenticate(req,res,error=>{
       if(error){res.type('html').send(file('login.html'));return}
       const page=file('index.html').split('<script>')[0];
-      res.set('Content-Security-Policy',"default-src 'self'; img-src 'self' data: blob: https://thumb.wikimedia.org https://upload.wikimedia.org https://live.staticflickr.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+      res.set('Content-Security-Policy',"default-src 'self'; img-src 'self' data: blob: https://thumb.wikimedia.org https://upload.wikimedia.org https://live.staticflickr.com https://www.artic.edu; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
       res.type('html').send(page.replace(/<meta http-equiv="Content-Security-Policy".*>/,'')+'<script src="/api/vault/client.js"></script></html>');
     });
   });
@@ -64,7 +65,7 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
     const catalog:Frame[]=JSON.parse(file('catalog.json')).filter((x:Frame)=>x.edition===edition);
     const saved=existsSync(path)?JSON.parse(readFileSync(path,'utf8')).data:null;
     const items:Frame[] = saved?.items??catalog;
-    for(const i of items)if(i.refill&&typeof i.url==='string'&&((/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url)&&i.source?.startsWith('https://commons.wikimedia.org/wiki/File:'))||(i.url.startsWith('https://live.staticflickr.com/')&&i.source?.startsWith('https://www.flickr.com/photos/'))))catalog.push(i);
+    for(const i of items)if(i.refill&&typeof i.url==='string'&&((/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url)&&i.source?.startsWith('https://commons.wikimedia.org/wiki/File:'))||(/^https:\/\/www\.artic\.edu\/iiif\/2\/[a-f\d-]{36}\/full\/843,\/0\/default\.jpg$/.test(i.url)&&i.source?.startsWith('https://www.artic.edu/artworks/'))||(i.url.startsWith('https://live.staticflickr.com/')&&i.source?.startsWith('https://www.flickr.com/photos/'))))catalog.push(i);
     const states=new Map(items.map(i=>[i.id,i.state]));
     const known=new Set(catalog.map(i=>i.id));
     const history=new Set<string>(saved?.prior?.map((i:Frame)=>i.id));
@@ -87,7 +88,7 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
     const pending=items.filter(i=>i.state==='new'&&!known.has(i.id)).length;
     const existing=eligible.filter(i=>states.get(i.id)==='new').length;
     const additions=Math.min(Math.max(0,60-items.length),eligible.filter(i=>!states.has(i.id)).length);
-    res.json({remaining:pending+existing+additions,kept:items.filter(i=>['keep','lead'].includes(i.state)).length,
+    res.json({pairing:assemble(edition,picks.map(i=>({...i,state:states.get(i.id)??"new"}))),remaining:pending+existing+additions,kept:items.filter(i=>['keep','lead'].includes(i.state)).length,
       drafts:saved?.drafts.length??0,photos:picks.filter(i=>states.has(i.id)||items.length<60)
        .map(({id,topic,url,artist,source,hook,brief,beat,raw})=>({id,topic,url,artist,source,hook,brief,beat,raw,saved:['keep','lead'].includes(states.get(id)||'')}))});
   });

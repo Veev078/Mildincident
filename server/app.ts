@@ -92,7 +92,7 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
   app.use((_req, res, next) => {
     res.set({
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: https://thumb.wikimedia.org https://upload.wikimedia.org https://live.staticflickr.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: https://thumb.wikimedia.org https://upload.wikimedia.org https://live.staticflickr.com https://www.artic.edu; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     });
     next();
   });
@@ -569,6 +569,12 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
       if (!asset.bytes || asset.eligibility.status !== 'ready') throw new AppError(404, 'image_missing', 'No reusable high-resolution image is available.');
       await sendImage(res, crop ? await renderSlide(asset.bytes, crop.frame, crop, nativeArtifact(asset, asset.width, asset.height)) : asset.bytes);
     });
+  });
+  app.post(storyRoute + '/package', async (req, res) => {
+    const story = studioStory(req);
+    const body = z.object({revision}).strict().parse(req.body);
+    const archive = await production.once('package-export', () => publication.download(story,body.revision));
+    res.set('Cache-Control','private, no-store').attachment(story.brandId+'-post.zip').send(archive);
   });
   app.post(storyRoute + '/draft', async (req, res) => {
     const story = studioStory(req);

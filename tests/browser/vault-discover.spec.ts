@@ -139,3 +139,54 @@ test('build an ordered mobile Studio post from saves and reopen safely',async({p
  expect(await retry('Global')).toEqual([200,id]);
  expect((await retry('Brasil'))[0]).toBe(409);
 });
+
+test('a suggested sequence reaches a checked ZIP without delivery',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.route('https://**/*',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'}));
+ await page.goto('/discover');
+ await page.getByLabel('Studio password').fill('fixture-browser-password');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('combobox',{name:'Publication',exact:true}).selectOption('mildincident');
+ const records=(await import('../../v3/refills.json',{with:{type:'json'}})).default.filter(x=>x.edition==='Global'&&x.source.includes('artic.edu'));
+ const ok=await page.evaluate(async records=>{
+  const url='/api/vault/Global';
+  const snapshot=await (await fetch(url)).json();
+  const revision=snapshot.revision;
+  const data=snapshot.data??{items:[],events:[],prior:[],refs:[],signals:[],drafts:[]};
+  for(const frame of records)data.items=data.items.filter((x:any)=>x.id!==frame.id);
+  for(const x of data.items)x.state='pass';
+  data.items.push(...records.map(x=>({...x,refill:true,state:'keep'})));
+  return (await fetch(url,{method:'PUT',headers:{'Content-Type':'application/octet-stream','X-MI-Action':'1','If-Match':revision},body:JSON.stringify(data)})).ok;
+ },records);
+ expect(ok).toBe(true);
+ await page.reload();
+ const pair=page.locator('.saved-pair');
+ await expect(pair).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+ await pair.click();
+ await expect(page.locator('.sequence button')).toHaveCount(2);
+ await page.getByRole('button',{name:/Open in Studio/}).click();
+ await expect(page.getByLabel('Story angle')).toHaveCount(0);
+ const download=page.getByRole('button',{name:'Download post ZIP'});
+ await expect(download).toBeDisabled();
+ await page.getByLabel('Instagram caption').fill('Sunlight falls in stripes.');
+ await page.getByRole('button',{name:'Save changes'}).click();
+ const stale=await page.evaluate(async()=>{
+  const id=location.pathname.split('/').pop();
+  const url='/api/brands/mildincident/stories/'+id;
+  const w=await (await fetch(url)).json();
+  const r=await fetch(url+'/package',{method:'POST',headers:{'X-MI-Action':'1','Content-Type':'application/json'},body:JSON.stringify({revision:w.story.revision+1})});
+  return r.status;
+ });
+ expect(stale).toBe(409);
+ const pending=page.waitForEvent('download',{timeout:10000});
+ await download.click();
+ const {readFile}=await import('node:fs/promises');
+ const {unzipSync,strFromU8}=await import('fflate');
+ const zip=unzipSync(await readFile(await (await pending).path()));
+ expect(Object.keys(zip).sort()).toEqual(['01.jpg','02.jpg','caption.txt','notes.txt']);
+ expect(strFromU8(zip['caption.txt'])).toContain('Sunlight falls in stripes.');
+ expect(strFromU8(zip['caption.txt'])).toContain('CC BY');
+ expect(strFromU8(zip['notes.txt'])).toContain(records[0].source);
+ expect(zip['01.jpg'][0]).toBe(255);
+});

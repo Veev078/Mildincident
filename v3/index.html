@@ -212,7 +212,7 @@ async function readCloud(){
   for(const i of pack.filter(i=>i.edition===edition&&i.addition)){
    if(items.length<60&&!items.some(x=>x.id===i.id)&&!prior.some(x=>x.id===i.id))items.push({...i})
   }
-  for(const i of items)if(i.refill&&(i.url?.startsWith("https://live.staticflickr.com/")||/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url)))i.src=i.url;
+  for(const i of items)if(i.refill&&(i.url?.startsWith("https://www.artic.edu/iiif/2/")||i.url?.startsWith("https://live.staticflickr.com/")||/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(i.url)))i.src=i.url;
   for(const i of items)if(catalog.has(i.id)){
    const current=catalog.get(i.id)
    i.src=current.url
@@ -225,7 +225,13 @@ async function readCloud(){
   focused=items.find(i=>i.state!=='pass'&&i.id===params.get('photo'))?.id||null;
   localStorage.setItem('mi-brand',edition==='Global'?'mildincident':'mildincident-brasil');
   history.replaceState(null,'','/vault?edition='+edition);
-  $('#sync').textContent='Synced';lock(false);render();if(params.get("compose")==="1"&&items.some(eligiblePick))compose()
+  $('#sync').textContent='Synced';lock(false);render();if(params.get("compose")==="1"&&items.some(eligiblePick)){
+   const ids=(params.get('sequence')||'').split(',').filter(Boolean);
+   const selection=ids.map(id=>items.find(i=>i.id===id&&eligiblePick(i)));
+   if(ids.length&&ids.length<=4&&new Set(ids).size===ids.length&&selection.every(Boolean))compose(selection,params.get('angle')||'');
+   else if(!ids.length)compose();
+   else message.textContent='These saves changed. Choose a new sequence.';
+  }
  }catch{stopped(0)}
 }
 function writeCloud(refresh){
@@ -380,7 +386,7 @@ function creatorStats(){
  return [...counts.values()]
 }
 function eligiblePick(i){
- return hosted&&['keep','lead'].includes(i.state)&&/^https:\/\/(commons\.wikimedia\.org\/wiki\/File:|www\.flickr\.com\/photos\/)/.test(i.source||'')
+ return hosted&&['keep','lead'].includes(i.state)&&/^https:\/\/(www\.artic\.edu\/artworks\/|commons\.wikimedia\.org\/wiki\/File:|www\.flickr\.com\/photos\/)/.test(i.source||'')
 }
 function compose(selection=[],angle=''){
  const available=items.filter(eligiblePick);

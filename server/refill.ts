@@ -1,3 +1,4 @@
+import {taste} from './assembly.ts';
 import {photoPrint,samePhoto} from './photo-print.ts';
 import prints from '../v3/prints.json' with {type:'json'};
 import sharp from 'sharp';
@@ -166,6 +167,7 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
  const fresh=(x:Pick)=>accepts(x.beat)&&!seen.has(x.id)&&!seen.has(linkKey(x.source))&&!seenPhoto(x)&&
    !result.some(y=>creator(x.artist)===creator(y.artist)||family(x.topic)===family(y.topic)||linkKey(x.source)===linkKey(y.source)||samePhoto(signature(x),signature(y)));
  const history=votes.filter(v=>v.refill||v.state!=='new');
+ const preference=taste(edition,history);
  const recent=history.slice(-12);
  const familiar=(x:Pick)=>recent.some(v=>family(v.topic)===family(x.topic)||v.artist&&creator(v.artist)===creator(x.artist));
  // Distinguish a photo worth building around from a simple save. Give
@@ -177,7 +179,7 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
  };
  const counts=(beat:string)=>recent.filter(x=>x.beat===beat).length;
  const weight=(beat:string,topic:string,artist?:string)=>{
-   return affinity(beat)-.31*counts(beat)-4*Number(recent.some(v=>family(v.topic)===family(topic)))-
+   return affinity(beat)+preference(topic)-.31*counts(beat)-4*Number(recent.some(v=>family(v.topic)===family(topic)))-
     2*Number(artist&&recent.some(v=>v.artist===artist)||false)-3*Number(result.some(v=>v.beat===beat));
  };
  const pool=reserve.filter(x=>x.edition===edition);
