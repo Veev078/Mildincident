@@ -104,3 +104,38 @@ test('save a photo mix, reopen it and restrict new photos by edition',async({pag
  await toggle.click();
  await expect(page.getByText('After hours')).toHaveCount(0);
 });
+
+test('build an ordered mobile Studio post from saves and reopen safely',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.route('https://**/*',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'}));
+ await page.goto('/discover');
+ await page.getByLabel('Studio password').fill('fixture-browser-password');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.locator('.mix-toggle').waitFor();
+ const picks=await page.evaluate(async()=>{
+  const path='/api/vault/Global';
+  const {data,revision}=await (await fetch(path)).json();
+  const saved=data.items.filter((x:any)=>x.hook&&x.source.includes('commons.wikimedia.org/wiki/File:')).slice(0,2);
+  for(const x of saved)x.state='keep';
+  const result=await fetch(path,{method:'PUT',headers:{'Content-Type':'application/octet-stream','X-MI-Action':'1','If-Match':revision},body:JSON.stringify(data)});
+  if(!result.ok)throw Error(await result.text());
+  return saved.reverse();
+ });
+ expect(picks).toHaveLength(2);
+ await page.goto('/vault?edition=Global&view=saved&compose=1');
+ for(const x of picks)await page.locator('.grid button').filter({hasText:x.topic}).first().click();
+ await page.getByLabel('Story angle').fill('Two ways of seeing');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+ await page.getByRole('button',{name:/Open in Studio/}).click();
+ await expect(page).toHaveURL(/studio\/vault-/, {timeout:6000});
+ await expect(page.getByText('Two ways of seeing').first()).toBeVisible();
+ const id=page.url().split('/').pop()!;
+ const w=await (await page.request.get('/api/brands/mildincident/stories/'+id)).json();
+ expect(w.story.media.slides.map((s:any)=>w.assets.find((a:any)=>a.id===s.id).source)).toEqual(picks.map((x:any)=>x.source));
+ const retry=(edition:string)=>page.evaluate(async({edition,ids})=>{
+  const r=await fetch('/api/vault/build/'+edition,{method:'POST',headers:{'X-MI-Action':'1','Content-Type':'application/json'},body:JSON.stringify({ids})});
+  return [r.status,(await r.json()).id];
+ },{edition,ids:picks.map((x:any)=>x.id)});
+ expect(await retry('Global')).toEqual([200,id]);
+ expect((await retry('Brasil'))[0]).toBe(409);
+});

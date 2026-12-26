@@ -117,4 +117,5 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
     renameSync(path+'.tmp',path);
     res.json({revision});
   });
+  return dir;
 }

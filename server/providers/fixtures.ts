@@ -43,7 +43,7 @@ export function fixtureIdeas(preset: Preset, direction: string, previous: string
 
 const fixtureJpegs = new Map<number, Promise<Buffer>>();
 
-function fixtureImage(view: number) {
+export function fixtureImage(view: number) {
   const saved = fixtureJpegs.get(view);
   if (saved) return saved;
   const jpeg = renderFixtureImage(view).catch(error => {

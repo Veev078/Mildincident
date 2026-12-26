@@ -1,3 +1,4 @@
+import {buildVaultPost} from "./vault-post.ts";
 import { registerVault } from './vault.ts';
 import { publicationMetrics } from './production-metrics.ts';
 import { knowledgeInput, knowledgeScope } from '../shared/knowledge.ts';
@@ -111,7 +112,11 @@ export function createApp(config: Configuration, overrides: AppOverrides = {}) {
     auth.login(req, res, z.string().max(500).parse(req.body?.password));
   });
   app.use('/api', auth.authenticate);
-  registerVault(app, auth, config.databasePath, config.fixture);
+  const vaultDir=registerVault(app, auth, config.databasePath, config.fixture);
+  app.post("/api/vault/build/:edition",async(req,res)=>{
+    const edition=z.enum(["Global","Brasil"]).parse(req.params.edition);
+    res.json(await production.once("vault-build",()=>buildVaultPost(store,live,vaultDir,edition,req.body)));
+  });
   app.delete('/api/session', (_req, res) => { auth.logout(res); });
   app.get('/api/verification/carousel/:file', (req, res) => {
     const file = String(req.params.file);

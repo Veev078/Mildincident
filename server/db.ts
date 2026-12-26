@@ -456,7 +456,7 @@ export class Store {
     });
   }
 
-  addIdeas(brand: string, preset: Preset, direction: string, ideas: Idea[], openingId?: string, verifiedCovers?: ReadonlyMap<Idea, readonly AssetWrite[]>) {
+  addIdeas(brand: string, preset: Preset, direction: string, ideas: Idea[], openingId?: string, verifiedCovers?: ReadonlyMap<Idea, readonly AssetWrite[]>, vaultSequence=false) {
     return this.transaction(() => {
       if (openingId) {
         const existing = this.db.prepare('SELECT id FROM stories WHERE brand_id=? AND id=?').get(brand, openingId);
@@ -491,9 +491,15 @@ export class Store {
           JSON.stringify({ ...idea, ...(verifiedCovers && { visuals: { ...idea.visuals, readyCount, ...(accepted.length && { preview: undefined }),
               ...(!readyCount && idea.visuals.check === 'ready' && { check: 'research', strength: 'limited', coverCredit: undefined }),
               ...(!accepted.length && !idea.visuals.preview && { previewAlt: undefined }) } }),
-            batch, batchRank: saved.length, ...(verifiedCovers && { fromDiscovery: true }) }), JSON.stringify(defaultMedia), at, at, JSON.stringify(preset));
+            batch, batchRank: saved.length, ...(verifiedCovers && !vaultSequence && { fromDiscovery: true }) }), JSON.stringify(defaultMedia), at, at, JSON.stringify(preset));
         if (result.changes) {
-          for (const asset of accepted) this.addAsset(id, asset);
+          const inserted = accepted.map(asset => this.addAsset(id, asset));
+          if (vaultSequence) {
+            if (inserted.length !== verifiedCovers?.get(idea)?.length || inserted.some(a => !a)) throw new AppError(409,"vault_incomplete","Could not retain every original.");
+            const frame = accepted.every(a=>a.height>a.width) ? "portrait" : "square";
+            const slides = inserted.map(asset=>({id:asset!.id,x:50,y:50,fit:"contain"}));
+            this.db.prepare("UPDATE stories SET media=? WHERE id=?").run(JSON.stringify({frame,slides}),id);
+          }
           if (openingId) this.db.prepare('INSERT INTO preference_events (story_id,brand_id,event,at) VALUES (?,?,?,?)').run(id, brand, 'approve', at);
           saved.push(this.get(brand, id));
           history.push(idea);

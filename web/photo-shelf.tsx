@@ -92,6 +92,7 @@ export function PhotoShelf({edition,compact,choose,busy}:{
     {compact&&!expanded?null:offline?<p className="note">Open Vault to retry the photo selection.</p>:
     <div className="edit-board">
       <div className="edit-tools"><h2>Story leads</h2>
+        {!!data?.kept&&<a href={path+"&view=saved&compose=1"}>Build post →</a>}
         {data?.photos.some(p=>p.saved)&&<button aria-pressed={onlySaved} onClick={()=>{setOnlySaved(!onlySaved);setOffset(0)}}>{onlySaved?'All leads':'From saves'}</button>}
         {pool.length>4&&<button onClick={()=>setOffset(start+4>=pool.length?0:start+4)}>{start+4>=pool.length?'First set':'Next set'} <ArrowRight size={14}/></button>}
       </div>
