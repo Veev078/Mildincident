@@ -197,6 +197,9 @@ test('mobile reference changes direction without leaving Discover',async({page})
  await page.getByLabel('Studio password').fill('fixture-browser-password');
  await page.getByRole('button',{name:'Sign in'}).click();
  const link=page.locator('.scene-strip a');
+ const show=page.getByRole('button',{name:'Show previews'});
+ await page.locator('.shelf-actions').waitFor();
+ if(await show.isVisible())await show.click();
  await expect(link).toBeVisible();
  const first=await link.getAttribute('href');
  await page.getByText('Next reference →').click();
