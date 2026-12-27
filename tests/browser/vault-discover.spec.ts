@@ -190,3 +190,20 @@ test('a suggested sequence reaches a checked ZIP without delivery',async({page})
  expect(strFromU8(zip['notes.txt'])).toContain(records[0].source);
  expect(zip['01.jpg'][0]).toBe(255);
 });
+
+test('mobile reference changes direction without leaving Discover',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/discover');
+ await page.getByLabel('Studio password').fill('fixture-browser-password');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const link=page.locator('.scene-strip a');
+ await expect(link).toBeVisible();
+ const first=await link.getAttribute('href');
+ await page.getByText('Next reference →').click();
+ await expect(link).not.toHaveAttribute('href',first!);
+ const response=page.waitForResponse(r=>r.url().includes('/api/vault/refill/'));
+ await page.getByText('Find similar photos').click();
+ expect((await response).status()).toBe(200);
+ await expect(page.getByText(/No new photos for this reference/)).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});

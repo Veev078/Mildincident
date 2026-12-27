@@ -1,5 +1,6 @@
 import {assemble} from './assembly.ts';
 import { validMix } from '../shared/photo-mix.ts';
+import {scenes} from '../shared/scenes.ts';
 import { refill } from './refill.ts';
 import express, {type Express} from 'express';
 import {existsSync, readFileSync, writeFileSync, renameSync, mkdirSync} from 'node:fs';
@@ -29,6 +30,8 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
   app.post('/api/vault/refill/:edition',async(req,res)=>{
     const edition=req.params.edition;
     if(!['Global','Brasil'].includes(edition)){res.sendStatus(404);return}
+    const scene=scenes[edition].find(s=>s.id===req.body?.scene);
+    if(req.body?.scene!==undefined&&!scene){res.status(400).json({message:'Choose a reference for this publication.'});return}
     if(pendingSearch.has(edition)){res.status(409).json({message:'A photo search is already running.'});return}
     pendingSearch.add(edition);
     try{
@@ -41,9 +44,9 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
       for(const i of catalog)if(i.addition&&!known.has(i.id)&&data.items.length<60)data.items.push(i);
       const room=200-data.items.length;
       if(room<=0){res.status(409).json({message:'Vault is full. Clear passed previews in Vault to make space.'});return}
-      const start=cursor.get(edition)||0;
+      const start=cursor.get(edition)??2*Math.ceil(data.items.filter((i:any)=>i.refill).length/4);
       cursor.set(edition,start+2);
-      const fresh=await refill(edition,[...catalog,...data.prior.filter(Boolean),...data.items],JSON.parse(file('refills.json')),Math.min(room,4),fixture?async()=>[]:undefined,start,validMix(req.body?.mix));
+      const fresh=await refill(edition,[...catalog,...data.prior.filter(Boolean),...data.items],JSON.parse(file('refills.json')),Math.min(room,4),fixture?async()=>[]:undefined,start,validMix(req.body?.mix),scene,data.signals);
       if(!fresh.length){res.json({ids:[],searched:0});return}
       if(read()!==before){res.status(409).json({message:'Vault changed during search. Try again to keep your latest edits.'});return}
       data.items.push(...fresh);
@@ -78,7 +81,7 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
       const value=state==='lead'?2:state==='keep'?1:state==='pass'?-0.25:0;
       votes.set(i.beat,(votes.get(i.beat)||0)+value);
     }
-    const score=(i:Frame)=>(i.refill&&states.get(i.id)!=="new"?12:i.priority)-Math.min(2,votes.get(i.beat)||0);
+    const score=(i:Frame)=>(i.refill&&states.get(i.id)!=="new"?12:i.priority)+(i.source?.includes("artic.edu/")&&states.get(i.id)==="new"?50:0)-Math.min(2,votes.get(i.beat)||0);
     const pool=eligible.filter(i=>states.get(i.id)!=='pass').sort((a,b)=>score(a)-score(b));
     const picks:Frame[]=[];
     while(pool.length){

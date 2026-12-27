@@ -103,6 +103,7 @@ function rank(items,events,history=[]){
  const exposed=new Set(reviewed.map(i=>i.topic))
  const shoots=new Set(reviewed.map(i=>i.shoot).filter(Boolean))
  const tier=i=>{
+  if(i.source?.includes("artic.edu/"))return 6
   if(cooling(stats.get(credit(i))))return 5
   if(!i.topic)return 0
   if(i.shoot&&shoots.has(i.shoot))return 4

@@ -1,3 +1,4 @@
+import {scenes,type Scene} from '../shared/scenes.ts';
 import {taste} from './assembly.ts';
 import {photoPrint,samePhoto} from './photo-print.ts';
 import prints from '../v3/prints.json' with {type:'json'};
@@ -58,7 +59,7 @@ const groups:Record<string,string[][]>={
 export function usefulLead(name:string,topic:string){
  const title=name.replace(/\.jpe?g$/i,'').trim();
  if(!title||/^(?:(?:dscf?|img|pxl|pict|photo|image|untitled)[-_ ]*)?[\d_ -]+$/i.test(title))return false;
- if(/signing .*ceremony|press conference|campanha eleitoral|com militantes|traffic playground|dopravní hřiště/i.test(title))return false;
+ if(/signing .*ceremony|press conference|coletiva de imprensa|baile funk mix|campanha eleitoral|com militantes|traffic playground|dopravní hřiště/i.test(title))return false;
  if(topic==='Roller skating rinks'&&!/roller|skating|rolschaats|patina|rollschuh/i.test(title))return false;
  return true;
 }
@@ -109,11 +110,11 @@ async function readPublic(url:string,limit:number,signal:AbortSignal){
 }
 
 // Resolve the original Flickr page. Search metadata alone cannot authorize a preview.
-async function flickr(edition:string,[topic,beat,query]:string[],signal:AbortSignal):Promise<Pick[]>{
+async function flickr(edition:string,[topic,beat,query]:string[],signal:AbortSignal,excluded:Set<string>):Promise<Pick[]>{
  if(Date.now()<openverseRetryAt)return [];
  const q=new URLSearchParams({q:query,license:'by',source:'flickr',page_size:'15'});
  const results=JSON.parse((await readPublic('https://api.openverse.org/v1/images/?'+q,500000,signal)).toString()).results;
- const rows=results.filter((x:any)=>x.license==='by'&&usefulLead(String(x.title||''),topic)&&!x.mature&&x.creator&&x.creator.length<130&&
+ const rows=results.filter((x:any)=>x.license==='by'&&typeof x.foreign_landing_url==='string'&&!excluded.has(linkKey(x.foreign_landing_url))&&usefulLead(String(x.title||''),topic)&&!x.mature&&x.creator&&x.creator.length<130&&
   /^https:\/\/www\.flickr\.com\/photos\/[\w@.-]+\/\d+\/?$/.test(x.foreign_landing_url)&&
   !/logo|diagram|screenshot|poster|packshot|product shot|white background/i.test(x.title||''));
  const checks=await Promise.allSettled(rows.slice(0,2).map(async(x:any)=>{
@@ -146,13 +147,13 @@ async function inspect(x:Pick,signal:AbortSignal){
  return {...x,print:await photoPrint(bytes)};
 }
 const family=(topic='')=>{
- const keys=[/olinda|olodum/i, /marajó|bumba meu boi/i, /belém|círio|ver-o-peso/i, /recife|manguebeat|cine são luiz/i,/havana/i,/kyoto|pachinko/i,/rizal|jeepney/i,/rooftop/i,/kites/i,/niterói/i,/buenos aires|tango/i,/jangadas|paracuru|beira-mar/i,/copan/i,/skate/i,/harajuku/i,/roller disco/i,/lucha libre/i,/osaka|purikura/i,/taichung|vespa/i,/tokyo auto salon|dekotora/i,/funk carioca|mc dricka|mc japa|funk no museu/i,/ipanema/i,/cangaço/i,/sumo/i,/dabbawala/i,/carmen miranda/i,/sapeur/i,/sakamoto/i];
+ const keys=[/mermaid parade/i,/cat woman|harajuku|tokyo street fashion/i,/baile funk|funk carioca/i,/olinda|olodum/i, /marajó|bumba meu boi/i, /belém|círio|ver-o-peso/i, /recife|manguebeat|cine são luiz/i,/havana/i,/kyoto|pachinko/i,/rizal|jeepney/i,/rooftop/i,/kites/i,/niterói/i,/buenos aires|tango/i,/jangadas|paracuru|beira-mar/i,/copan/i,/skate/i,/harajuku/i,/roller disco/i,/lucha libre/i,/osaka|purikura/i,/taichung|vespa/i,/tokyo auto salon|dekotora/i,/funk carioca|mc dricka|mc japa|funk no museu/i,/ipanema/i,/cangaço/i,/sumo/i,/dabbawala/i,/carmen miranda/i,/sapeur/i,/sakamoto/i];
  return keys.find(g=>g.test(topic))?.source||topic.toLowerCase();
 };
 const signature=(x:Partial<Pick>)=>(typeof x.print==="string"&&x.print)||(prints as Record<string,string>)[x.id||''];
 const creator=(x:string)=>String(x).normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/ from .+$/,'').replace(/[^\p{L}\p{N}]/gu,'')||x;
 const linkKey=(url='')=>String(url).replace(/\/$/,'').replace(/^https:\/\/www\.flickr\.com\/photos\/[^/]+\//,'flickr:');
-export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:number,search=commons,cursor=0,mix:string[]=[]){
+export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:number,search=commons,cursor=0,mix:string[]=[],scene?:Scene,signals:{url:string;keep:boolean}[]=[]){
  const past=[...new Set(votes.map(signature).filter(Boolean))];
  const memo=new Map<string,boolean>();
  function seenPhoto(x:Pick){
@@ -163,7 +164,7 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
  }
  const seen=new Set(votes.flatMap(v=>[v.id,linkKey(v.source),v.print]).filter(Boolean));
  const result:Pick[]=[];
- const accepts=(beat:string)=>!mix.length||mix.includes(beat);
+ const accepts=(beat:string)=>scene?true:mix.length?mix.includes(beat):beat!=='archive';
  const fresh=(x:Pick)=>accepts(x.beat)&&!seen.has(x.id)&&!seen.has(linkKey(x.source))&&!seenPhoto(x)&&
    !result.some(y=>creator(x.artist)===creator(y.artist)||family(x.topic)===family(y.topic)||linkKey(x.source)===linkKey(y.source)||samePhoto(signature(x),signature(y)));
  const history=votes.filter(v=>v.refill||v.state!=='new');
@@ -182,9 +183,10 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
    return affinity(beat)+preference(topic)-.31*counts(beat)-4*Number(recent.some(v=>family(v.topic)===family(topic)))-
     2*Number(artist&&recent.some(v=>v.artist===artist)||false)-3*Number(result.some(v=>v.beat===beat));
  };
- const pool=reserve.filter(x=>x.edition===edition);
+ const pool=reserve.filter(x=>x.edition===edition&&(!scene||scene.related.includes(x.topic)));
+ const rankPhoto=(x:Pick)=>weight(x.beat,x.topic,x.artist)+(x.source.includes('flickr.com/')&&!x.raw?0.18:0);
  const add=(choices:Pick[])=>{
-  const next=choices.filter(fresh).sort((a,b)=>weight(b.beat,b.topic,b.artist)-weight(a.beat,a.topic,a.artist))[0];
+  const next=choices.filter(fresh).sort((a,b)=>rankPhoto(b)-rankPhoto(a))[0];
   if(!next||result.length>=limit)return false;
   result.push(next);return true;
  };
@@ -193,8 +195,13 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
  const routes=groups[edition].filter(([,beat])=>accepts(beat));
  const pos=(cursor+history.length)%Math.max(1,routes.length);
  const queue=[...routes.slice(pos),...routes.slice(0,pos)].filter(([topic,,q])=>!result.some(x=>[family(topic),family(q)].includes(family(x.topic))));
- const jobs:string[][]=[];
- while(queue.length&&jobs.length<3){
+ // A kept reference gets an extra turn. Skips never suppress its entire genre.
+ const ratings=new Map(signals.filter(Boolean).map(v=>[v.url,v.keep]));
+ const open=scenes[edition].filter(s=>accepts(s.beat)&&ratings.get(s.url)!==false);
+ const leads=[...open.filter(s=>ratings.get(s.url)),...open.filter(s=>!ratings.get(s.url)),...open.filter(s=>ratings.get(s.url))];
+ const lead=scene||(leads.length?leads[Math.floor(cursor/2)%leads.length]:undefined);
+ const jobs:string[][]=lead?[[lead.query,lead.beat,lead.query]]:[];
+ while(!scene&&queue.length&&jobs.length<3){
   // Reserve one route for the least explored side of this edition.
   const rank=([topic,beat]:string[])=>weight(beat,topic)-5*Number(jobs.some(j=>j[1]===beat))
    -(jobs.length===2?Math.min(3,history.filter(v=>v.beat===beat).length)*.65:0);
@@ -202,8 +209,9 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
   jobs.push(queue.shift()!);
  }
  const signal=AbortSignal.timeout(13000);
+ const excluded=new Set([...seen,...reserve.map(x=>linkKey(x.source))].filter((x):x is string=>!!x));
  const live=await Promise.allSettled(jobs.map(async(pair,index)=>{
-   const entries=index===0&&search===commons?await flickr(edition,pair,signal):await search(edition,pair);
+   const entries=index===0&&search===commons?await flickr(edition,pair,signal,excluded):await search(edition,pair);
    const options=entries.filter(x=>x.edition===edition&&fresh(x)&&!pool.some(r=>linkKey(x.source)===linkKey(r.source)));
    const start=cursor%Math.max(1,options.length);
    for(const x of [...options.slice(start),...options.slice(0,start)].slice(0,2)){
@@ -213,7 +221,8 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
  }));
  const candidates=live.flatMap(r=>r.status==='fulfilled'&&r.value?[r.value]:[]);
  const novel=candidates.filter(x=>!familiar(x));
- if(novel.length)add(novel);
+ if(lead)add(novel.filter(x=>x.topic===lead.query));
+ if(result.length<2&&novel.length)add(novel);
  if(result.length<2&&!result.some(x=>x.source.includes('flickr.com')))add(seeds.filter(x=>x.source.includes('flickr.com')));
  if(result.length<2)add(seeds);
  const all=[...novel,...seeds];

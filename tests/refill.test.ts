@@ -22,7 +22,8 @@ for(const edition of ['Brasil','Global']){
      }
    }
    assert.equal((await refill(edition,rows,reserve,4,down)).length,0);
-   assert.equal(rows.filter((x:any)=>x.refill).length,reserve.filter((x:any)=>x.edition===edition).length);
+   assert.ok(!rows.some((x:any)=>x.refill&&x.beat==='archive'));
+   assert.equal(rows.filter((x:any)=>x.refill).length,reserve.filter((x:any)=>x.edition===edition&&x.beat!=='archive').length);
  });
 }
 
@@ -73,4 +74,26 @@ test('skip opaque filenames and irrelevant facilities during live research',()=>
  assert.equal(usefulLead('Modřany, Botevova, dopravní hřiště.jpg','Roller skating rinks'),false);
  assert.equal(usefulLead('Opening rolschaatsbaan Den Haag.jpg','Roller skating rinks'),true);
  assert.equal(usefulLead('Milton Nascimento - Singer Composer (5007546427).jpg','Milton Nascimento'),true);
+});
+
+import {scenes} from '../shared/scenes.ts';
+test('directed refills use only the chosen reference and never pad an empty result',async()=>{
+ for(const edition of ['Global','Brasil']){
+  const [scene,empty]=scenes[edition];
+  const results=await refill(edition,[],reserve,4,async(_,route)=>{
+   assert.equal(route[2],scene.query);return [];
+  },0,[],scene);
+  assert.ok(results.length&&results.every(x=>scene.related.includes(x.topic)));
+  assert.deepEqual(await refill(edition,[],reserve,4,async()=>[],0,[],empty),[]);
+ }
+ assert.equal(usefulLead('Coletiva de Imprensa sobre som','baile funk'),false);
+ const archives=await refill('Global',[],reserve,4,async()=>[],0,['archive']);
+ assert.ok(archives.some(x=>x.source.includes('artic.edu/')));
+});
+test('Scout keeps and skips guide wide searches without excluding an entire theme',async()=>{
+ const [skip,,keep]=scenes.Global;
+ const calls:string[]=[];
+ await refill('Global',[],reserve,4,async(_,route)=>{calls.push(route[2]);return []},0,[],undefined,[{url:skip.url,keep:false},{url:keep.url,keep:true}]);
+ assert.equal(calls[0],keep.query);
+ assert.ok(!calls.includes(skip.query));
 });

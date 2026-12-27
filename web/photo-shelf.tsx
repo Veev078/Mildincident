@@ -1,3 +1,4 @@
+import {scenes} from '../shared/scenes.ts';
 import {photoMix,validMix} from '../shared/photo-mix.ts';
 import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, ArrowRight } from 'lucide-react';
@@ -37,12 +38,15 @@ export function PhotoShelf({edition,compact,choose,busy}:{
     try{localStorage.setItem(storageKey,JSON.stringify(next));setPresets(next);setName('')}
     catch{setNotice('Browser storage unavailable. This mix still works for this visit.')}
   };
-  async function findMore(){
+  const [reference,setReference]=useState(0);
+  const options=scenes[edition]||[];
+  const scene=options[reference%options.length];
+  async function findMore(direction?:string){
     setEditing(false);
     setFinding(true);setNotice('Searching for new photos…');
     try{
-      const {ids,searched}=await api<{ids:string[];searched:number}>('/vault/refill/'+edition,{method:'POST',body:{mix}});
-      if(!ids.length){setNotice('No fresh matches. Try Wide mix or check another set.');return}
+      const {ids,searched}=await api<{ids:string[];searched:number}>('/vault/refill/'+edition,{method:'POST',body:direction?{scene:direction}:{mix}});
+      if(!ids.length){setNotice(direction?'No new photos for this reference. Try the next one.':'No fresh matches. Try Wide mix or check another set.');return}
       const result=await api<Snapshot>('/vault/overview/'+edition);
       setData(result);setOffline(false);setOffset(0);setOnlySaved(false);setExpanded(true);setBatch(ids);
       setNotice(ids.length+' added to review · '+(ids.length-searched)+' curated · '+searched+' search results');
@@ -70,11 +74,16 @@ export function PhotoShelf({edition,compact,choose,busy}:{
     <div className="shelf-actions">
       {compact && <button className="button quiet" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'Hide previews':'Show previews'}</button>}
       <button type="button" className="mix-toggle" aria-expanded={editing} onClick={()=>setEditing(!editing)}>{summary} ▾</button>
-      <button type="button" disabled={busy||finding} className="button primary" onClick={findMore}>{finding?'Finding…':'Find more photos'}</button>
+      <button type="button" disabled={busy||finding} className="button primary" onClick={()=>findMore()}>{finding?'Finding…':'Find more photos'}</button>
       <a href={path}>Review photos {data && <span>{data.remaining}</span>} <ArrowUpRight size={16}/></a>
       <a href={path+'&view=saved'}>Saved {data?.kept}</a>
       <a href={path+'&view=ideas'}>Drafts {data?.drafts}</a>
     </div>
+    {scene&&(!compact||expanded)&&<div className="scene-strip">
+      <a href={scene.url} target="_blank" rel="noopener noreferrer"><span>Reference · {scene.via}</span> {scene.title} ↗</a>
+      <button disabled={busy||finding} onClick={()=>findMore(scene.id)}>Find similar photos</button>
+      <button disabled={finding} onClick={()=>setReference(reference+1)}>Next reference →</button>
+    </div>}
     {editing&&<div className="mix-panel">
       <div><strong>Next photo search</strong><button onClick={()=>setEditing(false)}>Done</button></div>
       <p>Leave it wide open or pick a few themes. Saved mixes stay on this browser for {edition}.</p>
