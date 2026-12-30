@@ -86,7 +86,7 @@ export function Insights({ publication }: { publication?: { id: string; name: st
     } catch (error) { setError(message(error)); } finally { setBusy(false); }
   }
   return <main className="page secondary-page usage-page" id="main-content">
-    <div className="page-heading"><div><h1>Insights<span>.</span></h1></div></div>
+    <div className="page-heading"><div><h1>Insights<span>.</span></h1><p className="section-guide">Track production for this publication and API costs across the workspace.</p></div></div>
     {publication && <section className="intelligence-panel publication-metrics" aria-label="Publication production">
       <h2>{publication.name} production</h2>
       {metricsError && <p className="error" role="alert">{metricsError}</p>}
@@ -131,9 +131,9 @@ export function Insights({ publication }: { publication?: { id: string; name: st
           {summary.breakdown.length ? <div className="usage-table-wrap"><table>
             <thead><tr><th scope="col">Operation</th><th scope="col">Finished</th><th scope="col">Requests</th><th scope="col">Web searches</th><th scope="col">Estimated spend</th><th scope="col">Avg. cost</th></tr></thead>
             <tbody>{summary.breakdown.map(row => <tr key={row.operation}>
-              <th scope="row">{usageOperations[row.operation]}</th><td>{row.operations}</td><td>{row.requests}</td><td>{row.webSearches}</td>
-              <td>{!row.knownUsd && row.incompleteOperations ? 'Unavailable' : usd(row.knownUsd)}{row.incompleteOperations ? ' · ' + row.incompleteOperations + ' incomplete' : ''}</td>
-              <td>{row.averageUsd === null ? '—' : usd(row.averageUsd)}</td>
+              <th scope="row">{usageOperations[row.operation]}</th><td data-label="Finished">{row.operations}</td><td data-label="Requests">{row.requests}</td><td data-label="Web searches">{row.webSearches}</td>
+              <td data-label="Estimated spend">{!row.knownUsd && row.incompleteOperations ? 'Unavailable' : usd(row.knownUsd)}{row.incompleteOperations ? ' · ' + row.incompleteOperations + ' incomplete' : ''}</td>
+              <td data-label="Avg. cost">{row.averageUsd === null ? '—' : usd(row.averageUsd)}</td>
             </tr>)}</tbody>
           </table></div> : <p className="note">No operations recorded this month.</p>}
         </section>

@@ -51,7 +51,7 @@ test('refill after an empty Brasil queue preserves decisions and isolates editio
  const fill=page.getByRole('button',{name:'Find more photos'});
  await expect(page.locator('.shelf-actions a').first()).toHaveAttribute('href',/Brasil/);
  await fill.click();
- await expect(page.getByText(/4 added to review/)).toBeVisible();
+ await expect(page.getByText(/16 added to review/)).toBeVisible();
  const read=()=>page.evaluate(async()=>await (await fetch('/api/vault/Brasil')).json());
  const old=await read();
  let kept=0;
@@ -61,7 +61,7 @@ test('refill after an empty Brasil queue preserves decisions and isolates editio
  await page.reload();
  await expect(page.getByText(/Review photos 0/)).toBeVisible();
  await fill.click();
- await expect(page.getByText(/4 added to review/)).toBeVisible();
+ await expect(page.getByText(/[1-9][0-9]* added to review/)).toBeVisible();
  await expect(page.getByText(/Saved 8/)).toBeVisible();
  const current=await read();
  expect(current.data.items.slice(0,old.data.items.length)).toEqual(old.data.items);

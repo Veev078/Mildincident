@@ -482,7 +482,7 @@ export class Store {
         const id = openingId || randomUUID();
         const identity = [idea.subject, idea.date, idea.place].map(identityPart).join('|');
         const at = now();
-        const accepted = (verifiedCovers?.get(idea) || []).slice(0, 4).flatMap(asset => {
+        const accepted = (verifiedCovers?.get(idea) || []).slice(0, vaultSequence ? 6 : 4).flatMap(asset => {
           if (asset.bytes && asset.checksum && imageRights(asset.evidence, true).status === 'ready') return [asset];
           return asset.preview && canPreview(asset.evidence) ? [{ ...asset, bytes: null }] : [];
         });

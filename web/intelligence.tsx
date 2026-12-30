@@ -60,7 +60,7 @@ export function Intelligence({ publication, vision, buffer, updated, created, bo
   const scopeLabel = (scope: string) => scope === 'universal' ? 'Universal' : scope.startsWith('preset/') ? 'Preset' : publication.name;
   const matching = notes.filter(item => filter === 'all' || item.uses.includes(filter as KnowledgeInput['uses'][number]));
   return <main className="page secondary-page intelligence-page" id="main-content">
-    <div className="page-heading"><div><p className="eyebrow">{publication.name}</p><h1>Intelligence<span>.</span></h1></div>
+    <div className="page-heading"><div><p className="eyebrow">{publication.name}</p><h1>Intelligence<span>.</span></h1><p className="section-guide">Set the editorial voice and save references for this publication.</p></div>
       <button className="button" onClick={() => setEditing('new')}><Plus size={16} /> New publication</button></div>
     <div className="intelligence-grid">
       <section className="intelligence-panel">

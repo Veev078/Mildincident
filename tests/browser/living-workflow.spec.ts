@@ -27,6 +27,13 @@ test('production queue returns a story, preserves an unsaved caption, and restor
   await page.getByRole('link', { name: 'Studio', exact: true }).click();
   const queue = page.getByRole('region', { name: 'Posts in production' });
   const row = queue.getByRole('article').filter({ has: page.getByRole('heading', { name: title }) });
+  const search=page.getByRole('searchbox',{name:'Search stories'});
+  await search.fill('BÓRROWED');
+  await expect(row).toBeVisible();
+  await search.fill('no results expected 75831');
+  await expect(page.getByText('No matching stories')).toBeVisible();
+  await page.getByRole('button',{name:'Clear filters'}).click();
+  await expect(row).toBeVisible();
   const capture = process.env.MI_CAPTURE_DIR;
   if (capture) {
     await mkdir(capture, { recursive: true });

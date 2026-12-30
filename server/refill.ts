@@ -1,5 +1,6 @@
 import {scenes,type Scene} from '../shared/scenes.ts';
-import {taste} from './assembly.ts';
+import {model} from './adaptive.ts';
+import {editorialAngles,taste} from './assembly.ts';
 import {photoPrint,samePhoto} from './photo-print.ts';
 import prints from '../v3/prints.json' with {type:'json'};
 import sharp from 'sharp';
@@ -9,6 +10,8 @@ type Pick = {id:string;topic:string;edition:string;beat:string;source:string;url
 type Vote = Partial<Pick> & {state:string};
 const groups:Record<string,string[][]>={
  Brasil:[
+ ['Lan houses','screen','lan house periferia São Paulo'],['Batalha de rimas','sound','batalha de rima praça Brasil'],
+ ['Feiras livres','food','feira livre São Paulo pastel'],['Moda de rua','style','moda de rua Salvador Bahia'],
  ["Tropicália", "sound", "Tropicália palco"],
  ["Feira de São Cristóvão", "food", "Feira São Cristóvão barracas"],
  ["Serra Pelada", "archive", "Serra Pelada garimpo"],
@@ -32,6 +35,8 @@ const groups:Record<string,string[][]>={
  ['Gal Costa','sound','Gal Costa'],['Orelhões','design','orelhão Brasil'],['Maracatu','style','maracatu Recife'],['Construction of Brasília','archive','Brasília construção']
  ],
  Global:[
+ ['Internet cafés','screen','internet cafe Seoul PC bang'],['Zines','design','punk zine fair'],
+ ['Gothic fashion','style','Whitby goth weekend'],['Laundromats','street','night laundromat'],
  ["Kissaten", "food", "Tokyo kissaten coffee"],
  ["Roller skating rinks", "play", "roller rink night"],
  ["Arcade cabinets", "design", "arcade cabinet neon"],
@@ -63,9 +68,9 @@ export function usefulLead(name:string,topic:string){
  if(topic==='Roller skating rinks'&&!/roller|skating|rolschaats|patina|rollschuh/i.test(title))return false;
  return true;
 }
-async function commons(edition:string,[topic,beat]:string[]):Promise<Pick[]> {
+async function commons(edition:string,[topic,beat]:string[],deadline?:AbortSignal):Promise<Pick[]> {
  const qs=new URLSearchParams({action:'query',generator:'categorymembers',gcmtitle:'Category:'+topic,gcmtype:'file',gcmlimit:'35',prop:'imageinfo',iiprop:'url|extmetadata|size',iiurlwidth:'800',format:'json'});
- const r=await fetch('https://commons.wikimedia.org/w/api.php?'+qs,{signal:AbortSignal.timeout(7500),redirect:'error',headers:{'User-Agent':'Mildincident/0.1 (https://github.com/Veev078/Mildincident)'}});
+ const r=await fetch('https://commons.wikimedia.org/w/api.php?'+qs,{signal:AbortSignal.any([AbortSignal.timeout(7500),...(deadline?[deadline]:[])]),redirect:'error',headers:{'User-Agent':'Mildincident/0.1 (https://github.com/Veev078/Mildincident)'}});
  if(!r.ok||!r.body)throw Error();
  const chunks:Buffer[]=[];
  let size=0;
@@ -153,7 +158,23 @@ const family=(topic='')=>{
 const signature=(x:Partial<Pick>)=>(typeof x.print==="string"&&x.print)||(prints as Record<string,string>)[x.id||''];
 const creator=(x:string)=>String(x).normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/ from .+$/,'').replace(/[^\p{L}\p{N}]/gu,'')||x;
 const linkKey=(url='')=>String(url).replace(/\/$/,'').replace(/^https:\/\/www\.flickr\.com\/photos\/[^/]+\//,'flickr:');
-export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:number,search=commons,cursor=0,mix:string[]=[],scene?:Scene,signals:{url:string;keep:boolean}[]=[]){
+// Cache successful public search metadata only. Review decisions, original
+// verification and download checks always run against current state.
+const cache=new Map<string,{until:number;rows:Pick[]}>();
+async function cached(key:string,load:()=>Promise<Pick[]>){
+ const hit=cache.get(key);
+ if(hit&&hit.until>Date.now())return hit.rows;
+ const rows=await load();
+ if(rows.length){
+  if(cache.size>=32)cache.delete(cache.keys().next().value!);
+  cache.set(key,{until:Date.now()+300000,rows});
+ }
+ return rows;
+}
+
+export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:number,search=commons,cursor=0,mix:string[]=[],scene?:Scene,signals:{url:string;keep:boolean}[]=[],used=new Map<string,number>()){
+ votes=votes.filter(v=>!v.edition||v.edition===edition);
+ limit=Math.min(20,limit);
  const past=[...new Set(votes.map(signature).filter(Boolean))];
  const memo=new Map<string,boolean>();
  function seenPhoto(x:Pick){
@@ -167,7 +188,8 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
  const accepts=(beat:string)=>scene?true:mix.length?mix.includes(beat):beat!=='archive';
  const fresh=(x:Pick)=>accepts(x.beat)&&!seen.has(x.id)&&!seen.has(linkKey(x.source))&&!seenPhoto(x)&&
    !result.some(y=>creator(x.artist)===creator(y.artist)||family(x.topic)===family(y.topic)||linkKey(x.source)===linkKey(y.source)||samePhoto(signature(x),signature(y)));
- const history=votes.filter(v=>v.refill||v.state!=='new');
+ const history=votes.filter(v=>v.refill||v.state&&v.state!=='new');
+ const learned=model<Partial<Vote>>(edition,history,signature,used);
  const preference=taste(edition,history);
  const recent=history.slice(-12);
  const familiar=(x:Pick)=>recent.some(v=>family(v.topic)===family(x.topic)||v.artist&&creator(v.artist)===creator(x.artist));
@@ -184,7 +206,7 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
     2*Number(artist&&recent.some(v=>v.artist===artist)||false)-3*Number(result.some(v=>v.beat===beat));
  };
  const pool=reserve.filter(x=>x.edition===edition&&(!scene||scene.related.includes(x.topic)));
- const rankPhoto=(x:Pick)=>weight(x.beat,x.topic,x.artist)+(x.source.includes('flickr.com/')&&!x.raw?0.18:0);
+ const rankPhoto=(x:Pick)=>learned(x)+weight(x.beat,x.topic,x.artist)+(x.source.includes('flickr.com/')&&!x.raw?0.18:0);
  const add=(choices:Pick[])=>{
   const next=choices.filter(fresh).sort((a,b)=>rankPhoto(b)-rankPhoto(a))[0];
   if(!next||result.length>=limit)return false;
@@ -201,25 +223,52 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
  const leads=[...open.filter(s=>ratings.get(s.url)),...open.filter(s=>!ratings.get(s.url)),...open.filter(s=>ratings.get(s.url))];
  const lead=scene||(leads.length?leads[Math.floor(cursor/2)%leads.length]:undefined);
  const jobs:string[][]=lead?[[lead.query,lead.beat,lead.query]]:[];
- while(!scene&&queue.length&&jobs.length<3){
+ if(scene?.id==='anchor'){
+  for(const topic of scene.related.slice(0,2))jobs.push([topic,scene.beat,topic.replaceAll(' · ',' ')]);
+ }
+ while(!scene&&queue.length&&jobs.length<Math.min(16,Math.max(3,limit))){
   // Reserve one route for the least explored side of this edition.
   const rank=([topic,beat]:string[])=>weight(beat,topic)-5*Number(jobs.some(j=>j[1]===beat))
-   -(jobs.length===2?Math.min(3,history.filter(v=>v.beat===beat).length)*.65:0);
+   -(jobs.length%3===2?Math.min(3,history.filter(v=>v.beat===beat).length)*.65:0);
   queue.sort((a,b)=>rank(b)-rank(a));
   jobs.push(queue.shift()!);
  }
  const signal=AbortSignal.timeout(13000);
  const excluded=new Set([...seen,...reserve.map(x=>linkKey(x.source))].filter((x):x is string=>!!x));
- const live=await Promise.allSettled(jobs.map(async(pair,index)=>{
-   const entries=index===0&&search===commons?await flickr(edition,pair,signal,excluded):await search(edition,pair);
-   const options=entries.filter(x=>x.edition===edition&&fresh(x)&&!pool.some(r=>linkKey(x.source)===linkKey(r.source)));
+ // Three concurrent routes, one shared deadline, no unbounded fan-out.
+ const candidates:Pick[]=[];
+ // Spend a second route on Flickr when its reviewed results outperform
+ // Commons. Keep at least one route for exploration in each full wave.
+ const preferFlickr=learned({source:'https://www.flickr.com/'})>
+  learned({source:'https://commons.wikimedia.org/'});
+ const failures=[0,0];
+ for(let i=0;i<jobs.length&&!signal.aborted;i+=3){
+  const live=await Promise.allSettled(jobs.slice(i,i+3).map(async(pair,index)=>{
+   const useFlickr=!!scene||index===0||index===1&&preferFlickr;
+   const provider=Number(useFlickr);
+   if(failures[provider]>=3)return;
+   try{
+   const entries=search!==commons?await search(edition,pair):
+    await cached(JSON.stringify([edition,useFlickr,pair]),()=>useFlickr?
+     flickr(edition,pair,signal,excluded):commons(edition,pair,signal));
+   const terms=pair[2].normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().match(/[a-z0-9]{4,}/g)||[];
+   const relevant=(x:Pick)=>!scene||!x.raw||!terms.length||terms.some(t=>
+    x.name.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().includes(t));
+   const options=entries.filter(x=>x.edition===edition&&relevant(x)&&fresh(x)&&!pool.some(r=>linkKey(x.source)===linkKey(r.source)));
    const start=cursor%Math.max(1,options.length);
-   for(const x of [...options.slice(start),...options.slice(0,start)].slice(0,2)){
+   for(const x of [...options.slice(start),...options.slice(0,start)].slice(0,3)){
     if(search!==commons)return x;
-    try{const ok=await inspect(x,signal);if(ok&&fresh(ok)&&!pool.some(r=>samePhoto(ok.print,signature(r))))return ok}catch{}
+    if(signal.aborted)break;
+    try{
+     const ok=await inspect(x,signal);
+     if(ok&&fresh(ok)&&!pool.some(r=>samePhoto(ok.print,signature(r))))return ok;
+    }catch{ /* Try the next distinct original. */ }
    }
- }));
- const candidates=live.flatMap(r=>r.status==='fulfilled'&&r.value?[r.value]:[]);
+   }catch{failures[provider]++}
+  }));
+  for(const r of live)if(r.status==='fulfilled'&&r.value)candidates.push(r.value);
+  if(candidates.length>=limit)break;
+ }
  const novel=candidates.filter(x=>!familiar(x));
  if(lead)add(novel.filter(x=>x.topic===lead.query));
  if(result.length<2&&novel.length)add(novel);
@@ -227,12 +276,5 @@ export async function refill(edition:string,votes:Vote[],reserve:Pick[],limit:nu
  if(result.length<2)add(seeds);
  const all=[...novel,...seeds];
  while(result.length<limit&&(add(all)||add([...candidates,...pool]))){}
- const angles:Record<string,string[]>={
-   style:['Who chose the uniform?','Quem veste o artista?'],design:['What makes a working object personal?','Como o desenho muda a rua?'],
-   screen:['Who gets the last edit?','O que ficou fora do quadro?'],street:['Who gets to use the street?','Quem escolhe o palco na cidade?'],
-   sound:['Where does the dance floor begin?','Quem dá o sinal para começar?'],archive:['What vanished from everyday life?','O que sumiu do cotidiano?'],
-   play:['How do you invent a playing field?','Como se inventa uma quadra?'],food:['What do regulars know to order?','O que só os fregueses sabem pedir?'],
-   space:['Who actually uses this space?','Quem ocupa esse espaço?'],nature:['What changes with the tide?','O que muda com a maré?']
- };
- return result.map(x=>({...x,refill:true,state:'new',priority:-10,shoot:x.source,angles:[angles[x.beat]?.[Number(edition==='Brasil')]||x.hook]}));
+ return result.map(x=>({...x,refill:true,state:'new',priority:-10,shoot:x.source,angles:editorialAngles({...x,state:'new'})}));
 }

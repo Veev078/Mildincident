@@ -11,7 +11,7 @@ import {imageWork,inspectImage,thumbnail,editorialResolution} from './images.ts'
 import {imageRights} from './rights.ts';
 import {AppError} from './errors.ts';
 
-const input=z.object({ids:z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(4).refine(xs=>new Set(xs).size===xs.length),angle:z.string().trim().max(160).default('')}).strict();
+const input=z.object({ids:z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(6).refine(xs=>new Set(xs).size===xs.length),angle:z.string().trim().max(160).default('')}).strict();
 const record=z.object({source:z.string().max(1500).regex(/^https:\/\/(www\.artic\.edu\/artworks\/\d+|commons\.wikimedia\.org\/wiki\/File:[^?#]+|www\.flickr\.com\/photos\/[\w@.-]+\/\d+\/?)$/),topic:z.string().min(1).max(180),name:z.string().min(1).max(500),hook:z.string().optional(),brief:z.string().optional()});
 type Frame=z.infer<typeof record>;
 function key(url:string){return decodeURIComponent(new URL(url).pathname).replaceAll('_',' ').replace(/\/$/,'')}
@@ -49,9 +49,9 @@ export async function buildVaultPost(store:Store,live:LiveEditorial,dir:string,e
  const title=angle||(frames.length===1?first.hook:undefined)||frames.map(x=>x.topic).join(' / ').slice(0,160);
  const idea:Idea=ideaSchema.parse({title,subject:frames.map(x=>x.topic).join(' / ').slice(0,180),date:unknown,place:unknown,
   kind:frames.length===1?'artwork':'collection',aliases:[],context:[],
-  angle:[angle||title,...frames.map(x=>x.brief)].filter(Boolean).join(' ').slice(0,1000),
+  angle:frames.map(x=>x.brief).filter(Boolean).join(' ').trim().slice(0,1000)||title,
   sources:frames.map(x=>({title:x.name.slice(0,215),url:x.source,evidence:x.name})),
-  visuals:{strength:'strong',note:br?'Seleção manual do acervo.':'Editor-selected Vault sequence.',leads:frames.map(x=>({url:x.source,note:x.topic}))}});
+  visuals:{strength:'strong',note:br?'Seleção manual do acervo.':'Editor-selected Vault sequence.',leads:frames.slice(0,5).map(x=>({url:x.source,note:x.topic}))}});
  const assets:AssetWrite[]=[];
  for(const [n,x] of frames.entries()){
   try{

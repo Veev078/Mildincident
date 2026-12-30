@@ -1,4 +1,6 @@
-import {assemble} from './assembly.ts';
+import {production} from './adaptive.ts';
+import type {Store} from './db.ts';
+import {assemble,companions} from './assembly.ts';
 import { validMix } from '../shared/photo-mix.ts';
 import {scenes} from '../shared/scenes.ts';
 import { refill } from './refill.ts';
@@ -8,8 +10,8 @@ import {dirname, join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {authentication} from './auth.ts';
 
-// Single Render instance. No reads or writes to the editorial database.
-export function registerVault(app: Express, auth: ReturnType<typeof authentication>, databasePath:string,fixture=false) {
+// Single Render instance. Only read aggregate selection signals from Studio.
+export function registerVault(app: Express, auth: ReturnType<typeof authentication>, databasePath:string,fixture:boolean,store:Store) {
   const dir=fixture?databasePath+'.vault':join(dirname(databasePath),'visual-vault-v1');
   const file=(name:string)=>readFileSync(join('v3',name),'utf8');
   app.get('/vault-login.js',(_req,res)=>res.type('js').send(file('login.js')));
@@ -30,7 +32,7 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
   app.post('/api/vault/refill/:edition',async(req,res)=>{
     const edition=req.params.edition;
     if(!['Global','Brasil'].includes(edition)){res.sendStatus(404);return}
-    const scene=scenes[edition].find(s=>s.id===req.body?.scene);
+    let scene=scenes[edition].find(s=>s.id===req.body?.scene);
     if(req.body?.scene!==undefined&&!scene){res.status(400).json({message:'Choose a reference for this publication.'});return}
     if(pendingSearch.has(edition)){res.status(409).json({message:'A photo search is already running.'});return}
     pendingSearch.add(edition);
@@ -42,11 +44,19 @@ export function registerVault(app: Express, auth: ReturnType<typeof authenticati
       const data=before?JSON.parse(before).data:{items:catalog,events:[],drafts:[],refs:[],prior:[],signals:[]};
       const known=new Set(data.items.concat(data.prior).map((i:any)=>i?.id));
       for(const i of catalog)if(i.addition&&!known.has(i.id)&&data.items.length<60)data.items.push(i);
+      const reserve=JSON.parse(file('refills.json'));
+      if(req.body?.anchor!==undefined){
+        const anchor=[...catalog,...reserve].find(x=>x.edition===edition&&x.id===req.body.anchor&&x.hook);
+        if(!anchor||!data.items.some((x:any)=>x.id===anchor.id&&['lead','keep'].includes(x.state))){
+          res.status(409).json({message:'Choose a saved catalogue photo from this edition.'});return
+        }
+        scene=companions(edition,anchor);
+      }
       const room=200-data.items.length;
       if(room<=0){res.status(409).json({message:'Vault is full. Clear passed previews in Vault to make space.'});return}
       const start=cursor.get(edition)??2*Math.ceil(data.items.filter((i:any)=>i.refill).length/4);
       cursor.set(edition,start+2);
-      const fresh=await refill(edition,[...catalog,...data.prior.filter(Boolean),...data.items],JSON.parse(file('refills.json')),Math.min(room,4),fixture?async()=>[]:undefined,start,validMix(req.body?.mix),scene,data.signals);
+      const fresh=await refill(edition,[...catalog,...data.prior.filter(Boolean),...data.items],reserve,Math.min(room,scene?6:16),fixture?async()=>[]:undefined,start,validMix(req.body?.mix),scene,data.signals,production(store,edition));
       if(!fresh.length){res.json({ids:[],searched:0});return}
       if(read()!==before){res.status(409).json({message:'Vault changed during search. Try again to keep your latest edits.'});return}
       data.items.push(...fresh);

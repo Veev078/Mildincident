@@ -115,7 +115,7 @@ export function Discover({ data, publication, brand, stories, reviewing, onIdeas
     try {
       const results = await api<Story[]>(query + '/discover', { method: 'POST', onUsage: setUsage, body: { presetId: preset.id, direction, language: language || preset.language, preference, ...(format ? { format } : {}) } });
       onIdeas(results);
-      if (results.length) { setSavedOnly(false); setWithPhotos(false); setLimit(9); }
+      if (results.length) { requestAnimationFrame(()=>document.getElementById('ideas-heading')?.scrollIntoView({block:'start'})); setSavedOnly(false); setWithPhotos(false); setLimit(9); }
       setNotice(results.length ? results.length + (results.length === 1 ? ' idea added.' : ' ideas added.') : 'No new ideas for this brief. Try a more specific direction.');
     } catch (error) { setError(message(error)); } finally { setWorking(false); }
   }

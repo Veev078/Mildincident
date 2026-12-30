@@ -50,12 +50,21 @@ textarea{margin:10px 0;padding:12px;width:100%;min-height:90px;font:inherit;bord
 article{padding:12px 0;border-bottom:1px solid #ccc9bd;line-height:1.5}article button{margin-top:8px}#scout details{margin-top:16px}#cloud,#failure{padding:0 16px;max-width:760px;margin:auto;font-size:13px}#cloud button{float:right}#cloud{line-height:44px}#failure{padding:14px;color:#952e15}#sync{color:#58644a}#cloud:not([hidden])~main{padding-top:0}#cloud:not([hidden])~main figure img{height:clamp(190px,calc(100dvh - 425px),650px)}
 .post-angle{width:100%;font:inherit;border:1px solid #ccc9bd;border-radius:6px;padding:12px;margin-top:10px}
 .launch{width:100%;margin:10px 0;font-weight:bold}.sequence img{height:110px}.sequence button{font-size:12px}.grid button[aria-pressed=true]{outline:2px solid #b33616}.line h2{margin:6px 0}
+#cloud:not([hidden]){display:flex;align-items:center;gap:18px}
+#cloud a{text-decoration:none;font-weight:bold}
+#cloud #sync{margin-left:auto}
+#cloud button{padding:0}
+#cloud:not([hidden])~main .accent{background:#9d3428}
+#cloud:not([hidden])~main :is(button,select,figure){border-radius:4px}
+#cloud:not([hidden])~main nav button{border-radius:0;font-size:14px}
+#cloud:not([hidden])~main .actions{position:sticky;bottom:0;background:#f6f4ec;padding:5px 0 max(5px,env(safe-area-inset-bottom));z-index:2}
+@media(max-width:520px){.frames:has(button:nth-child(4)){grid-template-columns:repeat(3,minmax(0,1fr))}#cloud:not([hidden]){gap:10px}nav button{padding:0 4px}}
 </style>
-<div hidden id="cloud"><a href="/discover">← Discover</a>　 Visual Vault　<span role="status" id="sync">Opening…</span>　<button id="logout">Sign out</button></div>
+<div hidden id="cloud"><a href="/discover">← Discover</a><a href="/studio">Studio</a><span role="status" id="sync">Opening…</span><button id="logout">Sign out</button></div>
 <div hidden id="failure"><span></span> <button id="rescue">Export picks</button><a href="/vault">Reopen Vault</a></div>
 <main>
 <header><strong>MILDINCIDENT.</strong><select aria-label="Publication"><option>Brasil</option><option>Global</option></select></header>
-<nav></nav>
+<nav aria-label="Photo review"></nav>
 <div id="status" role="status"></div>
 <section></section>
 <details id="inbox"><summary>Scout · Sources & saved links</summary>
@@ -160,10 +169,10 @@ function stories(candidates,votes,photos=new Map()){
 }
 function proposals(items){
  const groups=new Map()
- for(const i of items.filter(x=>['keep','lead'].includes(x.state)).sort((a,b)=>Number(b.state==='lead')-Number(a.state==='lead'))){
+ for(const i of items.filter(x=>!x.raw&&['keep','lead'].includes(x.state)).sort((a,b)=>Number(b.state==='lead')-Number(a.state==='lead'))){
   for(const angle of i.angles||[]){
    const group=groups.get(angle)||[]
-   if(group.length>=3||group.some(x=>x.topic===i.topic||x.artist===i.artist||(i.shoot&&i.shoot===x.shoot)))continue
+   if(group.length>=6||group.some(x=>x.topic===i.topic||x.artist===i.artist||(i.shoot&&i.shoot===x.shoot)))continue
    group.push(i);groups.set(angle,group)
   }
  }
@@ -229,7 +238,7 @@ async function readCloud(){
   $('#sync').textContent='Synced';lock(false);render();if(params.get("compose")==="1"&&items.some(eligiblePick)){
    const ids=(params.get('sequence')||'').split(',').filter(Boolean);
    const selection=ids.map(id=>items.find(i=>i.id===id&&eligiblePick(i)));
-   if(ids.length&&ids.length<=4&&new Set(ids).size===ids.length&&selection.every(Boolean))compose(selection,params.get('angle')||'');
+   if(ids.length&&ids.length<=6&&new Set(ids).size===ids.length&&selection.every(Boolean))compose(selection,params.get('angle')||'');
    else if(!ids.length)compose();
    else message.textContent='These saves changed. Choose a new sequence.';
   }
@@ -399,7 +408,7 @@ function compose(selection=[],angle=''){
  const tray=document.createElement('div');tray.className='frames sequence';
  const grid=document.createElement('div');grid.className='grid';
  const field=document.createElement('input');field.className='post-angle';field.placeholder='Story angle (optional)';field.setAttribute('aria-label','Story angle');field.maxLength=160;field.value=angle.slice(0,160);
- const hint=document.createElement('p');hint.textContent='Pick up to four photos in order. Tap a selected photo to remove it. You can edit the order in Studio.';
+ const hint=document.createElement('p');hint.textContent='Pick up to six photos in order. Tap a selected photo to remove it. You can edit the order in Studio.';
  const feedback=document.createElement('p');feedback.setAttribute('role','status');
  const go=button('Open in Studio',async()=>{
   const edition=brand.value;
@@ -418,18 +427,22 @@ function compose(selection=[],angle=''){
  const bar=document.createElement('div');bar.className='line';
  bar.append(go,button('Clear',()=>{order.length=0;draw()}));
  function tile(i,label){
-  const b=button(label,()=>{const index=order.indexOf(i);if(index>=0)order.splice(index,1);else if(order.length<4)order.push(i);draw()});
+  const b=button(label,()=>{const index=order.indexOf(i);if(index>=0)order.splice(index,1);else if(order.length<6)order.push(i);draw()});
   const img=new Image();img.loading='lazy';img.alt='';img.src=i.src;b.prepend(img);return b
  }
  function draw(){
   tray.replaceChildren();grid.replaceChildren();feedback.textContent='';
+  hint.textContent=order.length===1?'Single photograph · Add another perspective only if it strengthens the story.':
+   order.length===2?'Visual comparison · For an essay, find a third perspective.':
+   order.length>=3?'Photo essay · Check the opening, contrast and closing frame. Tap a frame to remove it.':
+   'Pick up to six photos in order. Tap a selected photo to remove it.';
   go.disabled=!order.length;
   go.textContent='Open in Studio'+(order.length?' · '+order.length:'');
   order.forEach((x,j)=>tray.append(tile(x,(j?j+1:'Cover')+' · '+x.topic)));
   for(const i of available){
    const b=tile(i,i.topic);
    b.setAttribute('aria-pressed',order.includes(i));
-   b.disabled=order.length>=4&&!order.includes(i);
+   b.disabled=order.length>=6&&!order.includes(i);
    grid.append(b)
   }
  }
@@ -484,7 +497,7 @@ function render(){
      continue
     }
     area.append(button('Start draft',()=>{drafts.unshift({angle,frames:order,note:''});save();window.scrollTo(0,0)},'primary'));
-    const note=document.createElement('p');note.textContent=frames.length===3?'Draft comparison · Check each source before writing.':'Two connected saves · Look for a third perspective.';area.append(note)
+    const note=document.createElement('p');note.textContent=frames.length>=3?'Draft comparison · Check each source before writing.':'Two connected saves · Look for a third perspective.';area.append(note)
    }
    if(ideas.length||drafts.length)return
   }
@@ -517,7 +530,7 @@ function render(){
   if(!tab) $('.empty').append(button('Choose photos',()=>file.click(),'primary'));
   return
  }
- area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Swipe left to pass or right to save. Build flags a lead. Related saves from different subjects meet in Ideas.</small>';
+ area.innerHTML='<figure><img draggable="false"></figure><div class="line"><span class="name"></span><span class="count"></span></div><div class="actions"></div><small>Save to keep a photo in Vault. Build marks it as a story lead. Swipe left to pass or right to save.</small>';
  const img=$('figure img');img.src=x.src;img.alt=x.name;
  if(hosted&&(catalog.has(x.id)||x.refill)){
   const warn=document.createElement('div');warn.hidden=true;
@@ -529,7 +542,7 @@ function render(){
   img.onerror=()=>{warn.hidden=false;img.style.height='75px'}
  }
  if(hosted&&x.hook){
-  const note=document.createElement('p');note.textContent=(x.raw?"Search result · ":"")+x.hook;note.style.cssText='font:20px Georgia;margin:10px 0';$('.actions').after(note)
+  const note=document.createElement('p');note.textContent=(x.raw?"Research only · ":"")+x.hook;note.style.cssText='font:20px Georgia;margin:10px 0';$('.actions').after(note)
  }
  if(x.kind){
   const meta=document.createElement('div');meta.className='kind';meta.textContent=x.kind;
@@ -650,7 +663,7 @@ $('#json').onchange=async e=>{
    if(x?.line&&x.showLine===undefined&&typeof r.showLine==='boolean')x.showLine=r.showLine
   }
   for(const draft of Array.isArray(d.drafts)?d.drafts.slice(0,100):[]){
-   if(!Array.isArray(draft?.frames)||![2,3].includes(draft.frames.length)||new Set(draft.frames).size!==draft.frames.length||typeof draft.note!=='string'||drafts.some(x=>x.angle===draft.angle))continue;
+   if(!Array.isArray(draft?.frames)||![2,3,4,5,6].includes(draft.frames.length)||new Set(draft.frames).size!==draft.frames.length||typeof draft.note!=='string'||drafts.some(x=>x.angle===draft.angle))continue;
    const g=draft.frames.map(id=>current.get(id));
    if(g.every(i=>i?.angles?.includes(draft.angle))&&['artist','topic','shoot'].every(k=>new Set(g.map(i=>i[k])).size===g.length))
     drafts.push({angle:draft.angle,frames:draft.frames,note:draft.note.slice(0,2200)})

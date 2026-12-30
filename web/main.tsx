@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Aperture, ArrowDownRight, ArrowLeft, ArrowRight, BarChart3, BookOpen, Compass, FolderOpen, Images, LogOut } from 'lucide-react';
+import { Library, Aperture, ArrowDownRight, ArrowLeft, ArrowRight, BarChart3, BookOpen, Compass, FolderOpen, Images, LogOut } from 'lucide-react';
 import '@fontsource-variable/inter';
 import '@fontsource/instrument-serif';
 import '@fontsource/instrument-serif/400-italic.css';
@@ -88,11 +88,12 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
   const [presetFilter, setPresetFilter] = useState('');
   const [stateFilter, setStateFilter] = useState('');
   const [since, setSince] = useState('');
+  const [search,setSearch]=useState('');
   const [previous, setPrevious] = useState(false);
   const previousCount = stories.filter(s => !s.trashedAt && previousStory(s)).length;
   function collection(view: 'now' | 'old' | 'trash') {
     setTrash(view === 'trash'); setPrevious(view === 'old');
-    setPresetFilter(''); setSince(''); setStateFilter(''); resetConfirmation();
+    setSearch(''); setPresetFilter(''); setSince(''); setStateFilter(''); resetConfirmation();
   }
   const workspaceList = stories.filter(story => archive ?
     (trash ? Boolean(story.trashedAt) : !story.trashedAt && previousStory(story) === previous) :
@@ -153,7 +154,9 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
     if (story.caption.trim() || story.media.slides.length) return 'In progress';
     return 'Needs photos and caption';
   };
-  const list = workspaceList.filter(story => !archive || ((!presetFilter || story.presetId === presetFilter) &&
+  const normalize=(value:string)=>value.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'');
+  const list = workspaceList.filter(story => normalize([story.idea.title,story.idea.subject,story.idea.place,story.preset.name].join(' ')).includes(normalize(search.trim())))
+    .filter(story => !archive || ((!presetFilter || story.presetId === presetFilter) &&
     (!stateFilter || status(story) === stateFilter) && (!since || story.createdAt.slice(0, 10) >= since)));
   return <main className="page secondary-page archive-page" id="main-content">
     <div className="page-heading"><h1>{archive ? 'Archive' : 'Studio'}<span>.</span></h1>
@@ -162,6 +165,11 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
       <button aria-pressed={!trash && !previous} disabled={Boolean(busy)} onClick={() => collection('now')}>Stories</button>
       {(previousCount > 0 || previous) && <button aria-pressed={previous} disabled={Boolean(busy)} onClick={() => collection('old')}>Previous stories · {previousCount}</button>}
       <button aria-pressed={trash} disabled={Boolean(busy)} onClick={() => collection('trash')}>Trash {trashCount}</button>
+    </div>}
+    {!!workspaceList.length&&<div className="story-search">
+      <input type="search" aria-label="Search stories" placeholder="Search by title, subject, place or preset" value={search} onChange={e=>setSearch(e.target.value)}/>
+      <span role="status">{list.length} of {workspaceList.length}</span>
+      {(search||presetFilter||stateFilter||since)&&<button className="button quiet" onClick={()=>collection(trash?'trash':previous?'old':'now')}>Clear filters</button>}
     </div>}
     {archive && !trash && workspaceList.length > 0 && <div className="archive-filters">
       <label>Preset<select value={presetFilter} onChange={event => setPresetFilter(event.target.value)}>
@@ -184,8 +192,11 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
     </div>}
     {pending && list.length === 0 ? <p className="note" role="status">Loading stories…</p>
       : list.length === 0 && !loadError ? <section className="empty compact"><FolderOpen size={28} />
-        <h2>{archive ? trash ? 'Trash is empty' : workspaceList.length ? 'No stories match these filters' : previous ? 'No previous stories' : previousCount ? 'No new stories yet' : 'Your archive is empty' : 'No posts in production'}</h2>
-        <p>{archive ? previousCount && !previous && !trash ? 'Your earlier work is under Previous stories.' : 'Saved stories appear here.' : 'Choose an idea in Discover to start a post.'}</p></section>
+        <h2>{search?'No matching stories':archive ? trash ? 'Trash is empty' : workspaceList.length ? 'No stories match these filters' : previous ? 'No previous stories' : previousCount ? 'No new stories yet' : 'Your archive is empty' : 'No posts in production'}</h2>
+        <p>{search?'Try a different title or clear the filters.':archive ? previousCount && !previous && !trash ? 'Your earlier work is under Previous stories.' : 'Saved stories appear here.' : 'Choose an idea in Discover or build a post from saved photos.'}</p>
+        {!archive&&!search&&['mildincident','mildincident-brasil'].includes(brand)&&
+          <a className="button primary" href={'/vault?view=saved&compose=1&edition='+(brand==='mildincident'?'Global':'Brasil')}>Choose saved photos <ArrowRight size={15}/></a>}
+        </section>
       : <section className="archive-list" aria-label={archive ? 'Stories' : 'Posts in production'}>
         {list.map(story => <article key={story.id} className="archive-row">
           <StoryThumbnail story={story} className="archive-thumbnail" placeholder decorative />
@@ -225,6 +236,8 @@ function StoryList({ mode, brand, stories, pending, loadError, retry, navigate, 
 function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => void }) {
   const [location, setLocation] = useState(currentLocation);
   const [brand, setBrand] = useState(() => data.brands.some(brand => brand.id === localStorage.getItem('mi-brand')) ? localStorage.getItem('mi-brand')! : data.brands[0].id);
+  // Persist the first workspace choice too, before the first manual switch.
+  useEffect(()=>{if(!localStorage.getItem('mi-brand'))localStorage.setItem('mi-brand',brand)},[brand]);
   const activeBrand = useRef(brand);
   const [stories, setStories] = useState<Story[]>([]);
   const [loadingStories, setLoadingStories] = useState(true);
@@ -297,8 +310,8 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
       <NavLink to="/discover" onNavigate={navigate}><Wordmark /></NavLink>
       <nav aria-label="Workspace">
         <NavLink to="/discover" active={active === 'discover'} onNavigate={navigate}><Compass size={16} /> Discover</NavLink>
+        {['mildincident', 'mildincident-brasil'].includes(brand) && <a href={'/vault?edition=' + (brand === 'mildincident' ? 'Global' : 'Brasil')}><Library size={16} />Vault</a>}
         <NavLink to="/studio" active={active === 'studio'} onNavigate={navigate}><Images size={16} /> Studio</NavLink>
-        {['mildincident', 'mildincident-brasil'].includes(brand) && <a href={'/vault?edition=' + (brand === 'mildincident' ? 'Global' : 'Brasil')}>Vault</a>}
         <NavLink to="/archive" active={active === 'archive'} onNavigate={navigate}><FolderOpen size={16} /> Archive</NavLink>
         <NavLink to="/intelligence" active={active === 'intelligence'} onNavigate={navigate}><BookOpen size={16} /> Intelligence</NavLink>
         <NavLink to="/insights" active={active === 'insights'} onNavigate={navigate}><BarChart3 size={16} /> Insights</NavLink>
@@ -306,7 +319,7 @@ function WorkspaceApp({ data, loggedOut }: { data: Bootstrap; loggedOut: () => v
       <div className="workspace-tools">
         {data.fixture && <span className="fixture-label">Fixture mode</span>}
         <label className="publication-picker"><span className="sr-only">Publication</span><select value={brand} onChange={event => switchBrand(event.target.value)}>
-          {publications.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          {publications.map(item => <option key={item.id} value={item.id}>{item.id==='mildincident'&&item.name==='MILDINCIDENT'?'Global':item.name}</option>)}
         </select></label>
         <button className="button icon logout" onClick={logout} title="Sign out" aria-label="Sign out"><LogOut size={16} /></button>
       </div>

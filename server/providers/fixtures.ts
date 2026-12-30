@@ -60,7 +60,10 @@ function renderFixtureImage(view: number) {
     { sky: '#9a9582', floor: '#373a30', cloth: '#324b4f', light: '#d5cda9', shade: '#172c34' },
     { sky: '#887e89', floor: '#4c3a43', cloth: '#a25f5d', light: '#e8a47d', shade: '#4b2847' },
   ];
-  const p = palettes[view % palettes.length];
+  // The Vault can now exercise six distinct originals in a single draft.
+  const p = view===4 ? {sky:'#aec6bd',floor:'#314848',cloth:'#ea7738',light:'#fff6ac',shade:'#1c242d'} :
+    view===5 ? {sky:'#bbafbe',floor:'#352053',cloth:'#234562',light:'#ffe1bf',shade:'#4f3913'} :
+    palettes[view % palettes.length];
   const shapes = view === 0
     ? '<path d="M180 804 386 236l320-52 373 620-290 159z" fill="' + p.shade + '"/><path d="M295 728 409 289l295-66 215 514-162 124z" fill="' + p.cloth + '"/><path d="M409 289 585 490l119-267z" fill="' + p.light + '" opacity=".62"/><path d="M683 437 919 737 757 861z" fill="#6b3027"/>'
     : '<path d="M152 144h835v910H152z" fill="' + p.shade + '"/><path d="M145 850 520 91l438 203-129 731z" fill="' + p.cloth + '"/><path d="M520 91 647 605 958 294z" fill="' + p.light + '" opacity=".74"/><path d="M145 850 647 605l182 420z" fill="' + p.sky + '" opacity=".49"/><path d="m260 750 215-525 112 381z" fill="' + p.shade + '" opacity=".38"/>';

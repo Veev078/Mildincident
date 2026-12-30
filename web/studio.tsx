@@ -433,7 +433,7 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
     <div className="studio-top">
       <button className="button quiet back" onClick={() => onBack()}><ArrowLeft size={15} /> Discover</button>
       <nav className="studio-jump" aria-label="Post tools">
-        <a href="#caption-heading"><FileText size={15} /> Caption</a><a href="#music-heading"><Music2 size={15} /> Music</a>
+        <a href="#carousel-heading"><Image size={15} /> Photos</a><a href="#caption-heading"><FileText size={15} /> Caption</a><a href="#music-heading"><Music2 size={15} /> Music</a>
         <a href="#draft-heading"><Layers size={15} /> Package</a>
       </nav>
       <div className="save-controls"><span role="status" className={dirty ? 'unsaved' : 'saved'}>{dirty ? 'Unsaved changes' : <><Check size={14} /> All changes saved</>}</span>
@@ -442,9 +442,10 @@ export function Studio({ id, brand, data, publications = data.brands, onBack, on
     </div>
     <header className="studio-heading">
       <div className="studio-title-row"><div>
-        <p className="eyebrow">{[preset.name, contentLanguages[preset.language], story.idea.date, story.idea.place].join(' / ')}</p>
+        <p className="eyebrow">{[preset.name, contentLanguages[preset.language], story.idea.date, story.idea.place].filter(v=>v&&!/^(unknown|não informado)$/i.test(v)).join(' / ')}</p>
         <h1>{story.idea.title}</h1>
-        <p className="story-angle">{story.idea.angle}</p>
+        {story.id.startsWith('vault-')?<details className="studio-brief"><summary>Research notes</summary>
+          <p className="story-angle">{story.idea.angle}</p></details>:<p className="story-angle">{story.idea.angle}</p>}
         {story.idea.detail && story.idea.detail !== story.idea.angle && <p className="story-angle">{story.idea.detail}</p>}
       </div>{!locked && <button className="button primary prepare-button" disabled={dirty || preparing || photoBusy || oper('prepare')} onClick={() => prepare(retryPhotography)}>
         {preparing ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}

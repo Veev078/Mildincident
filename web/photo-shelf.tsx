@@ -6,7 +6,7 @@ import { api } from './api.ts';
 
 type Frame = { id:string; url:string; topic:string; artist:string; source:string;
   hook:string; brief:string; beat:string; raw?:boolean; saved:boolean };
-type Snapshot = { pairing?:{angle:string;ids:string[]}; kept:number; remaining:number; drafts:number; photos:Frame[] };
+type Snapshot = { pairing?:{format:string;angle:string;ids:string[]}; kept:number; remaining:number; drafts:number; photos:Frame[] };
 
 export function PhotoShelf({edition,compact,choose,busy}:{
   edition:string; compact:boolean; choose:(brief:string)=>void; busy:boolean
@@ -14,7 +14,6 @@ export function PhotoShelf({edition,compact,choose,busy}:{
   const [data,setData]=useState<Snapshot>();
   const [failed,setFailed]=useState<string[]>([]);
   const [offline,setOffline]=useState(false);
-  const [expanded,setExpanded]=useState(false);
   const [offset,setOffset]=useState(0);
   const [onlySaved,setOnlySaved]=useState(false);
   const [finding,setFinding]=useState(false);
@@ -41,14 +40,14 @@ export function PhotoShelf({edition,compact,choose,busy}:{
   const [reference,setReference]=useState(0);
   const options=scenes[edition]||[];
   const scene=options[reference%options.length];
-  async function findMore(direction?:string){
+  async function findMore(direction?:string,anchor?:string){
     setEditing(false);
     setFinding(true);setNotice('Searching for new photos…');
     try{
-      const {ids,searched}=await api<{ids:string[];searched:number}>('/vault/refill/'+edition,{method:'POST',body:direction?{scene:direction}:{mix}});
-      if(!ids.length){setNotice(direction?'No new photos for this reference. Try the next one.':'No fresh matches. Try Wide mix or check another set.');return}
+      const {ids,searched}=await api<{ids:string[];searched:number}>('/vault/refill/'+edition,{method:'POST',body:anchor?{anchor}:direction?{scene:direction}:{mix}});
+      if(!ids.length){setNotice(anchor?'No new companion found. Keep the save or try a different angle.':direction?'No new photos for this reference. Try the next one.':'No fresh matches. Try Wide mix or check another set.');return}
       const result=await api<Snapshot>('/vault/overview/'+edition);
-      setData(result);setOffline(false);setOffset(0);setOnlySaved(false);setExpanded(true);setBatch(ids);
+      setData(result);setOffline(false);setOffset(0);setOnlySaved(false);setBatch(ids);
       setNotice(ids.length+' added to review · '+(ids.length-searched)+' curated · '+searched+' search results');
     }catch(e){setNotice(e instanceof Error?e.message:'Search unavailable. Please try again.')}
     finally{setFinding(false)}
@@ -72,18 +71,14 @@ export function PhotoShelf({edition,compact,choose,busy}:{
   const pair=suggested?.ids.map(id=>pool.find(p=>p.saved&&p.id===id)).filter((p):p is Frame=>!!p)??[];
   return <section className="photo-shelf" aria-label="Photo review">
     <div className="shelf-actions">
-      {compact && <button className="button quiet" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'Hide previews':'Show previews'}</button>}
+
       <button type="button" className="mix-toggle" aria-expanded={editing} onClick={()=>setEditing(!editing)}>{summary} ▾</button>
       <button type="button" disabled={busy||finding} className="button primary" onClick={()=>findMore()}>{finding?'Finding…':'Find more photos'}</button>
-      <a href={path}>Review photos {data && <span>{data.remaining}</span>} <ArrowUpRight size={16}/></a>
+      <a className="review-link" href={path}>Review photos {data && <span>{data.remaining}</span>} <ArrowUpRight size={16}/></a>
       <a href={path+'&view=saved'}>Saved {data?.kept}</a>
       <a href={path+'&view=ideas'}>Drafts {data?.drafts}</a>
+      {compact&&<a href="#ideas-heading">Story ideas ↓</a>}
     </div>
-    {scene&&(!compact||expanded)&&<div className="scene-strip">
-      <a href={scene.url} target="_blank" rel="noopener noreferrer"><span>Reference · {scene.via}</span> {scene.title} ↗</a>
-      <button disabled={busy||finding} onClick={()=>findMore(scene.id)}>Find similar photos</button>
-      <button disabled={finding} onClick={()=>setReference(reference+1)}>Next reference →</button>
-    </div>}
     {editing&&<div className="mix-panel">
       <div><strong>Next photo search</strong><button onClick={()=>setEditing(false)}>Done</button></div>
       <p>Leave it wide open or pick a few themes. Saved mixes stay on this browser for {edition}.</p>
@@ -102,28 +97,42 @@ export function PhotoShelf({edition,compact,choose,busy}:{
     {notice&&<p role="status" className="note">{notice}</p>}
       {!offline && suggested && pair.length===suggested.ids.length && <a className="saved-pair" href={path+'&view=saved&compose=1&sequence='+suggested.ids.join(',')+'&angle='+encodeURIComponent(suggested.angle)}>
         <span>{pair.map(p=><img key={p.id} src={p.url} alt={p.topic} referrerPolicy="no-referrer"/>)}</span>
-        <div><small>From your saves · {pair.length} slides</small><strong>{suggested.angle}</strong></div>
+        <div><small>{suggested.format} · {pair.length} slides</small><strong>{suggested.angle}</strong></div>
         <b>Review sequence →</b>
       </a>}
-    {compact&&!expanded?null:offline?<p className="note">Open Vault to retry the photo selection.</p>:
+    {suggested&&pair.length===suggested.ids.length&&<details className="sequence-evidence">
+      <summary>Review sources and open questions</summary>
+      <ol>{pair.map(p=><li key={p.id}><a href={p.source} target="_blank" rel="noreferrer">{p.topic} · {p.artist} <ArrowUpRight size={13}/></a>
+        <p>{p.brief}</p></li>)}</ol>
+    </details>}
+    {offline?<p className="note">Open Vault to retry the photo selection.</p>:
     <div className="edit-board">
-      <div className="edit-tools"><h2>Story leads</h2>
+      <div className="edit-tools"><h2>{onlySaved?'Saved photos':'Photo picks'}</h2>
+        {pool.length>4&&<span className="page-count" aria-live="polite">{start+1}–{start+photos.length} of {pool.length}</span>}
+        {start>0&&<button onClick={()=>setOffset(Math.max(0,start-4))}>Previous set</button>}
         {!!data?.kept&&<a href={path+"&view=saved&compose=1"}>Build post →</a>}
         {data?.photos.some(p=>p.saved)&&<button aria-pressed={onlySaved} onClick={()=>{setOnlySaved(!onlySaved);setOffset(0)}}>{onlySaved?'All leads':'From saves'}</button>}
         {pool.length>4&&<button onClick={()=>setOffset(start+4>=pool.length?0:start+4)}>{start+4>=pool.length?'First set':'Next set'} <ArrowRight size={14}/></button>}
       </div>
       <div className="edit-grid">
         {photos.map(photo=><div className="edit-frame" key={photo.id}>
-          <a href={path+'&photo='+photo.id} title={photo.artist}>
+          <a href={path+'&photo='+photo.id} title={photo.artist} aria-label={"Review "+photo.topic+" by "+photo.artist}>
             <img alt="" src={photo.url} referrerPolicy="no-referrer" onError={()=>setFailed(ids=>[...ids,photo.id])}/>
-            <span className="eyebrow">{photo.topic}{photo.raw?' · Search result':''}{photo.saved?' · Saved':''}</span>
+            <span className="eyebrow">{photo.topic}{photo.raw?' · Research only':''}{photo.saved?' · Saved':''}</span>
             <strong>{photo.hook}</strong>
           </a>
-          <div><button disabled={busy} onClick={()=>choose(photo.brief+' '+photo.source)}>Use angle <ArrowRight size={14}/></button>
-            <a href={photo.source} title={photo.artist} rel="noreferrer" target="_blank">{photo.source.includes('flickr.com/')?'Flickr':photo.source.startsWith('https://www.artic.edu/')?'Art Institute':'Commons'} <ArrowUpRight size={13}/></a></div>
+          {photo.saved&&!photo.raw&&<button type="button" disabled={busy||finding}
+            onClick={()=>findMore(undefined,photo.id)}>Find companion photos</button>}
+          <div><button title="Use this photo as a research brief" disabled={busy} onClick={()=>choose(photo.brief+' '+photo.source)}>Use angle <ArrowRight size={14}/></button>
+            <a href={photo.source} title={photo.artist} aria-label={"Review "+photo.topic+" by "+photo.artist} rel="noreferrer" target="_blank">{photo.source.includes('flickr.com/')?'Flickr':photo.source.startsWith('https://www.artic.edu/')?'Art Institute':'Commons'} <ArrowUpRight size={13}/></a></div>
         </div>)}
       </div>
       {!photos.length&&<p className="note">{!data?'Loading the edit…':'No more leads in this selection. Open Saved or write a brief below.'}</p>}
+    </div>}
+    {scene&&<div className="scene-strip">
+      <a href={scene.url} target="_blank" rel="noopener noreferrer"><span>Inspiration · {scene.via}</span> {scene.title} <ArrowUpRight size={14}/></a>
+      <button disabled={busy||finding} onClick={()=>findMore(scene.id)}>Find similar photos</button>
+      <button disabled={finding} onClick={()=>setReference(reference+1)}>Next reference →</button>
     </div>}
   </section>;
 }
